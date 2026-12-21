@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {restore, start, submit, type Classroom, type Attempt} from './api';
+import {Studio} from './studio';
 import './style.css';
 
 const sessionKey = 'study-for-baby-s04';
@@ -30,16 +31,19 @@ function App() {
   const detector = useRef<ObjectDetector|null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const generation = useRef(0);
+  const cameraRequested = useRef(false);
   const sending = useRef(false);
   const pending = useRef<Attempt|null>(null);
   const stopCamera = () => {
     generation.current++;
+    cameraRequested.current = false;
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
-    detector.current?.close(); detector.current = null;
+    const previousDetector = detector.current; detector.current = null;
+    try {previousDetector?.close();} catch { /* Video and tracks are already released. */ }
   };
   useEffect(() => {
     let alive = true;
@@ -48,7 +52,21 @@ function App() {
     else restore(id).then(r => {if (alive) setRoom(r);}).catch(() => {
       if (alive) setStatus('没有恢复课堂；可以重试连接或开始新课堂。');
     }).finally(() => {if (alive) setRestoring(false);});
-    return () => {alive = false; stopCamera();};
+    const pause = () => {
+      if (!stream.current && !cameraRequested.current) return;
+      stopCamera();
+      setCamera(false);
+      setStatus('摄像头已暂停，点按钮可重新开始。');
+    };
+    const pauseWhenHidden = () => {if (document.hidden) pause();};
+    document.addEventListener('visibilitychange', pauseWhenHidden);
+    window.addEventListener('pagehide', pause);
+    return () => {
+      alive = false;
+      document.removeEventListener('visibilitychange', pauseWhenHidden);
+      window.removeEventListener('pagehide', pause);
+      stopCamera();
+    };
   }, []);
 
   async function begin() {
@@ -87,17 +105,25 @@ function App() {
   }
 
   async function enableCamera() {
-    if (!room || camera || pending.current) return;
+    if (!room || cameraRequested.current || pending.current) return;
+    cameraRequested.current = true;
     const token = ++generation.current;
     setCamera(true); setStatus('正在请求摄像头和加载本地识别模型…');
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      await record('camera_unavailable'); return;
+    }
     try {
-      const selected = await navigator.mediaDevices.getUserMedia({audio:false,video:{width:{ideal:640},height:{ideal:480}}});
+      const selected = await navigator.mediaDevices.getUserMedia({
+        audio:false,
+        video:{facingMode:{ideal:'environment'},width:{ideal:640},height:{ideal:480}},
+      });
       if (token !== generation.current) {selected.getTracks().forEach(t=>t.stop()); return;}
       stream.current = selected;
       const v = video.current;
       if (!v) throw new Error('No video element');
       v.srcObject = selected;
       await v.play();
+      if (token !== generation.current) return;
       const sdk = await import('@mediapipe/tasks-vision');
       if (token !== generation.current) return;
       const files = await sdk.FilesetResolver.forVisionTasks(wasmURL);
@@ -131,7 +157,7 @@ function App() {
   }
 
   return <main>
-    <header><span>STUDY FOR BABY</span><span>首课预览 · S04</span></header>
+    <header><span>STUDY FOR BABY</span><a href="?mode=studio">教研工作台</a></header>
     <section className="card">
       <h1>My Toys</h1>
       {!room ? <>
@@ -141,9 +167,10 @@ function App() {
         <p className="prompt" lang="en">{room.course.prompt}</p>
         <button className="secondary" onClick={speak}>播放英语</button>
         {room.result && <p role="status">{captions[room.result]}</p>}
-        <video ref={video} className={camera?'camera':'hidden'} muted playsInline />
+        <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
         {room.phase === 'vision' && !pending.current && <div className="actions">
           <button onClick={enableCamera} disabled={busy || camera}>打开摄像头</button>
+          {camera && <button className="secondary" onClick={()=>{stopCamera();setCamera(false);setStatus('摄像头已停止。');}}>停止摄像头</button>}
           <button className="secondary" disabled={busy} onClick={()=>record('camera_unavailable')}>用图片继续</button>
         </div>}
         {room.phase === 'picture' && !pending.current && <div className="actions">
@@ -159,4 +186,5 @@ function App() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(<App/>);
+const studioMode = new URLSearchParams(window.location.search).get('mode') === 'studio';
+createRoot(document.getElementById('root')!).render(studioMode ? <Studio/> : <App/>);

@@ -1,3 +1,7 @@
-import {defineConfig} from 'vite';
-const proxy = {'/api': 'http://127.0.0.1:8000'};
-export default defineConfig({server:{proxy},preview:{proxy}});
+import {defineConfig, loadEnv} from 'vite';
+
+export default defineConfig(({mode}) => {
+  const {STUDY_API_TARGET} = loadEnv(mode, '.', 'STUDY_');
+  const proxy = {'/api': STUDY_API_TARGET || 'http://127.0.0.1:8000'};
+  return {server:{proxy},preview:{proxy}};
+});

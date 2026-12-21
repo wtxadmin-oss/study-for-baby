@@ -1,67 +1,143 @@
+import os
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+import psycopg
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from main import app
+from psycopg import sql
 
-client = TestClient(app)
+from domain import Attempt, decide
+from main import create_app
+from store import PostgreSQL
+
+EDITOR_KEY = "a-test-only-key-not-a-real-secret"
+HEADERS = {"X-Editor-Key": EDITOR_KEY}
 
 
-def start():
+@pytest.fixture
+def database(monkeypatch):
+    dsn = os.getenv("STUDY_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("Set STUDY_TEST_DATABASE_URL for PostgreSQL integration tests")
+    monkeypatch.setenv("STUDY_EDITOR_KEY", EDITOR_KEY)
+    schema = "s04_test_" + uuid4().hex
+    with psycopg.connect(dsn) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    store = PostgreSQL(dsn, schema)
+    try:
+        store.migrate()
+        yield store
+    finally:
+        with psycopg.connect(dsn) as db:
+            # Only this test's freshly generated, private schema is removed.
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture
+def client(database):
+    return TestClient(create_app(database))
+
+
+def start(client):
     response = client.post("/api/classrooms")
     assert response.status_code == 201
-    return response.json()["session_id"]
+    return response.json()
 
 
-def event(sid, kind, **extra):
+def event(client, sid, kind, **extra):
     return client.post(f"/api/classrooms/{sid}/events", json={
         "event_id": str(uuid4()), "step_id": "S04", "kind": kind, **extra,
     })
 
 
-def test_camera_pass_and_restore():
-    sid = start()
-    assert event(sid, "vision", choice="ball", confidence=.83).json()["result"] == "physical_correct"
-    saved = client.get(f"/api/classrooms/{sid}").json()
-    assert saved["phase"] == "done"
-    assert saved["course"]["version"] == 1
+@pytest.mark.parametrize(("kind", "args", "outcome"), [
+    ("vision", {"choice": "ball", "confidence": .83}, ("done", "physical_correct")),
+    ("vision", {"choice": "ball", "confidence": .4}, ("picture", "vision_uncertain")),
+    ("vision", {"choice": "other", "confidence": .8}, ("picture", "other_object")),
+    ("camera_unavailable", {}, ("picture", "camera_unavailable")),
+    ("timeout", {}, ("picture", "timeout")),
+])
+def test_rule_outcomes(kind, args, outcome):
+    assert decide("vision", Attempt(event_id=uuid4(), step_id="S04", kind=kind, **args)) == outcome
 
 
-def test_fallback_is_not_a_physical_pass():
+def test_picture_not_physical_and_invalid_transition():
+    assert decide("picture", Attempt(event_id=uuid4(), step_id="S04", kind="picture", choice="ball")) == ("done", "picture_correct")
+    with pytest.raises(HTTPException) as exc:
+        decide("done", Attempt(event_id=uuid4(), step_id="S04", kind="timeout"))
+    assert exc.value.status_code == 409
+
+
+def test_missing_database_fails_closed(monkeypatch):
+    monkeypatch.delenv("STUDY_DATABASE_URL", raising=False)
+    monkeypatch.delenv("PGDATABASE", raising=False)
+    assert TestClient(create_app()).post("/api/classrooms").status_code == 503
+
+
+def test_version_pin_and_restart(database, client):
+    original = start(client)
+    sid = original["session_id"]
+    assert original["course"]["version"] == 1
+    assert client.get("/api/studio/course").status_code == 401
+    body = {"expected_version": 1, "prompt": "Can you show me the ball?"}
+    assert client.post("/api/studio/course/publish", json=body, headers={"X-Editor-Key": "bad"}).status_code == 401
+    published = client.post("/api/studio/course/publish", json=body, headers=HEADERS)
+    assert published.status_code == 200
+    assert published.json()["version"] == 2
+    assert client.post("/api/studio/course/publish", json=body, headers=HEADERS).status_code == 409
+    assert event(client, sid, "camera_unavailable").json()["phase"] == "picture"
+    eid = str(uuid4())
+    final = event(client, sid, "picture", choice="ball", event_id=eid).json()
+    assert final["result"] == "picture_correct"
+    reopened = TestClient(create_app(PostgreSQL(database.dsn, database.schema)))
+    database.migrate()  # A repeat setup must not republish V1.
+    assert reopened.get(f"/api/classrooms/{sid}").json() == final
+    assert final["course"] == original["course"]
+    assert start(reopened)["course"] == published.json()
+    assert event(reopened, sid, "picture", choice="ball", event_id=eid).json() == final
+    assert event(reopened, sid, "picture", choice="other", event_id=eid).status_code == 409
+    active = reopened.get("/api/studio/course", headers=HEADERS).json()
+    assert active == published.json()
+
+
+def test_fallback_never_claims_physical_pass(client):
     for kind, args, result in [
         ("vision", {"choice": "ball", "confidence": .4}, "vision_uncertain"),
         ("vision", {"choice": "other", "confidence": .8}, "other_object"),
         ("camera_unavailable", {}, "camera_unavailable"),
         ("timeout", {}, "timeout"),
     ]:
-        sid = start()
-        first = event(sid, kind, **args).json()
+        sid = start(client)["session_id"]
+        first = event(client, sid, kind, **args).json()
         assert first["phase"] == "picture" and first["result"] == result
-        final = event(sid, "picture", choice="ball").json()
+        final = event(client, sid, "picture", choice="ball").json()
         assert final["phase"] == "done" and final["result"] == "picture_correct"
 
 
-def test_event_retry_and_conflict():
-    sid = start()
-    eid = str(uuid4())
-    first = event(sid, "timeout", event_id=eid)
-    assert first.status_code == 200
-    assert event(sid, "picture", choice="ball").status_code == 200
-    replay = event(sid, "timeout", event_id=eid)
-    assert replay.json()["result"] == "picture_correct"
-    assert event(sid, "camera_unavailable", event_id=eid).status_code == 409
-
-
-def test_only_one_concurrent_transition():
-    sid = start()
+def test_one_concurrent_transition(client, database):
+    sid = start(client)["session_id"]
     with ThreadPoolExecutor(max_workers=2) as pool:
-        statuses = list(pool.map(lambda _: event(sid, "vision", choice="ball", confidence=.9).status_code, [1, 2]))
+        statuses = list(pool.map(lambda _: event(client, sid, "vision", choice="ball", confidence=.9).status_code, [1, 2]))
     assert sorted(statuses) == [200, 409]
+    with database.transaction() as db:
+        assert db.execute("SELECT count(*) AS count FROM classroom_events").fetchone()["count"] == 1
 
 
-def test_validation_and_isolation():
-    sid = start()
-    assert event(sid, "picture", choice="ball").status_code == 409
-    assert event(sid, "vision", choice="ball", confidence=1.5).status_code == 422
-    assert event(sid, "vision", choice="ball", confidence=.8, image="raw").status_code == 422
+def test_one_concurrent_publish(client):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(lambda prompt: client.post("/api/studio/course/publish",
+            json={"prompt": prompt, "expected_version": 1}, headers=HEADERS).status_code,
+            ["First new lesson.", "Second new lesson."]))
+    assert sorted(statuses) == [200, 409]
+    assert start(client)["course"]["version"] == 2
+
+
+def test_validation_and_isolation(client):
+    sid = start(client)["session_id"]
+    assert event(client, sid, "picture", choice="ball").status_code == 409
+    assert event(client, sid, "vision", choice="ball", confidence=1.5).status_code == 422
+    assert event(client, sid, "vision", choice="ball", confidence=.8, image="raw").status_code == 422
     assert client.get(f"/api/classrooms/{uuid4()}").status_code == 404
+    assert client.post("/api/studio/course/publish", json={"prompt": "   ", "expected_version": 1}, headers=HEADERS).status_code == 422
