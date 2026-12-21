@@ -141,3 +141,78 @@ def test_validation_and_isolation(client):
     assert event(client, sid, "vision", choice="ball", confidence=.8, image="raw").status_code == 422
     assert client.get(f"/api/classrooms/{uuid4()}").status_code == 404
     assert client.post("/api/studio/course/publish", json={"prompt": "   ", "expected_version": 1}, headers=HEADERS).status_code == 422
+
+
+def activate_full(client):
+    body = {"expected_version": 1, "prompt": "Show me the ball.", "flow": "full"}
+    response = client.post("/api/studio/course/publish", headers=HEADERS, json=body)
+    assert response.status_code == 200
+    assert response.json()["version"] == 2 and response.json()["flow"] == "full"
+    return response.json()
+
+
+def test_full_lesson_evidence_and_restore(client, database):
+    original = start(client)
+    published = activate_full(client)
+    room = start(client)
+    sid = room["session_id"]
+    assert room["course"] == published and room["phase"] == "demo"
+    assert event(client, sid, "vision", choice="ball", confidence=.9).status_code == 409
+    assert event(client, sid, "continue").json()["phase"] == "vision"
+    assert event(client, sid, "timeout").json()["phase"] == "picture"
+    assert event(client, sid, "picture", choice="ball").json()["phase"] == "transfer"
+    assert event(client, sid, "picture", choice="ball").status_code == 409
+    eid = str(uuid4())
+    done = event(client, sid, "transfer", choice="ball", event_id=eid).json()
+    assert done["phase"] == "done"
+    assert done["evidence"] == [
+        {"stage": "demo", "result": "demo_viewed"},
+        {"stage": "vision", "result": "timeout"},
+        {"stage": "picture", "result": "picture_correct"},
+        {"stage": "transfer", "result": "transfer_correct"},
+    ]
+    reopened = TestClient(create_app(PostgreSQL(database.dsn, database.schema)))
+    assert event(reopened, sid, "transfer", choice="ball", event_id=eid).json() == done
+    assert reopened.get(f"/api/classrooms/{sid}").json() == done
+    assert reopened.get(f"/api/classrooms/{original['session_id']}").json() == original
+
+
+def test_full_lesson_uses_no_fallback_after_physical_match(client):
+    activate_full(client)
+    sid = start(client)["session_id"]
+    assert event(client, sid, "continue").status_code == 200
+    assert event(client, sid, "vision", choice="ball", confidence=.9).json()["phase"] == "transfer"
+    assert event(client, sid, "transfer").status_code == 422
+    result = event(client, sid, "transfer", choice="other").json()
+    assert result["phase"] == "done"
+    assert result["evidence"] == [
+        {"stage": "demo", "result": "demo_viewed"},
+        {"stage": "vision", "result": "physical_correct"},
+        {"stage": "transfer", "result": "transfer_other"},
+    ]
+
+
+def test_upgrade_preserves_existing_rows_and_published_target(database):
+    """Simulate the previous package, including a non-default active revision."""
+    from pathlib import Path
+    schema = "s04_old_" + uuid4().hex
+    with psycopg.connect(database.dsn) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    old = PostgreSQL(database.dsn, schema)
+    sid = uuid4()
+    try:
+        with old.transaction() as db:
+            db.execute((Path(__file__).with_name("migrations") / "001_s04.sql").read_text(encoding="utf-8"))
+            db.execute("INSERT INTO course_versions (course_id,version,step_id,prompt,timeout_seconds) VALUES ('my-toys',4,'S04','Old prompt',8)")
+            db.execute("INSERT INTO active_courses VALUES ('my-toys',4)")
+            db.execute("INSERT INTO classrooms (session_id,course_id,version,phase,result,expires_at) VALUES (%s,'my-toys',4,'done','picture_correct',CURRENT_TIMESTAMP + INTERVAL '1 day')", (sid,))
+            db.execute("INSERT INTO classroom_events (session_id,event_id,input,result) VALUES (%s,%s,jsonb_build_object('kind','picture'),'picture_correct')", (sid, uuid4()))
+        old.migrate()
+        old.migrate()
+        assert old.health()["version"] == 4 and old.health()["flow"] == "single"
+        snapshot = old.restore(sid)
+        assert snapshot["course"]["prompt"] == "Old prompt"
+        assert snapshot["evidence"] == [{"stage": "picture", "result": "picture_correct"}]
+    finally:
+        with psycopg.connect(database.dsn) as db:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

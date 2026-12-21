@@ -3,7 +3,11 @@ import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {restore, start, submit, type Classroom, type Attempt} from './api';
 import {Studio} from './studio';
+import {DemoBall, PlaygroundBall, ToyTruck} from './toys';
 import './style.css';
+
+const demoPrompt = 'This is a ball.';
+const transferPrompt = 'Which one is a ball?';
 
 const sessionKey = 'study-for-baby-s04';
 const modelURL = import.meta.env.VITE_DETECTOR_MODEL_URL ??
@@ -18,7 +22,35 @@ const captions: Record<string,string> = {
   vision_uncertain:'镜头没看清，我们改用图片。',
   camera_unavailable:'摄像头未启用，我们用图片继续。',
   timeout:'本次未识别到球，我们用图片继续。',
+  transfer_correct:'Yes! A ball! 你找到了另一种球。',
+  transfer_other:'This is a ball. 红色圆圆的是球。',
 };
+
+function Takeaways({room}: {room: Classroom}) {
+  const outcome = (stage: 'vision' | 'picture' | 'transfer') =>
+    room.evidence?.find(entry => entry.stage === stage)?.result;
+  const vision = outcome('vision');
+  const picture = outcome('picture');
+  const transfer = outcome('transfer');
+  const physicalText: Record<string, string> = {
+    physical_correct: '镜头识别到了球。',
+    camera_unavailable: '没有使用可用的摄像头，未验证实物。',
+    vision_uncertain: '镜头没看清，未验证实物。',
+    timeout: '时间内未识别到球，不能判断有没有拿对。',
+    other_object: '镜头识别到了其他物体，没有验证到球。',
+  };
+  return <section className="studio-current" aria-label="课堂回顾">
+    <strong>课堂回顾</strong>
+    <dl className="takeaways">
+      <dt>实物找球</dt><dd>{(vision && physicalText[vision]) || '未验证实物。'}</dd>
+      <dt>图片补做</dt><dd>{picture === 'picture_correct' ? '选对了图片里的足球。' :
+        picture === 'picture_other' ? '选了另一张图片。' : vision === 'physical_correct'
+        ? '不需要补做。' : '没有记录。'}</dd>
+      <dt>换图再认</dt><dd>{transfer === 'transfer_correct' ? '认出了另一种球。' :
+        transfer === 'transfer_other' ? '选了另一件玩具。' : '没有记录。'}</dd>
+    </dl>
+  </section>;
+}
 
 function App() {
   const [room, setRoom] = useState<Classroom|null>(null);
@@ -96,10 +128,14 @@ function App() {
     } finally {sending.current = false; setBusy(false);}
   }
 
+  const full = room?.course.flow === 'full';
+  const displayedPrompt = room?.phase === 'demo' ? demoPrompt
+    : room?.phase === 'transfer' ? transferPrompt : room?.course.prompt;
+
   function speak() {
     const voice = window.speechSynthesis?.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
-    if (!voice || !room) {setStatus('本机暂未提供英语语音，仍可看屏幕上的英语提示。'); return;}
-    const line = new SpeechSynthesisUtterance(room.course.prompt);
+    if (!voice || !displayedPrompt) {setStatus('本机暂未提供英语语音，仍可看屏幕上的英语提示。'); return;}
+    const line = new SpeechSynthesisUtterance(displayedPrompt);
     line.voice = voice; line.rate = .82;
     window.speechSynthesis.cancel(); window.speechSynthesis.speak(line);
   }
@@ -164,9 +200,15 @@ function App() {
         <p>听一听，找一找。准备好你的小球了吗？</p>
         <button onClick={begin} disabled={busy || restoring}>{restoring?'正在恢复…':'开始课堂'}</button>
       </> : <>
-        <p className="prompt" lang="en">{room.course.prompt}</p>
-        <button className="secondary" onClick={speak}>播放英语</button>
-        {room.result && <p role="status">{captions[room.result]}</p>}
+        {room.phase === 'demo' && <DemoBall />}
+        {(room.phase !== 'done' || !full) && <>
+          <p className="prompt" lang="en">{displayedPrompt}</p>
+          <button className="secondary" onClick={speak}>播放英语</button>
+        </>}
+        {room.result && captions[room.result] && <p role="status">{captions[room.result]}</p>}
+        {room.phase === 'demo' && !pending.current && <div className="actions">
+          <button disabled={busy} onClick={()=>record('continue')}>我看好了，去找球</button>
+        </div>}
         <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
         {room.phase === 'vision' && !pending.current && <div className="actions">
           <button onClick={enableCamera} disabled={busy || camera}>打开摄像头</button>
@@ -177,6 +219,13 @@ function App() {
           <button className="choice" aria-label="选择球" disabled={busy} onClick={()=>record('picture','ball')}>⚽</button>
           <button className="choice" aria-label="选择汽车" disabled={busy} onClick={()=>record('picture','other')}>🚗</button>
         </div>}
+        {room.phase === 'transfer' && !pending.current && <div className="actions">
+          <button className="choice toy-choice" aria-label="选择蓝色玩具卡车" disabled={busy}
+            onClick={()=>record('transfer','other')}><ToyTruck /></button>
+          <button className="choice toy-choice" aria-label="选择红色游戏球" disabled={busy}
+            onClick={()=>record('transfer','ball')}><PlaygroundBall /></button>
+        </div>}
+        {room.phase === 'done' && full && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
         {room.phase === 'done' && <button className="secondary" onClick={begin} disabled={busy}>再玩一次</button>}
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>

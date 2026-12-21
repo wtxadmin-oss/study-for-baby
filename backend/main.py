@@ -50,7 +50,7 @@ def create_app(store=None):
 
     @app.post("/api/studio/course/publish", dependencies=[Depends(require_editor)])
     def publish(body: Publish):
-        return database.publish(body.expected_version, body.prompt)
+        return database.publish(body.expected_version, body.prompt, body.flow)
 
     return app
 

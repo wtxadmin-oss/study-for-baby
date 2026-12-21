@@ -1,14 +1,17 @@
-export type Course = {course_id: string; version: number; step_id: 'S04'; prompt: string; timeout_seconds: number};
+export type CourseFlow = 'single' | 'full';
+export type Evidence = {stage: 'demo' | 'vision' | 'picture' | 'transfer'; result: string};
+export type Course = {course_id: string; version: number; step_id: 'S04'; prompt: string; timeout_seconds: number; flow?: CourseFlow};
 export type Classroom = {
   session_id: string;
   course: Course;
-  phase: 'vision' | 'picture' | 'done';
+  phase: 'demo' | 'vision' | 'picture' | 'transfer' | 'done';
   result: string | null;
+  evidence?: Evidence[];
 };
 export type Attempt = {
   event_id: string;
   step_id: 'S04';
-  kind: 'vision' | 'picture' | 'camera_unavailable' | 'timeout';
+  kind: 'continue' | 'transfer' | 'vision' | 'picture' | 'camera_unavailable' | 'timeout';
   choice?: 'ball' | 'other';
   confidence?: number;
 };
@@ -26,9 +29,9 @@ export const submit = (id: string, event: Attempt) => request<Classroom>('/api/c
 export const loadCourse = (key: string) => request<Course>('/api/studio/course', {
   headers: {'X-Editor-Key': key},
 });
-export const publishCourse = (key: string, prompt: string, expectedVersion: number) =>
+export const publishCourse = (key: string, prompt: string, expectedVersion: number, flow: CourseFlow) =>
   request<Course>('/api/studio/course/publish', {
     method: 'POST',
     headers: {'X-Editor-Key': key, 'Content-Type': 'application/json'},
-    body: JSON.stringify({prompt, expected_version: expectedVersion}),
+    body: JSON.stringify({prompt, expected_version: expectedVersion, flow}),
   });
