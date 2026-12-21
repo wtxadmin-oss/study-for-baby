@@ -45,7 +45,12 @@ $variables = @{
 }
 foreach ($name in $variables.Keys) {
     $old[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-    [Environment]::SetEnvironmentVariable($name, $variables[$name], 'Process')
+    if ($null -eq $variables[$name]) {
+        # libpq distinguishes an absent service name from an empty service name.
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($name, $variables[$name], 'Process')
+    }
 }
 Push-Location -LiteralPath $backend
 try {
@@ -55,5 +60,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'FastAPI did not exit normally.' }
 } finally {
     Pop-Location
-    foreach ($name in $old.Keys) { [Environment]::SetEnvironmentVariable($name, $old[$name], 'Process') }
+    foreach ($name in $old.Keys) {
+        if ($null -eq $old[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $old[$name], 'Process')
+        }
+    }
 }
