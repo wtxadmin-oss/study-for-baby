@@ -30,3 +30,32 @@
 .classroom-page .class-body button:not(.secondary,.toy-choice,.class-course){background:var(--teal);color:white}
 .classroom-page .class-body footer{border-top:1px solid #e5ece6;margin-top:24px;padding-top:12px;font-size:.76rem;color:#425c55}
 @media(max-width:520px){.classroom-page{padding-top:14px}.classroom-page>header{padding-bottom:15px}.classroom-page .class-banner{padding:23px 18px}.classroom-page .class-surface{border-radius:20px}.classroom-page .class-instruction{gap:8px;padding:12px}}
+
+/* Picture-book scene: flat illustration and clear, gesture-driven interactions. */
+.classroom-page .class-banner{position:relative;isolation:isolate;background:#d8f4df}
+.classroom-page .class-banner::before,.classroom-page .class-instruction::before{content:'';pointer-events:none;position:absolute;inset:0;z-index:-1;background:radial-gradient(ellipse at 86% 12%,#fff7ce 0 12%,transparent 13%),radial-gradient(ellipse at 18% 100%,#a9d9bf 0 16%,transparent 17%);opacity:.74}
+.classroom-page .class-welcome-owl{width:clamp(95px,26vw,192px);flex:0 0 auto}
+.classroom-page .class-welcome-owl figcaption{display:none}
+.classroom-page .class-instruction{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(110px,26%) 1fr;border:0;border-radius:25px;gap:12px;background:#dff3d8;min-height:185px;padding:17px clamp(11px,3vw,25px)}
+.classroom-page .class-instruction::before{border-radius:inherit}
+.classroom-page .class-question{position:relative;background:#fffcf0;border:2px solid #f1dfae;border-radius:20px;padding:clamp(12px,3vw,24px);box-shadow:0 6px 0 #2f513318;margin:4px 0}
+.classroom-page .class-question::before{content:'';position:absolute;top:35%;left:-10px;width:16px;height:16px;background:#fffcf0;border-left:2px solid #f1dfae;border-bottom:2px solid #f1dfae;transform:rotate(45deg)}
+.classroom-page .class-lesson-label{font-size:.74rem;font-weight:800;color:#805624;background:#f9e9b8;border-radius:1em;padding:3px 9px;display:inline-block;margin-bottom:8px}
+.classroom-page .class-question-copy{margin:2px 0;color:#235047;font-weight:750}
+.classroom-page .teacher-owl{margin:0;gap:0;text-align:center}
+.classroom-page .teacher-owl svg{width:100%;max-width:210px;background:none;border-radius:0;overflow:visible}
+.classroom-page .teacher-owl figcaption{display:grid;margin:-7px 0 0;color:#315747;font-size:.72rem}
+.classroom-page .teacher-owl figcaption b{font-size:.86rem}
+.classroom-page .owl-hover{animation:owl-float 3.2s ease-in-out infinite;transform-origin:110px 130px}
+.classroom-page .owl-eyes{animation:owl-blink 6s infinite;transform-origin:110px 91px}
+.classroom-page .teacher-speak .owl-beak{animation:owl-speak .34s ease-in-out infinite alternate;transform-origin:110px 109px}
+.classroom-page .teacher-wave .owl-wing-right,.classroom-page .teacher-celebrate .owl-wing{animation:owl-wave .6s ease-in-out infinite alternate;transform-origin:167px 123px}
+.classroom-page .teacher-celebrate .owl-stars{opacity:1;animation:owl-spark .9s ease-in-out infinite alternate}
+.classroom-page .owl-stars{opacity:.4}
+@keyframes owl-float{50%{transform:translateY(-5px)}}
+@keyframes owl-blink{0%,46%,51%,100%{transform:scaleY(1)}49%{transform:scaleY(.08)}}
+@keyframes owl-speak{to{transform:scaleY(1.75)}}
+@keyframes owl-wave{to{transform:rotate(-12deg)}}
+@keyframes owl-spark{to{opacity:.45}}
+@media(max-width:520px){.classroom-page .class-instruction{grid-template-columns:92px 1fr;min-height:142px;gap:9px;margin-bottom:12px}.classroom-page .class-welcome-owl{width:94px}.classroom-page .class-question .prompt{font-size:clamp(1.15rem,5vw,1.6rem)}}
+@media(prefers-reduced-motion:reduce){.classroom-page .teacher-owl *{animation:none!important}}

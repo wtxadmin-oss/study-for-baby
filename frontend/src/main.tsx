@@ -240,10 +240,12 @@ function App() {
   const caption = (pictureOnly || room?.course.customized) && room?.result && /^(picture|transfer)_/.test(room.result) ? ({picture_correct:'答对了！',picture_other:'选了另一张图片。',transfer_correct:'换一张图也认出来了！',transfer_other:'这次选了另一张图。'} as Record<string,string>)[room.result] : room?.result && captions[room.result];
 
   const playback = useRef<HTMLAudioElement|null>(null);
+  const [audioPlaying,setAudioPlaying]=useState(false);
   function stopPlayback() {
+    setAudioPlaying(false);
     const clip = playback.current;
     playback.current = null;
-    if (clip) {clip.onended = null;clip.onerror = null;clip.pause();}
+    if (clip) {clip.onplay = null;clip.onended = null;clip.onerror = null;clip.pause();}
     window.speechSynthesis?.cancel();
   }
   useEffect(()=>{
@@ -262,6 +264,7 @@ function App() {
     if (!asset || !/^[a-z0-9-]+$/.test(asset)) {setStatus(failed);return;}
     const clip = new Audio(import.meta.env.BASE_URL + 'audio/' + asset + '.mp3');
     playback.current = clip;
+    clip.onplay=()=>{if(playback.current===clip)setAudioPlaying(true);};
     const onError = () => {
       if (playback.current === clip) {stopPlayback();setStatus(failed);}
     };
@@ -278,10 +281,12 @@ function App() {
     const asset = room?.activity?.audio_asset_id;
     if (room && asset && /^[a-z0-9-]+$/i.test(asset)) {
       window.speechSynthesis?.cancel();
-      playback.current?.pause();
+      stopPlayback();
       const clip = new Audio(classroomAudioUrl(room, asset));
       playback.current = clip;
-      void clip.play().catch(()=>{if (playback.current === clip) setStatus('英语音频暂时无法播放，请看屏幕上的提示。');});
+    clip.onplay=()=>{if(playback.current===clip)setAudioPlaying(true);};
+      clip.onended=()=>{if(playback.current===clip)stopPlayback();};
+      void clip.play().catch(()=>{if (playback.current === clip) {stopPlayback();setStatus('英语音频暂时无法播放，请看屏幕上的提示。');}});
       return;
     }
     const voice = window.speechSynthesis?.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
@@ -357,7 +362,7 @@ function App() {
     <section className="card class-surface">
       <div className="class-banner"><div><span className="class-kicker">{room ? (room.phase==='done' ? '课堂回顾' : '英语练习') : '英语小课堂'}</span>
       <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>{!room && <p>听一听、看一看，选一节课开始吧。</p>}</div>
-      {!room && <span className="class-spark" aria-hidden="true">✦</span>}</div>
+      {!room && <div className="class-welcome-owl"><TeacherAvatar action="wave"/></div>}</div>
       <div className="class-body">
       {!room ? <>
         {restoring && <p>正在恢复…</p>}
@@ -370,11 +375,12 @@ function App() {
         <div className="class-course-grid">{courses?.map(course=><button className="class-course" key={course.course_id} onClick={()=>begin(course.course_id)}
           disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
       </> : <>
-        <div className="class-instruction"><TeacherAvatar action={room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'}/><div>
+        <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'} audioPlaying={audioPlaying}/><div className="class-question"><span className="class-lesson-label">{room.phase==='done' ? '我们做完啦' : '轮到你啦'}</span>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{displayedPrompt}</p>
           <button className="secondary" onClick={speak}>播放英语</button>
         </>}
+        {!displayedPrompt && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
         <StageVisual room={room}/>
         {caption && <p className={'class-feedback'+(/uncertain|timeout|unavailable|other/.test(room.result ?? '') ? ' is-uncertain' : '')} role="status">{caption}</p>}
@@ -386,8 +392,8 @@ function App() {
           </div>
           {isListeningChoice(room) && <Choices room={room} disabled={busy} choose={id=>record('listening',id)}/>}
         </>}
-        {room.activity?.kind === 'demo' && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
-        {(room.activity?.kind === 'picture' || room.activity?.kind === 'letter') && !pending.current &&
+        {room.activity?.kind === 'demo' && room.phase !== 'demo' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
+        {(room.activity?.kind === 'picture' || room.activity?.kind === 'letter') && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
           <SpeechPanel sessionId={room.session_id} activityId={room.activity.id} onTranscript={()=>record('practice_done')}/>
