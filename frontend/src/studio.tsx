@@ -4,7 +4,7 @@ import {
   type Attempt, type CourseFlow, type Classroom, type Draft, type DraftActivity, type Phase, type Template, type Preview,
 } from './api';
 import {Asset, assetLabels} from './toys';
-import {Choices, roomPrompt, StageVisual} from './room-view';
+import {Choices, roomPrompt, StageVisual, isListening} from './room-view';
 
 type Stage = Exclude<Phase,'done'>;
 const fullDefaults: Pick<Draft['activities'],'demo'|'transfer'> = {
@@ -12,7 +12,16 @@ const fullDefaults: Pick<Draft['activities'],'demo'|'transfer'> = {
   transfer:{prompt:'Which one is a ball?', audio_asset_id:'which-one-is-a-ball-v1', correct_option_id:'ball',
     options:[{id:'other',label:'蓝色玩具卡车',asset_id:'toy-truck'},{id:'ball',label:'红色游戏球',asset_id:'playground-ball'}]},
 };
-const stageLabels: Record<Stage,string> = {demo:'示范',vision:'实物识别',picture:'图片选择',transfer:'换图再认'};
+const clips: Record<string,string> = {
+  'show-me-red-v1':'Show me red.',
+  'this-is-red-v1':'This is red.',
+  'which-one-is-red-v1':'Which one is red?',
+  'show-me-the-ball-v1':'Show me the ball.',
+  'this-is-a-ball-v1':'This is a ball.',
+  'which-one-is-a-ball-v1':'Which one is a ball?',
+};
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const stageLabels: Record<Stage,string> = {listening:'听音选图',listening_choice:'听音选图',demo:'示范',vision:'实物识别',picture:'图片选择',transfer:'换图再认'};
 
 function describeError(error: unknown) {
   const code = error instanceof ApiError ? error.status : 0;
@@ -37,6 +46,7 @@ export function Studio() {
   const [key,setKey] = useState('');
   const [templates,setTemplates] = useState<Template[]>([]);
   const [template,setTemplate] = useState<Template|null>(null);
+  const [newSlug,setNewSlug] = useState<string|null>(null);
   const [draft,setDraft] = useState<Draft|null>(null);
   const [preview,setPreview] = useState<Preview|null>(null);
   const [room,setRoom] = useState<Classroom|null>(null);
@@ -47,12 +57,28 @@ export function Studio() {
 
   function clearPreview() {setPreview(null);setRoom(null);setHistory([]);}
   function select(next: Template|null) {
-    setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);setStatus('');
+    setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);setStatus('');
   }
   function edit(next: Draft) {setDraft(next);clearPreview();setStatus('');}
   function editActivity(phase: Stage, next: DraftActivity) {
     if (draft) edit({...draft,activities:{...draft.activities,[phase]:next}});
   }
+  function toggleListening(enabled: boolean) {
+    if (!draft || draft.flow !== 'picture') return;
+    const activities = {...draft.activities};
+    if (enabled) {
+      const source = activities.picture;
+      activities.listening = {
+        prompt:clips['show-me-red-v1'], audio_asset_id:'show-me-red-v1',
+        options:source?.options?.map(o=>({...o})) ?? [], correct_option_id:source?.correct_option_id ?? null,
+      };
+    } else delete activities.listening;
+    edit({...draft,activities});
+  }
+
+  const conflictingSlug = newSlug !== null && templates.some(t=>t.course_id === newSlug.trim());
+  const slugInvalid = newSlug !== null && (!slugPattern.test(newSlug.trim()) || newSlug.trim().length > 40 || conflictingSlug);
+
   function editFlow(flow: CourseFlow) {
     if (!draft || flow === draft.flow) return;
     const {demo,vision,picture,transfer} = draft.activities;
@@ -70,7 +96,10 @@ export function Studio() {
       const next = await loadTemplates(key.trim());
       const matching = next.find(t=>t.course_id === template?.course_id);
       setTemplates(next);
-      if (stale && matching && draft) {
+      if (newSlug !== null && draft) {
+        setTemplate(matching ?? next[0] ?? null);clearPreview();setStale(false);
+        setStatus('已读取最新模板，保留新课程草稿；如标识已被占用，请换一个。');
+      } else if (stale && matching && draft) {
         setTemplate(matching);clearPreview();setStale(false);setStatus('已读取最新版本，保留你的草稿。');
       } else {
         select(matching ?? next[0] ?? null);
@@ -81,10 +110,10 @@ export function Studio() {
   }
 
   async function buildPreview() {
-    if (!draft || !template || busy || stale) return;
+    if (!draft || !template || busy || stale || slugInvalid) return;
     setBusy(true);clearPreview();setStatus('');
     try {
-      const result = await previewCourse(key.trim(),template.course_id,template.version,draft);
+      const result = await previewCourse(key.trim(),newSlug?.trim() ?? template.course_id,newSlug === null ? template.version : 0,draft);
       setPreview(result);setRoom(result.room);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) setStale(true);
@@ -108,8 +137,8 @@ export function Studio() {
     setBusy(true);setStatus('');
     try {
       const next = await publishCourse(key.trim(),preview.preview_token);
-      const published = {...template,title:next.title ?? draft?.title ?? template.title,version:next.version,draft:draft ?? template.draft};
-      setTemplates(templates.map(t=>t.course_id===published.course_id ? published : t));
+      const published = {...template,course_id:next.course_id,title:next.title ?? draft?.title ?? template.title,version:next.version,draft:draft ?? template.draft};
+      setTemplates([...templates.filter(t=>t.course_id!==published.course_id),published]);
       select(published);
       setStatus(`已发布 V${next.version}，只影响新开的课堂。`);
     } catch (err) {clearPreview();setStale(true);setStatus(describeError(err));}
@@ -132,6 +161,13 @@ export function Studio() {
           <label>课程模板<select value={template.course_id} onChange={e=>select(templates.find(t=>t.course_id===e.target.value) ?? null)}>
             {templates.map(t=><option key={t.course_id} value={t.course_id}>{t.title} · {t.version ? 'V'+t.version : '未发布'}</option>)}
           </select></label>
+          {draft.flow === 'picture' && newSlug === null && <button type="button" className="secondary"
+            onClick={()=>{setNewSlug('');edit({...draft,title:draft.title+'（副本）'});}}>复制为新课程</button>}
+          {newSlug !== null && <>
+            <label>新课程标识<input value={newSlug} maxLength={40} placeholder="例如 red-and-blue"
+              autoCapitalize="off" spellCheck={false} onChange={e=>{setNewSlug(e.target.value);clearPreview();setStatus('');}}/></label>
+            <small>{conflictingSlug ? '该标识已被占用，请使用新标识。' : '使用小写英文字母、数字和连字符。新课程不会覆盖模板。'}</small>
+          </>}
           <label>课程标题<input maxLength={160} value={draft.title} onChange={e=>edit({...draft,title:e.target.value})}/></label>
           <label>课堂流程<select value={draft.flow} onChange={e=>editFlow(e.target.value as CourseFlow)}>
             {draft.flow === 'picture' ? <option value="picture">只做图片</option> : <>
@@ -140,11 +176,22 @@ export function Studio() {
           </select></label>
           {draft.activities.vision && <label>实物识别等待秒数<input type="number" min={1} max={60} step={1}
             value={draft.timeout_seconds} onChange={e=>edit({...draft,timeout_seconds:e.target.valueAsNumber || 1})}/></label>}
+          {draft.flow === 'picture' && <label className="inline-field"><input type="checkbox"
+            checked={Boolean(draft.activities.listening)} onChange={e=>toggleListening(e.target.checked)}/>启用听音选图</label>}
           {(Object.entries(draft.activities) as [Stage,DraftActivity][]).map(([phase,activity])=><fieldset key={phase} className="studio-form">
             <legend>{stageLabels[phase] ?? phase}</legend>
+            {phase === 'listening' ? <>
+              <label>听音音频<select value={activity.audio_asset_id ?? ''} onChange={e=>editActivity(phase,{
+                ...activity,prompt:clips[e.target.value],audio_asset_id:e.target.value,
+              })}>
+                {Object.entries(clips).map(([id,prompt])=><option key={id} value={id}>{prompt}</option>)}
+              </select></label>
+              <small>孩子听完后才看到图片，不会看到英文台词。</small>
+            </> : <>
             <label>{stageLabels[phase]}台词<textarea maxLength={160} lang="en" value={activity.prompt ?? ''}
               onChange={e=>editActivity(phase,{...activity,prompt:e.target.value,audio_asset_id:null})}/></label>
             <small>{activity.audio_asset_id ? '已配固定英语音频，修改台词后会取消该音频。' : '未配固定录音，课堂可使用本地英语语音或阅读台词。'}</small>
+            </>}
             {phase === 'demo' && <AssetField caption="示范素材" value={activity.asset_id ?? ''}
               onChange={id=>editActivity(phase,{...activity,asset_id:id || null})}/>}
             {activity.options?.map((option,index)=><fieldset key={option.id} className="studio-form">
@@ -159,7 +206,7 @@ export function Studio() {
                 onChange={()=>editActivity(phase,{...activity,correct_option_id:option.id})}/>设为正确答案</label>
             </fieldset>)}
           </fieldset>)}
-          <button type="button" onClick={buildPreview} disabled={stale || !draft.title.trim()}>生成预览</button>
+          <button type="button" onClick={buildPreview} disabled={stale || slugInvalid || !draft.title.trim()}>生成预览</button>
         </fieldset>
       </>}
       {preview && room && <section className="studio-current" aria-label="待发布演练">
@@ -169,6 +216,12 @@ export function Studio() {
         <p className="prompt" lang="en">{roomPrompt(room)}</p>
         {room.activity?.audio_asset_id && <audio controls preload="none" aria-label="演练英语音频" key={room.activity.id}
           src={import.meta.env.BASE_URL + 'audio/' + room.activity.audio_asset_id + '.mp3'}/>}
+        {isListening(room) && <div className="actions">
+          {room.phase === 'listening' && <button disabled={busy}
+            onClick={()=>rehearse('audio_played')}>模拟播放完成</button>}
+          <button className="secondary" disabled={busy} onClick={()=>rehearse('audio_fallback')}>模拟跳过听音题</button>
+        </div>}
+        {room.phase === 'listening_choice' && <Choices room={room} disabled={busy} choose={id=>rehearse('listening',id)}/>}
         {room.phase === 'demo' && <button disabled={busy} onClick={()=>rehearse('continue')}>继续</button>}
         {room.phase === 'vision' && <div className="actions">
           <button disabled={busy} onClick={()=>rehearse('vision','ball',.8)}>模拟识别到球</button>
@@ -181,6 +234,7 @@ export function Studio() {
         {room.result && <p role="status">
           {({demo_viewed:'示范完成',physical_correct:'实物识别成功',picture_correct:'图片选择正确',picture_other:'选了另一张图片',
             transfer_correct:'换图辨认正确',transfer_other:'换图选了另一张图片',camera_unavailable:'摄像头不可用，转入图片',
+            listening_correct:'模拟听音选择正确',listening_other:'模拟听音选了另一张图片',audio_unavailable:'模拟跳过听音题',
             timeout:'识别超时，转入图片',other_object:'识别到其他物品，转入图片'} as Record<string,string>)[room.result] ?? room.result}
         </p>}
         <div className="actions">

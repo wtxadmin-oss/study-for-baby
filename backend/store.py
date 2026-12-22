@@ -13,7 +13,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from curriculum import (STEPS, TITLE, activity_view, colors_draft, definition, public_course,
+from curriculum import (TITLE, activity_view, colors_draft, definition, public_course, start_phase,
                         validate_course_template)
 from domain import transition
 
@@ -83,11 +83,14 @@ class PostgreSQL:
 
     def templates(self):
         with self.transaction() as db:
+            active = db.execute("""SELECT v.* FROM active_courses a JOIN course_versions v
+                                USING (course_id,version) ORDER BY course_id""").fetchall()
+            rows = {row["course_id"]: row for row in active}
+            if COURSE_ID not in rows:
+                raise HTTPException(503, "No published course.")
             result = []
-            for course_id in TITLE:
-                row = self._active(db, course_id)
-                if row is None and course_id == COURSE_ID:
-                    raise HTTPException(503, "No published course.")
+            for course_id in dict.fromkeys((*TITLE, *rows)):
+                row = rows.get(course_id)
                 draft = definition(row) if row else colors_draft()
                 result.append({"course_id": course_id, "title": draft.title,
                                "version": row["version"] if row else 0, "draft": draft.model_dump(mode="json")})
@@ -150,11 +153,12 @@ class PostgreSQL:
                          WHERE s.session_id=%s AND s.expires_at > CURRENT_TIMESTAMP""", (sid,)).fetchone()
         PostgreSQL._authorize(row, token)
         evidence = db.execute("""SELECT stage,result FROM classroom_events WHERE session_id=%s AND stage IS NOT NULL
-                              ORDER BY CASE stage WHEN 'demo' THEN 1 WHEN 'vision' THEN 2
-                                                  WHEN 'picture' THEN 3 ELSE 4 END""", (sid,)).fetchall()
+                              ORDER BY CASE stage WHEN 'listening' THEN 0 WHEN 'listening_choice' THEN 1
+                                                  WHEN 'demo' THEN 2 WHEN 'vision' THEN 3
+                                                  WHEN 'picture' THEN 4 ELSE 5 END, created_at, event_id""", (sid,)).fetchall()
         draft = definition(row)
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
-                "course": public_course(row, draft), "activity": activity_view(draft, row["phase"])}
+                "course": public_course(row, draft, row["phase"]), "activity": activity_view(draft, row["phase"])}
 
     def start(self, course_id=COURSE_ID, token=None):
         if not token:
@@ -166,7 +170,7 @@ class PostgreSQL:
                 raise HTTPException(404, "Course is not published.")
             db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash)
                        VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s)""",
-                       (sid, course_id, pick["version"], STEPS[pick["flow"]][0], _token_hash(token)))
+                       (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token)))
             return self._snapshot(db, sid, token)
 
     def restore(self, sid, token=None):

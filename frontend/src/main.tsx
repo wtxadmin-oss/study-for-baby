@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {ApiError, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
-import {Choices, StageVisual, roomPrompt} from './room-view';
+import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
 import './style.css';
 
 const sessionKey = 'study-for-baby-s04';
@@ -20,12 +20,17 @@ const captions: Record<string,string> = {
   camera_unavailable:'摄像头未启用，我们用图片继续。',
   timeout:'本次未识别到球，我们用图片继续。',
   transfer_correct:'Yes! A ball! 你找到了另一种球。',
+  listening_correct:'这次听音选图答对了。继续下一步。',
+  listening_other:'这次听音选了另一张图。继续下一步。',
+  audio_unavailable:'已跳过听音题，继续下一步。',
   transfer_other:'This is a ball. 红色圆圆的是球。',
 };
 
 function Takeaways({room}: {room: Classroom}) {
   const outcome = (stage: 'vision' | 'picture' | 'transfer') =>
     room.evidence?.find(entry => entry.stage === stage)?.result;
+  const listening = room.evidence?.find(entry=>entry.result === 'listening_correct' ||
+    entry.result === 'listening_other' || entry.result === 'audio_unavailable')?.result;
   const vision = outcome('vision');
   const picture = outcome('picture');
   const transfer = outcome('transfer');
@@ -43,6 +48,8 @@ function Takeaways({room}: {room: Classroom}) {
   return <section className="studio-current" aria-label="课堂回顾">
     <strong>课堂回顾</strong>
     <dl className="takeaways">
+      {listening && <><dt>听音选图</dt><dd>{listening === 'audio_unavailable'
+        ? '本次跳过，没有验证听音表现。' : classified(listening)}</dd></>}
       {!pictureOnly && <><dt>实物找球</dt><dd>{(vision && physicalText[vision]) || '未验证实物。'}</dd></>}
       <dt>{pictureOnly ? '图片练习' : '图片补做'}</dt><dd>{generic && picture ? classified(picture) : picture === 'picture_correct' ? '选对了图片里的足球。' :
         picture === 'picture_other' ? '选了另一张图片。' : vision === 'physical_correct'
@@ -143,6 +150,7 @@ function App() {
   async function record(kind: Attempt['kind'], choice?: Attempt['choice'], confidence?: number) {
     if (!room || sending.current) return;
     sending.current = true;
+    stopPlayback();
     stopCamera(); setCamera(false); setBusy(true); setStatus('');
     const attempt = pending.current ?? {event_id:crypto.randomUUID(),...(room.activity ? {activity_id:room.activity.id} : {step_id:'S04'}),kind,choice,confidence};
     pending.current = attempt;
@@ -163,8 +171,39 @@ function App() {
   const caption = (pictureOnly || room?.course.customized) && room?.result && /^(picture|transfer)_/.test(room.result) ? ({picture_correct:'答对了！',picture_other:'选了另一张图片。',transfer_correct:'换一张图也认出来了！',transfer_other:'这次选了另一张图。'} as Record<string,string>)[room.result] : room?.result && captions[room.result];
 
   const playback = useRef<HTMLAudioElement|null>(null);
-  useEffect(()=>()=>{playback.current?.pause();window.speechSynthesis?.cancel();},
-    [room?.session_id,room?.phase]);
+  function stopPlayback() {
+    const clip = playback.current;
+    playback.current = null;
+    if (clip) {clip.onended = null;clip.onerror = null;clip.pause();}
+    window.speechSynthesis?.cancel();
+  }
+  useEffect(()=>{
+    const pauseHidden = () => {if (document.hidden) stopPlayback();};
+    document.addEventListener('visibilitychange',pauseHidden);
+    window.addEventListener('pagehide',stopPlayback);
+    return ()=>{document.removeEventListener('visibilitychange',pauseHidden);
+      window.removeEventListener('pagehide',stopPlayback);stopPlayback();};
+  },[room?.session_id,room?.phase]);
+
+  function playListening() {
+    if (!room || !isListening(room) || sending.current) return;
+    stopPlayback();setStatus('');
+    const asset = room.activity?.audio_asset_id;
+    const failed = '题目音频暂时无法播放。可以重播或跳过听音题。';
+    if (!asset || !/^[a-z0-9-]+$/.test(asset)) {setStatus(failed);return;}
+    const clip = new Audio(import.meta.env.BASE_URL + 'audio/' + asset + '.mp3');
+    playback.current = clip;
+    const onError = () => {
+      if (playback.current === clip) {stopPlayback();setStatus(failed);}
+    };
+    clip.onerror = onError;
+    clip.onended = () => {
+      if (playback.current !== clip) return;
+      stopPlayback();
+      if (room.phase === 'listening') void record('audio_played');
+    };
+    void clip.play().catch(onError);
+  }
 
   function speak() {
     const asset = room?.activity?.audio_asset_id;
@@ -262,6 +301,14 @@ function App() {
           <button className="secondary" onClick={speak}>播放英语</button>
         </>}
         {caption && <p role="status">{caption}</p>}
+        {isListening(room) && !pending.current && <>
+          <p>{room.phase === 'listening' ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>
+          <div className="actions">
+            <button disabled={busy} onClick={playListening}>{room.phase === 'listening' ? '播放题目' : '重播题目'}</button>
+            <button disabled={busy} className="secondary" onClick={()=>record('audio_fallback')}>跳过听音题</button>
+          </div>
+          {room.phase === 'listening_choice' && <Choices room={room} disabled={busy} choose={id=>record('listening',id)}/>}
+        </>}
         {room.phase === 'demo' && !pending.current && <div className="actions">
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}

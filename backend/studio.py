@@ -9,10 +9,10 @@ from typing import Annotated
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from curriculum import STEPS, Draft, activity_view, public_course
+from curriculum import Draft, activity_view, public_course, start_phase
 from domain import Attempt, transition
 
-CourseID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
+CourseID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=40)]
 PreviewToken = Annotated[str, StringConstraints(min_length=1, max_length=20000)]
 
 
@@ -56,7 +56,7 @@ def read_receipt(key, receipt):
 
 def simulate(preview, history):
     draft = preview.draft
-    phase = STEPS[draft.flow][0]
+    phase = start_phase(draft)
     evidence = []
     ids = set()
     result = None
@@ -70,5 +70,5 @@ def simulate(preview, history):
     row = {"course_id": preview.course_id, "version": preview.expected_version + 1, "step_id": "S04",
            "prompt": draft.activities.get("vision", draft.activities["picture"]).prompt,
            "timeout_seconds": draft.timeout_seconds, "flow": draft.flow, "definition": True}
-    return {"session_id": "rehearsal", "course": public_course(row, draft), "phase": phase,
+    return {"session_id": "rehearsal", "course": public_course(row, draft, phase), "phase": phase,
             "result": result, "evidence": evidence, "activity": activity_view(draft, phase)}

@@ -324,3 +324,82 @@ def test_colors_own_snapshots_and_browser_access(client, database):
     assert outsider.post(new_path, json=snapshot_event("transfer", "transfer", choice="red")).json()["result"] == "transfer_correct"
     assert reopened.get(f"/api/classrooms/{original_toys['session_id']}").json() == original_toys
     assert start(outsider)["course"] == toys_v2
+
+
+def cloned_listening_course(client, slug):
+    template = preview_course(client, "my-colors")
+    template.update(course_id=slug, version=0)
+    draft = template["draft"]
+    draft["title"] = "Listening: colors"
+    draft["activities"]["listening"] = {
+        **draft["activities"]["picture"],
+        "prompt": "Show me red.",
+        "audio_asset_id": "show-me-red-v1",
+    }
+    return template
+
+
+def test_new_course_reserved_at_publication_and_listening_pinned(client, database):
+    baseline = [dict(course) for course in client.get("/api/courses").json()]
+    template = cloned_listening_course(client, "colors-listening")
+    before = classroom_count(database)
+    first = preview(client, template)
+    competing = preview(client, template)
+    assert first["room"]["phase"] == "listening"
+    assert not first["room"]["activity"]["options"]
+    assert first["room"]["activity"]["prompt"] is None and not first["room"]["course"]["prompt"]
+    assert first["room"]["activity"]["audio_asset_id"] == "show-me-red-v1"
+    assert client.get("/api/courses").json() == baseline
+    assert client.post("/api/classrooms", json={"course_id": "colors-listening"}).status_code == 404
+    token = first["preview_token"]
+    faux = [snapshot_event("listening", "audio_played"), snapshot_event("listening_choice", "listening", choice="red")]
+    sim = client.post("/api/studio/rehearse", headers=HEADERS, json={"preview_token": token, "history": faux}).json()
+    assert sim["result"] == "listening_correct"
+    assert classroom_count(database) == before
+
+    assert publish_receipt(client, first).json()["version"] == 1
+    assert publish_receipt(client, competing).status_code == 409
+    indexed = preview_course(client, "colors-listening")
+    assert indexed["version"] == 1
+    assert preview_course(client, "my-colors")["version"] == 0
+    assert {c["course_id"]: c["version"] for c in client.get("/api/courses").json()} == {
+        **{c["course_id"]: c["version"] for c in baseline}, "colors-listening": 1,
+    }
+    old = client.post("/api/classrooms", json={"course_id": "colors-listening"}).json()
+    path = f"/api/classrooms/{old['session_id']}"
+    assert client.post(path+"/events", json=snapshot_event("listening", "listening", choice="red")).status_code == 409
+    assert client.post(path+"/events", json=faux[0]).json()["phase"] == "listening_choice"
+    choice = client.get(path).json()["activity"]
+    assert choice["prompt"] is None and "correct_option_id" not in choice
+    assert [opt["label"] for opt in choice["options"]] == ["第 1 张图", "第 2 张图"]
+
+    indexed["draft"]["activities"]["listening"].update(
+        prompt="Which one is red?", audio_asset_id="which-one-is-red-v1")
+    assert publish_receipt(client, preview(client, indexed)).json()["version"] == 2
+    reopened = TestClient(create_app(PostgreSQL(database.dsn, database.schema)))
+    reopened.cookies.update(client.cookies)
+    old_resumed = reopened.get(path).json()
+    assert old_resumed["course"]["version"] == 1
+    assert old_resumed["activity"]["audio_asset_id"] == "show-me-red-v1"
+    observed = reopened.post(path+"/events", json=faux[1]).json()
+    assert observed["result"] == "listening_correct" and observed["phase"] == "demo"
+    assert observed["evidence"] == [
+        {"stage":"listening","result":"audio_completed"}, {"stage":"listening_choice","result":"listening_correct"}
+    ]
+    recent = reopened.post("/api/classrooms", json={"course_id":"colors-listening"}).json()
+    assert recent["course"]["version"] == 2
+    assert recent["activity"]["audio_asset_id"] == "which-one-is-red-v1"
+    skipped = reopened.post(f"/api/classrooms/{recent['session_id']}/events",
+                            json=snapshot_event("listening","audio_fallback")).json()
+    assert skipped["phase"] == "demo" and skipped["evidence"] == [{"stage":"listening","result":"audio_unavailable"}]
+
+
+def test_listening_options_require_valid_matching_clip(client):
+    draft = cloned_listening_course(client, "listen-colors")
+    draft["draft"]["activities"]["listening"]["audio_asset_id"] = None
+    request = {"course_id":draft["course_id"], "expected_version":0, "draft":draft["draft"]}
+    assert client.post("/api/studio/preview",headers=HEADERS,json=request).status_code == 422
+    listening = draft["draft"]["activities"]["listening"]
+    listening["audio_asset_id"] = "show-me-red-v1"
+    listening["options"][1]["asset_id"] = listening["options"][0]["asset_id"]
+    assert client.post("/api/studio/preview",headers=HEADERS,json=request).status_code == 422

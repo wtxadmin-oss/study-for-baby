@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from typing_extensions import Annotated
 
 Flow = Literal["single", "full", "picture"]
-ActivityID = Literal["demo", "vision", "picture", "transfer", "done"]
+ActivityID = Literal["listening", "listening_choice", "demo", "vision", "picture", "transfer", "done"]
+LISTENING_PHASES = {"listening", "listening_choice"}
 Asset = Literal["soccer-ball", "playground-ball", "toy-truck", "car",
                 "red-circle", "blue-circle", "red-square", "blue-square", "red-swatch"]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
@@ -21,6 +22,10 @@ AUDIO_TEXT = {
     "show-me-red-v1": "Show me red.",
     "which-one-is-red-v1": "Which one is red?",
 }
+BALL_ASSETS = {"soccer-ball", "playground-ball"}
+RED_ASSETS = {"red-swatch", "red-circle", "red-square", "playground-ball"}
+AUDIO_TARGETS = {clip: BALL_ASSETS if "ball" in clip else RED_ASSETS for clip in AUDIO_TEXT}
+
 STEPS = {
     "single": ("vision", "picture"),
     "full": ("demo", "vision", "picture", "transfer"),
@@ -60,15 +65,27 @@ class Draft(BaseModel):
 
     @model_validator(mode="after")
     def validate_templates(self):
-        if set(self.activities) != set(STEPS[self.flow]):
+        expected = set(STEPS[self.flow])
+        if "listening" in self.activities and self.flow == "picture":
+            expected.add("listening")
+        if set(self.activities) != expected:
             raise ValueError("Activities must match the selected template.")
         for phase, activity in self.activities.items():
             ids = {option.id for option in activity.options}
-            if phase in {"picture", "transfer"}:
+            if phase in {"listening", "picture", "transfer"}:
                 if len(ids) < 2 or len(ids) != len(activity.options) or activity.correct_option_id not in ids:
                     raise ValueError("A choice activity requires distinct options and a valid answer.")
             elif activity.options or activity.correct_option_id:
                 raise ValueError("Only picture activities accept answer options.")
+            if phase == "listening" and (
+                    not activity.audio_asset_id or activity.asset_id or
+                    len({item.asset_id for item in activity.options}) != len(activity.options)):
+                raise ValueError("Listening needs a matching audio clip and visually distinct image choices.")
+            if phase == "listening":
+                targets = AUDIO_TARGETS[activity.audio_asset_id]
+                matching = {item.id for item in activity.options if item.asset_id in targets}
+                if matching != {activity.correct_option_id}:
+                    raise ValueError("The listening clip must identify exactly the marked image.")
             if phase == "demo" and not activity.asset_id:
                 raise ValueError("Demo requires a visual asset.")
         return self
@@ -114,21 +131,32 @@ def definition(row):
     return Draft.model_validate(row["definition"]) if row.get("definition") else legacy_draft(row)
 
 
-def public_course(row, draft):
-    return {key: row[key] for key in ("course_id", "version", "step_id", "prompt", "timeout_seconds", "flow")} | {
+def public_course(row, draft, phase=None):
+    public = {key: row[key] for key in ("course_id", "version", "step_id", "prompt", "timeout_seconds", "flow")} | {
         "title": draft.title, "customized": bool(row.get("definition")),
     }
+    if phase in LISTENING_PHASES:
+        public["prompt"] = ""
+    return public
+
+
+def start_phase(draft):
+    return "listening" if "listening" in draft.activities else STEPS[draft.flow][0]
 
 
 def activity_view(draft, phase):
     if phase == "done":
         return {"id": "done", "prompt": None, "options": []}
+    if phase in LISTENING_PHASES:
+        activity = draft.activities["listening"]
+        choices = [{"id": opt.id, "asset_id": opt.asset_id, "label": f"第 {i} 张图"}
+                   for i, opt in enumerate(activity.options, 1)] if phase == "listening_choice" else []
+        return {"id": phase, "prompt": None, "options": choices, "audio_asset_id": activity.audio_asset_id}
     a = draft.activities[phase]
     return {"id": phase, **a.model_dump(mode="json", exclude={"correct_option_id"})}
 
 
 def validate_course_template(course_id, draft):
-    if course_id not in TITLE:
-        raise HTTPException(404, "Unknown course.")
-    if (course_id == "my-colors") != (draft.flow == "picture"):
+    # Only legacy My Toys owns a camera template. Any other valid ID can publish a picture snapshot.
+    if (course_id != "my-toys") != (draft.flow == "picture"):
         raise HTTPException(422, "The requested template does not belong to this course.")
