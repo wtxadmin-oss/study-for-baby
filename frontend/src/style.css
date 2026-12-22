@@ -14,3 +14,6 @@ header a{color:#643da0;text-underline-offset:.2em} .studio h1{font-size:clamp(2r
 .studio-form .inline-field{display:flex;align-items:center;gap:.4rem}
 .studio-form .inline-field input{width:auto;margin:0}
 .asset-thumb{display:block;width:3rem;font-size:1.5rem}
+
+.pilot-report-list > li{margin-block:.85rem;overflow-wrap:anywhere}
+.pilot-report-list time{color:#624c79;font-size:.9em}

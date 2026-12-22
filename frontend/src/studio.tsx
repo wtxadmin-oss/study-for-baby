@@ -1,8 +1,9 @@
-import {useState, type FormEvent} from 'react';
+import {useEffect, useState, type FormEvent} from 'react';
 import {
-  ApiError, loadTemplates, previewCourse, publishCourse, rehearseCourse,
+  ApiError, getStudioSession, signInStudio, signOutStudio, loadTemplates, previewCourse, publishCourse, rehearseCourse,
   type Attempt, type CourseFlow, type Classroom, type Draft, type DraftActivity, type Phase, type Template, type Preview,
 } from './api';
+import {PilotTools} from './pilot-studio';
 import {Asset, assetLabels} from './toys';
 import {Choices, roomPrompt, StageVisual, isListening} from './room-view';
 
@@ -25,7 +26,7 @@ const stageLabels: Record<Stage,string> = {listening:'听音选图',listening_ch
 
 function describeError(error: unknown) {
   const code = error instanceof ApiError ? error.status : 0;
-  if (code === 401 || code === 403) return '教研密钥未通过验证。';
+  if (code === 401 || code === 403) return '教研凭证未通过验证，或会话已过期。请重新登录。';
   if (code === 422) return '草稿或演练未通过校验，请检查必填项、选项和答案。';
   if (code === 409) return '正式版已变化，或预览已失效。请重新读取模板后再预览。';
   if (code === 503) return '教研服务未就绪。';
@@ -44,6 +45,8 @@ function AssetField({value, onChange, caption}: {value: string; onChange: (id:st
 
 export function Studio() {
   const [key,setKey] = useState('');
+  const [pilot,setPilot] = useState<boolean|null>(null);
+  const [authenticated,setAuthenticated] = useState(false);
   const [templates,setTemplates] = useState<Template[]>([]);
   const [template,setTemplate] = useState<Template|null>(null);
   const [newSlug,setNewSlug] = useState<string|null>(null);
@@ -59,6 +62,18 @@ export function Studio() {
   function select(next: Template|null) {
     setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);setStatus('');
   }
+  useEffect(()=>{
+    let active = true;
+    void getStudioSession().then(async session=>{
+      if (!active) return;
+      setPilot(session.pilot);setAuthenticated(session.authenticated);
+      if (session.pilot && session.authenticated) {
+        const next = await loadTemplates('');
+        if (active) {setTemplates(next);select(next[0] ?? null);}
+      }
+    }).catch(err=>{if (active) setStatus(describeError(err));});
+    return ()=>{active=false;};
+  },[]);
   function edit(next: Draft) {setDraft(next);clearPreview();setStatus('');}
   function editActivity(phase: Stage, next: DraftActivity) {
     if (draft) edit({...draft,activities:{...draft.activities,[phase]:next}});
@@ -88,12 +103,15 @@ export function Studio() {
     } : {vision,picture};
     edit({...draft,flow,activities});
   }
-  async function load(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || !key.trim()) return;
+  async function load(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (busy || (!key.trim() && !authenticated)) return;
     setBusy(true);setStatus('');
     try {
-      const next = await loadTemplates(key.trim());
+      if (pilot && !authenticated) {
+        await signInStudio(key.trim());setAuthenticated(true);setKey('');
+      }
+      const next = await loadTemplates(pilot ? '' : key.trim());
       const matching = next.find(t=>t.course_id === template?.course_id);
       setTemplates(next);
       if (newSlug !== null && draft) {
@@ -105,6 +123,18 @@ export function Studio() {
         select(matching ?? next[0] ?? null);
         setStatus(next.length ? '模板已加载。' : '暂无可编辑模板。');
       }
+    } catch (err) {
+      if (pilot && err instanceof ApiError && [401,403].includes(err.status)) setAuthenticated(false);
+      setStatus(describeError(err));
+    } finally {setBusy(false);}
+  }
+
+  async function logout() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await signOutStudio();setAuthenticated(false);setKey('');setTemplates([]);select(null);
+      setStatus('已退出教研工作台。');
     } catch (err) {setStatus(describeError(err));}
     finally {setBusy(false);}
   }
@@ -113,7 +143,7 @@ export function Studio() {
     if (!draft || !template || busy || stale || slugInvalid) return;
     setBusy(true);clearPreview();setStatus('');
     try {
-      const result = await previewCourse(key.trim(),newSlug?.trim() ?? template.course_id,newSlug === null ? template.version : 0,draft);
+      const result = await previewCourse(pilot ? '' : key.trim(),newSlug?.trim() ?? template.course_id,newSlug === null ? template.version : 0,draft);
       setPreview(result);setRoom(result.room);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) setStale(true);
@@ -126,7 +156,7 @@ export function Studio() {
     setBusy(true);setStatus('');
     const next = [...history,{event_id:crypto.randomUUID(),activity_id:room.activity?.id ?? room.phase,kind,choice,confidence}];
     try {
-      const rehearsed = await rehearseCourse(key.trim(),preview.preview_token,next);
+      const rehearsed = await rehearseCourse(pilot ? '' : key.trim(),preview.preview_token,next);
       setHistory(next);setRoom(rehearsed);
     } catch (err) {setStatus(describeError(err));}
     finally {setBusy(false);}
@@ -136,8 +166,8 @@ export function Studio() {
     if (!preview || !template || busy || stale) return;
     setBusy(true);setStatus('');
     try {
-      const next = await publishCourse(key.trim(),preview.preview_token);
-      const published = {...template,course_id:next.course_id,title:next.title ?? draft?.title ?? template.title,version:next.version,draft:draft ?? template.draft};
+      const next = await publishCourse(pilot ? '' : key.trim(),preview.preview_token);
+      const published = {...template,paused:false,course_id:next.course_id,title:next.title ?? draft?.title ?? template.title,version:next.version,draft:draft ?? template.draft};
       setTemplates([...templates.filter(t=>t.course_id!==published.course_id),published]);
       select(published);
       setStatus(`已发布 V${next.version}，只影响新开的课堂。`);
@@ -150,13 +180,18 @@ export function Studio() {
     <section className="card studio">
       <h1>教研工作台</h1>
       <p>修改课程草稿后先预览演练。只有点击确认发布，才会生成正式版本。</p>
-      <form className="studio-form" onSubmit={load}>
-        <label>教研密钥<input value={key} type="password" autoComplete="off" disabled={busy}
-          onChange={e=>{setKey(e.target.value);setTemplates([]);select(null);}}/></label>
-        <button disabled={busy || !key.trim()}>{templates.length ? '重新读取模板' : '读取模板'}</button>
-      </form>
+      {pilot === null && <p>正在检查教研服务… <button className="secondary" onClick={()=>location.reload()}>重新连接</button></p>}
+      {pilot !== null && !(pilot && authenticated) && <form className="studio-form" onSubmit={load}>
+        <label>教研密钥<input value={key} type="password" autoComplete="current-password" disabled={busy}
+          onChange={e=>{setKey(e.target.value);if (!pilot) {setTemplates([]);select(null);}}}/></label>
+        <button disabled={busy || !key.trim()}>{pilot ? '登录教研工作台' : templates.length ? '重新读取模板' : '读取模板'}</button>
+      </form>}
+      {pilot && authenticated && <div className="actions">
+        <button className="secondary" disabled={busy} onClick={()=>void load()}>重新读取模板</button>
+        <button className="secondary" disabled={busy} onClick={()=>void logout()}>退出登录</button>
+      </div>}
       <p className="status" role="status">{status}</p>
-      {template && draft && <>
+      {template && draft && (!pilot || authenticated) && <>
         <fieldset className="studio-form" disabled={busy}>
           <label>课程模板<select value={template.course_id} onChange={e=>select(templates.find(t=>t.course_id===e.target.value) ?? null)}>
             {templates.map(t=><option key={t.course_id} value={t.course_id}>{t.title} · {t.version ? 'V'+t.version : '未发布'}</option>)}
@@ -208,8 +243,14 @@ export function Studio() {
           </fieldset>)}
           <button type="button" onClick={buildPreview} disabled={stale || slugInvalid || !draft.title.trim()}>生成预览</button>
         </fieldset>
+        {pilot && <PilotTools key={template.course_id+'-'+template.version} template={template} draft={draft}
+          newSlug={slugInvalid ? '' : newSlug?.trim() ?? null} disabled={busy} onRestoreDraft={edit}
+          onCourseChanged={async ()=>{
+            const next=await loadTemplates('');
+            setTemplates(next);select(next.find(item=>item.course_id===template.course_id) ?? next[0] ?? null);
+          }} />}
       </>}
-      {preview && room && <section className="studio-current" aria-label="待发布演练">
+      {preview && room && (!pilot || authenticated) && <section className="studio-current" aria-label="待发布演练">
         <h2>{room.course.title ?? draft?.title} · 预览演练</h2>
         <p>演练不写入正式数据，也不会打开摄像头。</p>
         <StageVisual room={room}/>

@@ -2,14 +2,18 @@
 import hmac
 import os
 import secrets
+from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
 
-from curriculum import validate_course_template
+import ai_draft
+from curriculum import Draft, validate_course_template
 from domain import Attempt, Publish
 from store import COURSE_ID, PostgreSQL
 from studio import (CourseID, PreviewRequest, PublishSnapshot, Rehearse, make_receipt,
@@ -19,6 +23,45 @@ from studio import (CourseID, PreviewRequest, PublishSnapshot, Rehearse, make_re
 class Start(BaseModel):
     model_config = ConfigDict(extra="forbid")
     course_id: CourseID = COURSE_ID
+    invitation: str | None = Field(default=None, min_length=40, max_length=80)
+
+
+class Login(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=256)
+
+
+class Invite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    course_id: CourseID
+
+
+class SavedDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0)
+    base_version: int = Field(ge=0)
+    draft: Draft
+
+
+class AiDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    course_id: CourseID
+    objective: str = Field(min_length=1, max_length=300)
+
+
+class PauseRelease(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    paused: bool
+
+
+class RepublishRelease(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)
+    source_version: int = Field(ge=1)
+
+
+STUDIO_COOKIE = "__Secure-sfb-studio"
 
 
 def cookie_name(sid):
@@ -31,11 +74,32 @@ def classroom_path(sid):
 
 def create_app(store=None):
     database = store if store is not None else PostgreSQL()
-    app = FastAPI(title="Study for Baby")
+    pilot = os.getenv("STUDY_PILOT_MODE") == "1"
+    origin = os.getenv("STUDY_PUBLIC_ORIGIN", "")
+    if pilot:
+        parsed = urlsplit(origin)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path or parsed.query or parsed.fragment or origin != f"https://{parsed.netloc}"):
+            raise RuntimeError("Set STUDY_PUBLIC_ORIGIN to an HTTPS origin without a trailing slash.")
+        if not os.getenv("STUDY_DATABASE_URL") and store is None:
+            raise RuntimeError("Set STUDY_DATABASE_URL to an independent pilot database.")
+        if len(os.getenv("STUDY_EDITOR_KEY", "")) < 32:
+            raise RuntimeError("Set a randomly generated STUDY_EDITOR_KEY of at least 32 characters.")
+    app = FastAPI(title="Study for Baby", docs_url=None if pilot else "/docs",
+                  redoc_url=None if pilot else "/redoc", openapi_url=None if pilot else "/openapi.json")
 
     @app.middleware("http")
     async def no_cache(request: Request, call_next):
-        response = await call_next(request)
+        if (pilot and request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}
+                and request.headers.get("Origin") != origin):
+            response = JSONResponse(status_code=403, content={"detail": "Use the configured HTTPS site."})
+        else:
+            response = await call_next(request)
+        if pilot:
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Permissions-Policy"] = "camera=(self), microphone=()"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -44,10 +108,14 @@ def create_app(store=None):
     def database_error(_request, _error):
         return JSONResponse(status_code=503, content={"detail": "Classroom database unavailable."})
 
-    def require_editor(x_editor_key: str | None = Header(default=None)):
+    def require_editor(request: Request, x_editor_key: str | None = Header(default=None)):
         expected = os.getenv("STUDY_EDITOR_KEY", "")
         if len(expected) < 24:
             raise HTTPException(503, "Studio is disabled until an editor key is configured.")
+        if pilot:
+            if not database.studio_authorized(request.cookies.get(STUDIO_COOKIE)):
+                raise HTTPException(401, "Sign in to Studio.")
+            return expected
         if not x_editor_key or not hmac.compare_digest(expected.encode(), x_editor_key.encode()):
             raise HTTPException(401, "Invalid editor key.")
         return expected
@@ -64,20 +132,90 @@ def create_app(store=None):
     @app.post("/api/classrooms", status_code=201)
     def start(request: Request, response: Response, body: Start | None = None):
         token = secrets.token_urlsafe(32)
-        room = database.start(body.course_id if body else COURSE_ID, token)
+        room = database.start(body.course_id if body else COURSE_ID, token,
+                              body.invitation if body else None, require_invitation=pilot)
         sid = room["session_id"]
         response.set_cookie(cookie_name(sid), token, path=classroom_path(sid), max_age=86400,
                             httponly=True, samesite="lax",
-                            secure=request.url.scheme == "https" or os.getenv("STUDY_SECURE_COOKIE") == "1")
+                            secure=pilot or request.url.scheme == "https" or os.getenv("STUDY_SECURE_COOKIE") == "1")
         return room
 
     @app.get("/api/classrooms/{sid}")
     def get_classroom(sid: UUID, request: Request):
-        return database.restore(sid, request.cookies.get(cookie_name(sid)))
+        return database.restore(sid, request.cookies.get(cookie_name(sid)), require_browser_token=pilot)
 
     @app.post("/api/classrooms/{sid}/events")
     def apply(sid: UUID, event: Attempt, request: Request):
-        return database.submit(sid, event, request.cookies.get(cookie_name(sid)))
+        return database.submit(sid, event, request.cookies.get(cookie_name(sid)), require_browser_token=pilot)
+
+    @app.get("/api/studio/session")
+    def studio_session(request: Request):
+        return {"pilot": pilot, "authenticated": pilot and
+                database.studio_authorized(request.cookies.get(STUDIO_COOKIE))}
+
+    @app.post("/api/studio/login")
+    def studio_login(body: Login, response: Response):
+        if not pilot:
+            raise HTTPException(404, "Pilot Studio sign-in is disabled.")
+        expected = os.environ["STUDY_EDITOR_KEY"]
+        if not hmac.compare_digest(body.key.encode(), expected.encode()):
+            raise HTTPException(401, "Invalid editor key.")
+        token = secrets.token_urlsafe(32)
+        database.studio_login(token)
+        response.set_cookie(STUDIO_COOKIE, token, path="/api/studio", max_age=28800,
+                            secure=True, httponly=True, samesite="strict")
+        return {"authenticated": True}
+
+    @app.delete("/api/studio/login")
+    def studio_logout(request: Request, response: Response):
+        if pilot:
+            database.studio_logout(request.cookies.get(STUDIO_COOKIE))
+            response.delete_cookie(STUDIO_COOKIE, path="/api/studio", secure=True, httponly=True, samesite="strict")
+        return {"authenticated": False}
+
+    @app.post("/api/studio/invitations", status_code=201, dependencies=[Depends(require_editor)])
+    def invite(body: Invite):
+        if not pilot:
+            raise HTTPException(404, "Pilot invitations are disabled.")
+        return database.create_invitation(body.course_id, secrets.token_urlsafe(32))
+
+    @app.get("/api/studio/reports", dependencies=[Depends(require_editor)])
+    def reports():
+        return database.reports()
+
+    @app.get("/api/studio/ai-drafts", dependencies=[Depends(require_editor)])
+    def ai_capability():
+        return {"enabled": pilot and ai_draft.available()}
+
+    @app.post("/api/studio/ai-drafts", dependencies=[Depends(require_editor)])
+    def generate_ai_draft(body: AiDraftRequest):
+        if not pilot:
+            raise HTTPException(404, "AI draft generation is not enabled for this environment.")
+        objective = body.objective.strip()
+        if not objective:
+            raise HTTPException(422, "A teaching objective is required.")
+        database.require_revision(body.course_id, 0)
+        return {"draft": ai_draft.generate(body.course_id, objective)}
+
+    @app.get("/api/studio/drafts/{course_id}", dependencies=[Depends(require_editor)])
+    def get_draft(course_id: CourseID):
+        return database.get_draft(course_id)
+
+    @app.put("/api/studio/drafts/{course_id}", dependencies=[Depends(require_editor)])
+    def save_draft(course_id: CourseID, body: SavedDraft):
+        return database.save_draft(course_id, body.base_version, body.revision, body.draft.model_dump(mode="json"))
+
+    @app.get("/api/studio/releases/{course_id}", dependencies=[Depends(require_editor)])
+    def versions(course_id: CourseID):
+        return {"versions": database.versions(course_id)}
+
+    @app.post("/api/studio/releases/{course_id}/pause", dependencies=[Depends(require_editor)])
+    def pause(course_id: CourseID, body: PauseRelease):
+        return database.set_paused(course_id, body.expected_version, body.paused)
+
+    @app.post("/api/studio/releases/{course_id}/republish", dependencies=[Depends(require_editor)])
+    def republish(course_id: CourseID, body: RepublishRelease):
+        return database.republish(course_id, body.expected_version, body.source_version)
 
     @app.get("/api/studio/course", dependencies=[Depends(require_editor)])
     def active_course():
@@ -106,6 +244,12 @@ def create_app(store=None):
         snapshot = read_receipt(key, body.preview_token)
         return database.publish_snapshot(snapshot.course_id, snapshot.expected_version, snapshot.draft)
 
+    static_path = os.getenv("STUDY_WEB_ROOT")
+    if static_path:
+        root = Path(static_path)
+        if not (root / "index.html").is_file():
+            raise RuntimeError("STUDY_WEB_ROOT must point to a built React frontend.")
+        app.mount("/", StaticFiles(directory=root, html=True), name="frontend")
     return app
 
 

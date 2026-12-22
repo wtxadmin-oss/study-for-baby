@@ -1,12 +1,37 @@
 import {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
-import {ApiError, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
+import {ApiError, getStudioSession, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
 import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
 import './style.css';
 
 const sessionKey = 'study-for-baby-s04';
+const invitationKey = 'study-for-baby-pending-invitation';
+type PendingInvitation = {token: string; courseId: string};
+const studioMode = new URLSearchParams(window.location.search).get('mode') === 'studio';
+function decodeInvitation(token: unknown, courseId: unknown): PendingInvitation|null {
+  return typeof token === 'string' && /^[a-zA-Z0-9_-]{40,80}$/.test(token) &&
+    typeof courseId === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(courseId) && courseId.length <= 40
+    ? {token,courseId} : null;
+}
+function readInvitation(): {pending: PendingInvitation|null; invalid: boolean} {
+  if (studioMode) return {pending:null,invalid:false};
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  if (fragment.has('invite')) {
+    const pending = decodeInvitation(fragment.get('invite'), fragment.get('course'));
+    // Tokens never go to the server via the page URL or linger in the address bar.
+    window.history.replaceState(null,'',window.location.pathname+window.location.search);
+    if (pending) sessionStorage.setItem(invitationKey,JSON.stringify(pending));
+    else sessionStorage.removeItem(invitationKey);
+    return {pending,invalid:!pending};
+  }
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(invitationKey) ?? 'null');
+    return {pending:decodeInvitation(stored?.token,stored?.courseId),invalid:false};
+  } catch { return {pending:null,invalid:false}; }
+}
+const initialInvitation = readInvitation();
 const modelURL = import.meta.env.VITE_DETECTOR_MODEL_URL ??
   import.meta.env.BASE_URL + 'vendor/ball-detector.tflite';
 const wasmURL = import.meta.env.VITE_VISION_WASM_URL ??
@@ -62,12 +87,14 @@ function Takeaways({room}: {room: Classroom}) {
 
 function App() {
   const [room, setRoom] = useState<Classroom|null>(null);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(initialInvitation.invalid ? '邀请链接不完整，请向老师索取新的链接。' : '');
+  const [invitation,setInvitation] = useState(initialInvitation.pending);
+  const [pilot,setPilot] = useState<boolean|null>(null);
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
   const [catalogError, setCatalogError] = useState(false);
-  const [restoreId, setRestoreId] = useState<string|null>(()=>sessionStorage.getItem(sessionKey));
+  const [restoreId, setRestoreId] = useState<string|null>(()=>initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
   const [restoring, setRestoring] = useState(true);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream|null>(null);
@@ -95,7 +122,7 @@ function App() {
   }
   useEffect(() => {
     let alive = true;
-    const id = sessionStorage.getItem(sessionKey);
+    const id = initialInvitation.pending ? null : sessionStorage.getItem(sessionKey);
     if (!id) setRestoring(false);
     else restore(id).then(r => {if (alive) {setRoom(r);setRestoreId(null);}}).catch(error => {
       if (alive) {
@@ -103,7 +130,11 @@ function App() {
         setStatus(restoreFailure(error));
       }
     }).finally(() => {if (alive) setRestoring(false);});
-    void listCourses().then(items=>{if (alive) setCourses(items);}).catch(()=>{if (alive) setCatalogError(true);});
+    void getStudioSession().then(async settings=>{
+      if (!alive) return;
+      setPilot(settings.pilot);
+      if (!settings.pilot && !initialInvitation.pending) setCourses(await listCourses());
+    }).catch(()=>{if (alive) setCatalogError(true);});
     const pause = () => {
       if (!stream.current && !cameraRequested.current) return;
       stopCamera();
@@ -113,10 +144,16 @@ function App() {
     const pauseWhenHidden = () => {if (document.hidden) pause();};
     document.addEventListener('visibilitychange', pauseWhenHidden);
     window.addEventListener('pagehide', pause);
+    const openNewInvite = () => {
+      // Opening a second fragment on this tab does not load a new document.
+      if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) window.location.reload();
+    };
+    window.addEventListener('hashchange', openNewInvite);
     return () => {
       alive = false;
       document.removeEventListener('visibilitychange', pauseWhenHidden);
       window.removeEventListener('pagehide', pause);
+      window.removeEventListener('hashchange', openNewInvite);
       stopCamera();
     };
   }, []);
@@ -134,16 +171,26 @@ function App() {
 
   async function retryCatalog() {
     setCatalogError(false);
-    try {setCourses(await listCourses());} catch {setCatalogError(true);}
+    try {
+      const settings = await getStudioSession(); setPilot(settings.pilot);
+      if (!settings.pilot) setCourses(await listCourses());
+    } catch {setCatalogError(true);}
   }
 
   async function begin(courseId: string) {
     stopCamera(); setCamera(false); pending.current = null; setBusy(true); setStatus('');
     try {
-      const next = await start(courseId);
+      const next = await start(courseId, invitation?.token);
       sessionStorage.setItem(sessionKey,next.session_id);
-      setRoom(next);setRestoreId(null);
-    } catch {setStatus('无法连接教学服务，请重试。');}
+      sessionStorage.removeItem(invitationKey);
+      setInvitation(null);setRoom(next);setRestoreId(null);
+    } catch (err) {
+      if (invitation && err instanceof ApiError && [400,401,403,404,409,410,422].includes(err.status)) {
+        sessionStorage.removeItem(invitationKey);setInvitation(null);
+        setRestoreId(sessionStorage.getItem(sessionKey));
+        setStatus('这条邀请已失效或不能用于这节课，请向老师索取新的邀请。');
+      } else setStatus('无法连接教学服务，请重试。');
+    }
     finally {setBusy(false);}
   }
 
@@ -286,11 +333,14 @@ function App() {
   return <main>
     <header><span>STUDY FOR BABY</span><a href="?mode=studio">教研工作台</a></header>
     <section className="card">
-      <h1>{room?.course.title ?? (room ? 'My Toys' : '选一节课')}</h1>
+      <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>
       {!room ? <>
         {restoring && <p>正在恢复…</p>}
         {restoreId && !restoring && <button onClick={retryRestore} disabled={busy}>重试恢复原课堂</button>}
-        {catalogError && <p>课程列表加载失败。 <button className="secondary" onClick={retryCatalog}>重试加载课程</button></p>}
+        {invitation && <p>你收到了老师的邀请。</p>}
+        {invitation && <button onClick={()=>begin(invitation.courseId)} disabled={busy || restoring}>进入受邀课堂</button>}
+        {!invitation && pilot && !restoreId && !restoring && <p>请使用老师发来的课堂邀请链接。</p>}
+        {!invitation && catalogError && <p>课程列表加载失败。 <button className="secondary" onClick={retryCatalog}>重试加载课程</button></p>}
         {courses && courses.length === 0 && <p>暂无已发布课程。</p>}
         <div className="actions">{courses?.map(course=><button key={course.course_id} onClick={()=>begin(course.course_id)}
           disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
@@ -322,8 +372,8 @@ function App() {
           <Choices room={room} disabled={busy} choose={id=>record(room.phase === 'transfer' ? 'transfer' : 'picture',id)}/>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
-        {room.phase === 'done' && <button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
-        {room.phase === 'done' && <button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
+        {room.phase === 'done' && pilot === false && <button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
+        {room.phase === 'done' && pilot === false && <button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}
@@ -331,5 +381,4 @@ function App() {
   </main>;
 }
 
-const studioMode = new URLSearchParams(window.location.search).get('mode') === 'studio';
 createRoot(document.getElementById('root')!).render(studioMode ? <Studio/> : <App/>);
