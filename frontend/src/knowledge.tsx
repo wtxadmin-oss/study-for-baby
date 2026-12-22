@@ -1,7 +1,7 @@
-import {useEffect, useState, type FormEvent, type ReactNode} from 'react';
+import {useEffect, useMemo, useState, type FormEvent, type ReactNode} from 'react';
 import {ApiError, getStudioSession, signInStudio, signOutStudio, type StudioSession} from './api';
 import {
-  knowledgeApi, type Candidate, type Entry, type EntryKind, type KnowledgeApi,
+  knowledgeApi, type AuthoringJob, type Candidate, type Entry, type EntryKind, type KnowledgeApi,
   type KnowledgeDocument, type PreparedDraft, type SearchMode, type SearchResult, type Source,
 } from './knowledge-api';
 import {stageKnowledgeHandoff} from './knowledge-handoff';
@@ -196,14 +196,60 @@ function Entries({api,items,refresh,candidate,update,sourceNames}:{
 function Prepare({api,web,configured}:{api:KnowledgeApi;web:boolean;configured:boolean}) {
   const action = useAction();
   const [objective,setObjective] = useState('');
+  const [fullPlan,setFullPlan] = useState(false);
+  const [age,setAge] = useState(5);
+  const [duration,setDuration] = useState(5);
+  const [level,setLevel] = useState<'starter'|'beginner'|'elementary'>('starter');
+  const [goals,setGoals] = useState('');
+  const [listen,setListen] = useState(false);
+  const [recap,setRecap] = useState(true);
+  const [letter,setLetter] = useState(false);
+  const [speaking,setSpeaking] = useState(false);
   const [mode,setMode] = useState<SearchMode>('local');
   const [courseId,setCourseId] = useState('');
   const validCourseId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(courseId.trim());
   const [prepared,setPrepared] = useState<(PreparedDraft & {courseId:string})|null>(null);
+  const [pending,setPending]=useState<{id:string;slug:string}|null>(()=>{
+    try {
+      const item=JSON.parse(sessionStorage.getItem('sfb-authoring-job') ?? 'null');
+      return typeof item?.id==='string' && typeof item?.slug==='string' ? item : null;
+    } catch { return null; }
+  });
+  const [job,setJob]=useState<AuthoringJob|null>(null);
+  useEffect(()=>{
+    if (!pending) return;
+    let cancelled=false;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    async function poll(id:string,slug:string) {
+      try {
+        const row=await api.authorStatus(id);
+        if(cancelled)return;
+        setJob(row);
+        if(row.status==='succeeded' && row.result)setPrepared({...row.result,courseId:slug});
+        if(row.status==='queued'||row.status==='running')timer=setTimeout(()=>void poll(id,slug),1800);
+      } catch {
+        if(!cancelled)timer=setTimeout(()=>void poll(id,slug),3000);
+      }
+    }
+    void poll(pending.id,pending.slug);
+    return ()=>{cancelled=true;if(timer!==undefined)clearTimeout(timer);};
+  },[api,pending]);
   function prepare(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const slug = courseId.trim();
-    void action.run(async()=>{setPrepared(null);setPrepared({...await api.prepare(objective.trim(),mode,slug),courseId:slug});});
+    void action.run(async()=>{
+      setPrepared(null);
+      if(!fullPlan){
+        setPrepared({...await api.prepare(objective.trim(),mode,slug),courseId:slug});
+        return;
+      }
+      const id=crypto.randomUUID();
+      const row=await api.author(objective.trim(),mode,slug,{age,level,duration,
+        goals:goals.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),
+        interactions:["picture",...(listen ? ["listen" as const] : []),...(recap ? ["recap" as const] : []),...(letter ? ["letter" as const] : []),...(speaking ? ["speaking" as const] : [])]},id);
+      const item={id:row.id,slug};
+      sessionStorage.setItem('sfb-authoring-job',JSON.stringify(item));setJob(row);setPending(item);
+    });
   }
   return <Card title="AI 备课预览" message={action.message}>
     <p>根据资料生成待审查的课程建议，不发布课程，也不写入学员课堂。</p>
@@ -213,18 +259,44 @@ function Prepare({api,web,configured}:{api:KnowledgeApi;web:boolean;configured:b
         autoCapitalize="off" spellCheck={false} onChange={ev=>setCourseId(ev.target.value)} required/></label>
       <small>使用尚未发布的标识。本期支持 ball、car、red，可填例如「教孩子辨认 red」。</small>
       <label>备课目标<textarea value={objective} maxLength={300} onChange={ev=>setObjective(ev.target.value)} required/></label>
+      <label><input type="checkbox" checked={fullPlan} onChange={e=>setFullPlan(e.target.checked)}/>生成结构化教学计划</label>
+      {fullPlan && <fieldset>
+        <legend>教学条件</legend>
+        <label>年龄<input type="number" min={3} max={12} value={age} required onChange={e=>setAge(e.target.valueAsNumber)}/></label>
+        <label>时长（分钟）<input type="number" min={3} max={30} value={duration} required onChange={e=>setDuration(e.target.valueAsNumber)}/></label>
+        <label>英语水平<select value={level} onChange={e=>{const v=e.target.value;if(v==='starter'||v==='beginner'||v==='elementary')setLevel(v);}}>
+          <option value="starter">零基础</option><option value="beginner">入门</option><option value="elementary">初级</option>
+        </select></label>
+        <label>目标（每行一条，最多四条）<textarea required maxLength={400} value={goals} onChange={e=>setGoals(e.target.value)}/></label>
+        <label><input type="checkbox" checked={listen} onChange={e=>setListen(e.target.checked)}/>希望加入听音建议</label>
+        <label><input type="checkbox" checked={recap} onChange={e=>setRecap(e.target.checked)}/>希望加入复习建议</label>
+        <label><input type="checkbox" checked={letter} onChange={e=>setLetter(e.target.checked)}/>加入字母选择</label>
+        <label><input type="checkbox" checked={speaking} onChange={e=>setSpeaking(e.target.checked)}/>加入不计分的开口练习</label>
+      </fieldset>}
       <Mode value={mode} setValue={setMode} web={web} label="备课参考范围"/>
       <small>生成时，目标和命中的素材摘录可能发送给配置的模型，不要提供儿童身份或私密内容。</small>
       <button disabled={action.busy || !configured || !validCourseId || !objective.trim()}>生成备课草稿</button>
     </form>
+    {pending && <p role="status">{job?.status==='failed' ? '备课任务失败。' : job?.status==='succeeded' ? '备课任务已完成。' : '备课任务正在排队或生成，可刷新后查看。'}
+      {job?.status==='failed' && job.attempt<3 && <button disabled={!configured||action.busy} onClick={()=>void action.run(async()=>{
+        const row=await api.authorRetry(pending.id);setJob(row);setPending({...pending});
+      })}>重试备课任务</button>}
+      <button className="secondary" onClick={()=>{sessionStorage.removeItem('sfb-authoring-job');setPending(null);setJob(null);}}>关闭任务显示</button>
+    </p>}
     {prepared && <section className="studio-current" aria-label="备课建议草稿">
       {prepared.warning && <p role="status">{prepared.warning}</p>}
       <h3>{prepared.draft.title} · 未发布</h3>
-      <ul className="knowledge-list">{Object.entries(prepared.draft.activities).map(([id,activity])=><li key={id}>
+      <ul className="knowledge-list">{(prepared.draft.workflow?.map(step=>[step.id,step] as const) ?? Object.entries(prepared.draft.activities)).map(([id,activity])=><li key={id}>
         <strong>{id}</strong> {activity?.prompt}
         {activity?.options?.length ? <ul>{activity.options.map(option=><li key={option.id}>{option.label}
           {option.id===activity.correct_option_id ? '（建议答案）' : ''}</li>)}</ul>:null}
       </li>)}</ul>
+      {prepared.lesson_plan && <>
+        <h4>教学时长与反馈建议</h4>
+        <ol>{prepared.lesson_plan.steps.map((step,index)=><li key={index}>{step.kind} · {step.seconds}秒 · {step.feedback}</li>)}</ol>
+        <h4>复习建议（供教研核对）</h4>
+        <ul>{prepared.lesson_plan.review_suggestions.map((suggestion,index)=><li key={index}>{suggestion}</li>)}</ul>
+      </>}
       <h4>可核对的来源</h4><Sources sources={prepared.sources}/>
       <button className="secondary" disabled={action.busy} onClick={()=>void action.run(async()=>{
         stageKnowledgeHandoff({courseId:prepared.courseId,draft:prepared.draft,preparationId:prepared.preparation_id});
@@ -247,7 +319,7 @@ export function KnowledgeCenter() {
   const [candidate,setCandidate] = useState<Candidate>(newCandidate);
   const [sourceNames,setSourceNames] = useState<Record<string,string>>({});
   const [connected,setConnected] = useState(false);
-  const api = knowledgeApi(localKey);
+  const api = useMemo(()=>knowledgeApi(localKey),[localKey]);
   async function connect(editorKey: string) {
     const client = knowledgeApi(editorKey);
     const [enabled,docs,items] = await Promise.all([

@@ -1,0 +1,1 @@
+ALTER TABLE teaching_materials ADD COLUMN transcript text CHECK (transcript IS NULL OR (kind = 'audio' AND char_length(transcript) BETWEEN 1 AND 160));

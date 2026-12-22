@@ -12,6 +12,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Up
 from pydantic import BaseModel, ConfigDict, Field
 
 import ai_draft
+import lesson_authoring
+from authoring_queue import AuthoringQueue
 import knowledge_ingest as ingest
 import knowledge_web as web
 from knowledge_store import KnowledgeStore
@@ -46,10 +48,18 @@ class Prepare(BaseModel):
     objective: str=Field(min_length=1,max_length=300)
     mode: Mode="local"
     course_id: CourseID
+    lesson: lesson_authoring.Brief | None = None
+
+
+class AuthoringRequest(Prepare):
+    model_config=ConfigDict(extra="forbid")
+    request_id: UUID
+    lesson: lesson_authoring.Brief
 
 
 def install_knowledge(app, database, require_editor):
     store=KnowledgeStore(database)
+    jobs=AuthoringQueue(database)
     router=APIRouter(prefix="/api/studio/knowledge",dependencies=[Depends(require_editor)])
 
     def process(document_id):
@@ -174,8 +184,7 @@ def install_knowledge(app, database, require_editor):
     def review(entry_id: UUID, body: Review):
         return store.review(entry_id,body.status)
 
-    @router.post("/prepare")
-    def prepare(body: Prepare):
+    def build_preparation(body: Prepare):
         # Model runs only on explicit teacher action. Candidate, never a publication.
         if not ai_draft.available():
             raise HTTPException(503,"Configure a personal drafting model first.")
@@ -203,11 +212,68 @@ def install_knowledge(app, database, require_editor):
         terms=set(body.objective.lower().replace("."," ").split()) | {target}
         relevant=[e for e in words if any(t in e["term"].lower() for t in terms if len(t)>1)][:8]
         context={"sources":[{"id":str(r["source_id"]),"snippet":r["text"][:700]} for r in rows[:6]],
-                 "approved":[{"term":e["term"],"meaning":e["meaning"]} for e in relevant]}
-        draft=ai_draft.generate(body.course_id,body.objective,context=context)
+                 "approved":[{"id":str(e["id"]),"kind":e["kind"],"term":e["term"],"meaning":e["meaning"]} for e in relevant]}
+        plan=None
+        if body.lesson is not None:
+            draft,plan=lesson_authoring.generate(body.course_id,body.objective,body.lesson,context)
+        else:
+            draft=ai_draft.generate(body.course_id,body.objective,context=context)
         result=draft.model_dump(mode="json")
-        preparation=store.record_prepare(body.course_id,rows[:6],relevant,result)
-        return {"draft":result,"sources":rows[:6],"warning":warning,"preparation_id":preparation}
+        return {"draft":result,"sources":rows[:6],"warning":warning,"lesson_plan":plan},relevant
+
+    @router.post("/prepare")
+    def prepare(body: Prepare):
+        response,relevant=build_preparation(body)
+        preparation=store.record_prepare(body.course_id,response["sources"],relevant,response["draft"])
+        return {**response,"preparation_id":preparation}
+
+    @router.post("/authoring-jobs",status_code=202)
+    def enqueue(body: AuthoringRequest):
+        if not ai_draft.available():
+            raise HTTPException(503,"Configure a personal drafting model first.")
+        database.require_revision(body.course_id,0)
+        return jobs.enqueue(body.request_id,body.model_dump(mode="json",exclude={"request_id"}))
+
+    @router.get("/authoring-jobs/{job_id}")
+    def job_status(job_id: UUID):
+        return jobs.status(job_id)
+
+    @router.post("/authoring-jobs/{job_id}/retry",status_code=202)
+    def retry_job(job_id: UUID):
+        if not ai_draft.available():
+            raise HTTPException(503,"Configure a personal drafting model first.")
+        return jobs.retry(job_id)
+
+    def process_authoring():
+        job=jobs.claim()
+        if not job:
+            return
+        try:
+            response,relevant=build_preparation(Prepare.model_validate(job["request"]))
+            jobs.succeed(job,response,[x["id"] for x in relevant])
+        except Exception:
+            logger.warning("Lesson authoring failed for job %s",job["id"])
+            jobs.fail(job)
+
+    async def authoring_worker():
+        while True:
+            try:
+                await asyncio.to_thread(process_authoring)
+            except Exception:
+                logger.warning("Authoring worker could not claim a job")
+            await asyncio.sleep(2)
+
+    @app.on_event("startup")
+    async def start_authoring_worker():
+        app.state.authoring_worker=asyncio.create_task(authoring_worker()) if ai_draft.available() else None
+
+    @app.on_event("shutdown")
+    async def stop_authoring_worker():
+        task=getattr(app.state,"authoring_worker",None)
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     @router.get("/course-provenance/{course_id}/{version}")
     def course_provenance(course_id: CourseID,version: int):

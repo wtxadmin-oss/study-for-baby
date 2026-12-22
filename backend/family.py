@@ -1,0 +1,207 @@
+"""Guardian-owned learner history; no media or names are required."""
+import hashlib
+import secrets
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from analytics import classify
+
+COOKIE = "sfb_guardian"
+
+
+def competency_memory(rows):
+    grouped={}
+    for row in rows:
+        gid=(row["competency_id"],row["review_days"])
+        item=grouped.setdefault(gid,{"competency_id":row["competency_id"],"term":row["term"],
+            "review_days":row["review_days"],"latest":row["latest"],"correct":0,"incorrect":0,
+            "unverified":0,"observation":0,"courses":set()})
+        item[classify(row["result"])]+=row["count"]
+        item["latest"]=max(item["latest"],row["latest"])
+        item["courses"].add(row["course_id"])
+    result=[]
+    for item in grouped.values():
+        evidence=item["correct"]+item["incorrect"]
+        item["valid"]=evidence
+        item["courses"]=sorted(item["courses"])
+        item["advisory"]=(
+            "practice" if evidence>=3 and item["incorrect"]>=2 else
+            "check_observation" if item["unverified"]>=3 and item["unverified"]>evidence else
+            "vary_examples" if evidence>=3 and item["correct"]>=3 else None
+        )
+        result.append(item)
+    return sorted(result,key=lambda item:item["latest"],reverse=True)
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+class Login(BaseModel):
+    key: str = Field(min_length=43, max_length=43)
+
+
+class Learner(BaseModel):
+    label: str = Field(min_length=1, max_length=50)
+    consent: bool
+
+
+class Course(BaseModel):
+    course_id: str = Field(min_length=1, max_length=40)
+
+
+class MediaConsent(BaseModel):
+    consent: bool
+
+
+class Delete(BaseModel):
+    confirm: bool
+
+
+def install_family(app, database, require_editor, pilot):
+    router = APIRouter(prefix="/api/family")
+
+    def guardian(request: Request):
+        token = request.cookies.get(COOKIE, "")
+        if len(token) != 43:
+            raise HTTPException(401, "Guardian login required.")
+        with database.transaction() as db:
+            row = db.execute("""SELECT family_id FROM family_sessions WHERE token_hash=%s
+                AND expires_at>now()""", (digest(token),)).fetchone()
+        if not row:
+            raise HTTPException(401, "Guardian login expired.")
+        return row["family_id"]
+
+    @app.post("/api/studio/families", dependencies=[Depends(require_editor)])
+    def provision():
+        key = secrets.token_urlsafe(32)
+        with database.transaction() as db:
+            db.execute("INSERT INTO families(id,credential_hash) VALUES (%s,%s)", (uuid4(), digest(key)))
+        return {"key": key}
+
+    @router.post("/login")
+    def login(body: Login, response: Response):
+        token = secrets.token_urlsafe(32)
+        with database.transaction() as db:
+            row = db.execute("SELECT id FROM families WHERE credential_hash=%s", (digest(body.key),)).fetchone()
+            if not row:
+                raise HTTPException(401,"Invalid guardian key.")
+            db.execute("DELETE FROM family_sessions WHERE expires_at<=now()")
+            db.execute("INSERT INTO family_sessions VALUES (%s,%s,now()+interval '8 hours')",
+                       (digest(token),row["id"]))
+        response.set_cookie(COOKIE,token,path="/api/family",max_age=28800,httponly=True,secure=pilot,samesite="strict")
+        return {"authenticated":True}
+
+    @router.delete("/login")
+    def logout(request: Request,response: Response):
+        token=request.cookies.get(COOKIE,"")
+        if len(token)==43:
+            with database.transaction() as db:
+                db.execute("DELETE FROM family_sessions WHERE token_hash=%s",(digest(token),))
+        response.delete_cookie(COOKIE,path="/api/family",secure=pilot,httponly=True,samesite="strict")
+        return {"authenticated":False}
+
+    def owned(db, family_id, learner_id):
+        row=db.execute("SELECT id,label,consent_at,media_consent FROM learners WHERE family_id=%s AND id=%s FOR KEY SHARE",
+                       (family_id,learner_id)).fetchone()
+        if not row:
+            raise HTTPException(404,"Learner not found.")
+        return row
+
+    @router.get("/learners")
+    def learners(fid: UUID=Depends(guardian)):
+        with database.transaction() as db:
+            return {"learners":db.execute("SELECT id,label,consent_at,media_consent FROM learners WHERE family_id=%s ORDER BY label,id",
+                                          (fid,)).fetchall()}
+
+    @router.post("/learners",status_code=201)
+    def create(body:Learner,fid: UUID=Depends(guardian)):
+        if not body.consent or not body.label.strip():
+            raise HTTPException(422,"Guardian consent and an alias are required.")
+        with database.transaction() as db:
+            return db.execute("""INSERT INTO learners(id,family_id,label) VALUES (%s,%s,%s)
+                           RETURNING id,label,consent_at,media_consent""",(uuid4(),fid,body.label.strip())).fetchone()
+
+    def open_room(learner_id, course_id, response, fid, review_id=None):
+        from main import classroom_path,cookie_name
+        token=secrets.token_urlsafe(32)
+        room=database.start(course_id,token,learner_id=learner_id,family_id=fid,review_id=review_id)
+        sid=room["session_id"]
+        response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
+                            httponly=True,samesite="lax",secure=pilot)
+        return room
+
+    @router.post("/learners/{learner_id}/classrooms",status_code=201)
+    def start(learner_id:UUID,body:Course,response:Response,fid:UUID=Depends(guardian)):
+        return open_room(learner_id,body.course_id,response,fid)
+
+    @router.put("/learners/{learner_id}/media-consent")
+    def media_consent(learner_id:UUID,body:MediaConsent,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=db.execute("""UPDATE learners SET media_consent=%s WHERE id=%s AND family_id=%s
+                  RETURNING id,label,consent_at,media_consent""",(body.consent,learner_id,fid)).fetchone()
+        if not row:
+            raise HTTPException(404,"Learner not found.")
+        return row
+
+    @router.post("/learners/{learner_id}/reviews/{review_id}",status_code=201)
+    def retake(learner_id:UUID,review_id:UUID,response:Response,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            row=db.execute("""SELECT c.course_id FROM learner_reviews r JOIN classrooms c ON c.session_id=r.session_id
+                WHERE r.id=%s AND r.learner_id=%s""",(review_id,learner_id)).fetchone()
+        if not row:
+            raise HTTPException(404,"Review not found.")
+        return open_room(learner_id,row["course_id"],response,fid,review_id)
+
+    @router.get("/learners/{learner_id}/progress")
+    def progress(learner_id:UUID,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            db.execute("""INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at)
+                SELECT gen_random_uuid(),c.learner_id,c.session_id,d.delay,
+                    coalesce((SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=c.session_id), c.started_at)
+                    + make_interval(days=>d.delay)
+                FROM classrooms c CROSS JOIN (VALUES (1),(7)) d(delay)
+                WHERE c.learner_id=%s AND c.phase='done' AND NOT EXISTS
+                    (SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
+                ON CONFLICT(session_id,delay_days) DO NOTHING""",(learner_id,))
+            results=db.execute("""SELECT c.course_id,c.version,e.stage,e.result,
+                r.delay_days AS review_days,count(*) AS count FROM classroom_events e
+                JOIN classrooms c USING(session_id) LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
+                WHERE c.learner_id=%s AND e.stage IS NOT NULL
+                GROUP BY c.course_id,c.version,e.stage,e.result,r.delay_days
+                ORDER BY c.course_id,c.version,r.delay_days,e.stage,e.result""",(learner_id,)).fetchall()
+            reviews=db.execute("""SELECT r.id,c.course_id,c.version,r.delay_days,r.due_at,
+                r.due_at<=now() AS due,CASE WHEN retake.phase='done' THEN 'completed'
+                WHEN r.retake_session_id IS NOT NULL THEN 'started' ELSE 'pending' END AS status
+                FROM learner_reviews r JOIN classrooms c USING(session_id)
+                LEFT JOIN classrooms retake ON retake.session_id=r.retake_session_id WHERE r.learner_id=%s
+                ORDER BY r.due_at LIMIT 100""",(learner_id,)).fetchall()
+            memory=db.execute("""SELECT e.competency_id,k.term,c.course_id,r.delay_days AS review_days,
+                e.result,count(*) AS count,max(e.created_at) AS latest
+                FROM classroom_events e JOIN classrooms c USING(session_id)
+                JOIN knowledge_entries k ON k.id=e.competency_id AND k.kind='competency'
+                LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
+                WHERE c.learner_id=%s GROUP BY e.competency_id,k.term,c.course_id,r.delay_days,e.result""",
+                (learner_id,)).fetchall()
+            return {"evidence":results,"reviews":reviews,"competencies":competency_memory(memory)}
+
+    @router.delete("/learners/{learner_id}")
+    def delete(learner_id:UUID,body:Delete,fid:UUID=Depends(guardian)):
+        if not body.confirm:
+            raise HTTPException(422,"Explicit deletion confirmation is required.")
+        with database.transaction() as db:
+            row=db.execute("SELECT id FROM learners WHERE id=%s AND family_id=%s FOR UPDATE",(learner_id,fid)).fetchone()
+            if not row:
+                raise HTTPException(404,"Learner not found.")
+            db.execute("SELECT session_id FROM classrooms WHERE learner_id=%s FOR UPDATE",(learner_id,))
+            db.execute("""DELETE FROM classroom_events e USING classrooms c
+                WHERE e.session_id=c.session_id AND c.learner_id=%s""",(learner_id,))
+            db.execute("DELETE FROM classrooms WHERE learner_id=%s",(learner_id,))
+            db.execute("DELETE FROM learners WHERE id=%s",(learner_id,))
+        return {"deleted":True}
+
+    app.include_router(router)

@@ -1,22 +1,61 @@
+import {useEffect, useState} from 'react';
 import type {Classroom} from './api';
 import {Asset} from './toys';
 
-export const isListening = (room: Classroom) => room.phase === 'listening' || room.phase === 'listening_choice';
+export const isListening = (room: Classroom) => room.phase === 'listening' || room.phase === 'listening_choice' || room.activity?.kind === 'listening';
+export const isListeningChoice = (room: Classroom) => room.phase === 'listening_choice' ||
+  (room.activity?.kind === 'listening' && room.phase.endsWith('-choice'));
 
 export const roomPrompt = (room: Classroom) => isListening(room) ? null : room.phase === 'done' && room.course.flow === 'single' ?
   room.course.prompt : room.activity ? room.activity.prompt :
   room.phase === 'demo' ? 'This is a ball.' : room.phase === 'transfer' ? 'Which one is a ball?' : room.course.prompt;
 
-export function StageVisual({room}: {room: Classroom}) {
+function useProtectedMaterial(room:Classroom,id:string,editorKey?:string) {
+  const dynamic=/^asset-[a-f0-9]{64}$/.test(id);
+  const teacher=room.session_id==='rehearsal';
+  const route=teacher ? '/api/studio/materials/'+encodeURIComponent(id)+'/content' :
+    '/api/classrooms/'+encodeURIComponent(room.session_id)+'/materials/'+encodeURIComponent(id);
+  const [preview,setPreview]=useState<{route:string;url:string}|null>(null);
+  useEffect(()=>{
+    if (!dynamic || !teacher || !editorKey) return;
+    const abort=new AbortController();
+    let url:string|undefined;
+    void fetch(route,{headers:{'X-Editor-Key':editorKey},signal:abort.signal}).then(response=>{
+      if(!response.ok)throw new Error('Unavailable');
+      return response.blob();
+    }).then(blob=>{
+      if(abort.signal.aborted)return;
+      url=URL.createObjectURL(blob);setPreview({route,url});
+    }).catch(()=>{});
+    return ()=>{abort.abort();if(url)URL.revokeObjectURL(url);};
+  },[dynamic,teacher,editorKey,route]);
+  return teacher && editorKey ? (preview?.route===route ? preview.url : undefined) : route;
+}
+export function classroomAudioUrl(room:Classroom,id:string) {
+  if(/^asset-[a-f0-9]{64}$/.test(id))
+    return '/api/classrooms/'+encodeURIComponent(room.session_id)+'/materials/'+encodeURIComponent(id);
+  return import.meta.env.BASE_URL+'audio/'+encodeURIComponent(id)+'.mp3';
+}
+export function LessonAudio({room,id,editorKey}: {room:Classroom;id:string;editorKey?:string}) {
+  const url=useProtectedMaterial(room,id,editorKey);
+  const src=id.startsWith('asset-')?url:classroomAudioUrl(room,id);
+  return src?<audio controls preload="none" aria-label="演练英语音频" src={src}/>:<span>音频暂未加载</span>;
+}
+function LessonImage({room,id,editorKey}: {room:Classroom;id:string;editorKey?:string}) {
+  const src=useProtectedMaterial(room,id,editorKey);
+  if(!/^asset-[a-f0-9]{64}$/.test(id))return <Asset id={id}/>;
+  return src ? <img src={src} alt="" style={{maxWidth:'100%',maxHeight:'14rem',objectFit:'contain'}}/> : <span>素材预览暂不可用</span>;
+}
+export function StageVisual({room,editorKey}: {room: Classroom;editorKey?:string}) {
   const asset = isListening(room) ? null : room.activity ? room.activity.asset_id : room.phase === 'demo' ? 'soccer-ball' : null;
-  return asset ? <div className="stage-asset"><Asset id={asset}/></div> : null;
+  return asset ? <div className="stage-asset"><LessonImage room={room} id={asset} editorKey={editorKey}/></div> : null;
 }
 
-export function Choices({room, disabled, choose}: {room: Classroom; disabled?: boolean; choose: (id:string)=>void}) {
+export function Choices({room, disabled, choose,editorKey}: {room: Classroom; disabled?: boolean; choose: (id:string)=>void;editorKey?:string}) {
   const options = room.activity ? room.activity.options : room.phase === 'picture' ?
     [{id:'ball',label:'球',asset_id:'soccer-ball'}, {id:'other',label:'汽车',asset_id:'car'}] :
     [{id:'other',label:'蓝色玩具卡车',asset_id:'toy-truck'}, {id:'ball',label:'红色游戏球',asset_id:'playground-ball'}];
   return <div className="actions">{options.map((option,index) =>
     <button key={option.id} className="choice toy-choice" aria-label={isListening(room) ? `选择第 ${index+1} 张图` : `选择${option.label}`}
-      disabled={disabled} onClick={()=>choose(option.id)}><span aria-hidden={isListening(room) || undefined}><Asset id={option.asset_id}/></span></button>)}</div>;
+      disabled={disabled} onClick={()=>choose(option.id)}><span aria-hidden={isListening(room) || undefined}>{room.activity?.kind === 'letter' ? option.label : <LessonImage room={room} id={option.asset_id} editorKey={editorKey}/>}</span></button>)}</div>;
 }

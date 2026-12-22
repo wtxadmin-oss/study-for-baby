@@ -131,3 +131,8 @@ Web search (optional): configure personal STUDY_WEB_SEARCH_URL (Brave-compatible
 
 Windows regression: use a fresh disposable local DB and `pytest --basetemp E:\study-for-baby-knowledge\pytest-<unique-id>`. tests/knowledge_browser.py accepts an explicitly disposable database, SFB_DISPOSABLE_KNOWLEDGE=1 and local SFB_CHROME executable. It uses synthetic provider outputs, not a real search/model account. Never set the disposable flag on the regular personal data database.
 On Windows, configure only a personal provider with scripts/configure-personal-providers.ps1 (parameters WebSearchUrl or DraftModelUrl + DraftModelId). Keys are entered interactively and stored via Windows DPAPI in E:\study-for-baby-knowledge\personal-providers.xml, outside Git. start-local.ps1 intentionally disables inherited model/search credentials, then loads this personal configuration if present.
+
+
+## Full platform roadmap
+
+See [T01–T09 implementation and verification boundaries](docs/PRODUCT_STATUS.md). Local Windows teacher dashboard `/?mode=admin`, reviewer `/?mode=review`, guardian `/?mode=family`, analytics `/?mode=analytics`. The new local launch defaults to the independent review gate. Use the private terminal `scripts/start-local.ps1 -ShowReviewerKey` to read the separate reviewer credential; never put either key in a repository, public page or logs.

@@ -1,0 +1,1 @@
+ALTER TABLE classroom_events ADD COLUMN sequence bigint GENERATED ALWAYS AS IDENTITY;

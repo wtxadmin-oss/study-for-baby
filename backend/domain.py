@@ -5,21 +5,22 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from typing_extensions import Annotated
 
-from curriculum import ActivityID, Draft, LISTENING_PHASES, OptionID, legacy_draft
+from curriculum import ActivityID, Draft, LISTENING_PHASES, OptionID, WorkflowID, legacy_draft
 
 
 class Attempt(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_id: UUID
     step_id: Literal["S04"] | None = None
-    activity_id: ActivityID | None = None
+    activity_id: ActivityID | WorkflowID | None = None
     kind: Literal["vision", "picture", "camera_unavailable", "timeout", "continue", "transfer",
-                  "audio_played", "audio_fallback", "listening"]
+                  "audio_played", "audio_fallback", "listening", "practice_done", "practice_skip"]
     choice: OptionID | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
+    source: Literal["local","cloud"] | None = None
 
     def stored_payload(self):
-        return self.model_dump(mode="json", exclude={"activity_id"} if self.activity_id is None else set())
+        return self.model_dump(mode="json", exclude=({"activity_id"} if self.activity_id is None else set()) | ({"source"} if self.source is None else set()))
 
 
 class Publish(BaseModel):
@@ -38,22 +39,72 @@ def decide(phase, event: Attempt, flow="single"):
 def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=False):
     if event.activity_id != phase and not (allow_legacy and event.activity_id is None and event.step_id == "S04"):
         raise HTTPException(409, "Event does not match the active classroom phase.")
+    if draft.workflow is not None:
+        for index, step in enumerate(draft.workflow):
+            if step.id == phase or (step.kind=="listening" and step.id+"-choice"==phase):
+                branch = None
+                if step.kind == "listening" and event.kind == "audio_played" and phase == step.id:
+                    _no_answer(event)
+                    return step.id+"-choice","audio_completed"
+                if step.kind == "listening" and event.kind == "audio_fallback":
+                    _no_answer(event)
+                    result,branch="audio_unavailable",step.on_skip
+                elif step.kind == "listening" and event.kind == "listening" and phase.endswith("-choice"):
+                    ids={f"option-{i}":opt.id for i,opt in enumerate(step.options,1)}
+                    if event.confidence is not None or event.choice not in ids:
+                        raise HTTPException(422,"Choose an ordinal option from this listening activity.")
+                    correct=ids[event.choice]==step.correct_option_id
+                    result,branch=("listening_correct",step.on_correct) if correct else ("listening_other",step.on_other)
+                elif step.kind == "demo" and event.kind == "continue":
+                    _no_answer(event)
+                    result = "demo_viewed"
+                elif step.kind in {"picture", "letter"} and event.kind == "picture":
+                    correct = _score_choice(step,event)
+                    result = f"{step.kind}_{'correct' if correct else 'other'}"
+                    branch = step.on_correct if correct else step.on_other
+                elif step.kind == "speaking" and event.kind in {"practice_done", "practice_skip"}:
+                    _no_answer(event)
+                    result = "speaking_practiced_unverified" if event.kind == "practice_done" else "speaking_skipped"
+                    branch = step.on_skip if event.kind=="practice_skip" else None
+                elif step.kind == "vision" and event.kind in {"camera_unavailable","timeout"}:
+                    _no_answer(event)
+                    result,branch=event.kind,step.on_skip
+                elif step.kind == "vision" and event.kind == "vision":
+                    if event.confidence is None or event.choice not in {step.target,"other"}:
+                        raise HTTPException(422,"Vision requires confidence and a supported category.")
+                    if event.confidence < .65:
+                        result,branch="vision_uncertain",step.on_skip
+                    elif event.choice == step.target:
+                        result,branch="physical_correct",step.on_correct
+                    else:
+                        result,branch="other_object",step.on_other
+                else:
+                    raise HTTPException(409, "Event does not match the workflow activity.")
+                return branch or (draft.workflow[index+1].id if index+1<len(draft.workflow) else "done"), result
+        raise HTTPException(409, "This activity has ended.")
+
+    def after(stage, legacy_next):
+        if draft.order is None:
+            return legacy_next
+        index = draft.order.index(stage) + 1
+        return draft.order[index] if index < len(draft.order) else "done"
+
     if phase in LISTENING_PHASES and "listening" in draft.activities:
         if event.kind == "audio_fallback":
             _no_answer(event)
-            return "demo", "audio_unavailable"
+            return after("listening", "demo"), "audio_unavailable"
         if phase == "listening" and event.kind == "audio_played":
             _no_answer(event)
             return "listening_choice", "audio_completed"
         if phase == "listening_choice" and event.kind == "listening":
             correct = _score_choice(draft.activities["listening"], event)
-            return "demo", "listening_correct" if correct else "listening_other"
+            return after("listening", "demo"), "listening_correct" if correct else "listening_other"
         raise HTTPException(409, "This listening activity requires playback before a choice.")
     if phase == "done" or phase not in draft.activities:
         raise HTTPException(409, "This activity has ended.")
     if phase == "demo" and event.kind == "continue":
         _no_answer(event)
-        return ("picture" if draft.flow == "picture" else "vision"), "demo_viewed"
+        return after("demo", "picture" if draft.flow == "picture" else "vision"), "demo_viewed"
     if phase == "vision":
         if event.kind in {"camera_unavailable", "timeout"}:
             _no_answer(event)
@@ -69,7 +120,7 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
     if phase in {"picture", "transfer"} and event.kind == phase:
         outcome = "correct" if _score_choice(draft.activities[phase], event) else "other"
         next_phase = "transfer" if phase == "picture" and draft.flow != "single" else "done"
-        return next_phase, f"{phase}_{outcome}"
+        return after(phase, next_phase), f"{phase}_{outcome}"
     raise HTTPException(409, "Event does not match the active classroom phase.")
 
 

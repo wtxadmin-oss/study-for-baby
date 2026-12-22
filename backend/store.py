@@ -14,8 +14,9 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from curriculum import (TITLE, activity_view, colors_draft, definition, public_course, start_phase,
-                        validate_course_template)
+                        validate_course_template, workflow_feedback)
 from domain import transition
+from assets import validate_material_refs
 
 COURSE = json.loads(Path(__file__).with_name("course.json").read_text(encoding="utf-8"))
 COURSE_ID = COURSE["course_id"]
@@ -107,12 +108,25 @@ class PostgreSQL:
             raise HTTPException(409, "Course version changed. Reload before publishing.")
 
     @staticmethod
-    def _insert_version(db, course_id, version, prompt, timeout, flow, draft=None):
-        row = db.execute("""INSERT INTO course_versions (course_id,version,step_id,prompt,timeout_seconds,flow,definition)
-                          VALUES (%s,%s,'S04',%s,%s,%s,%s) RETURNING *""",
+    def _next_version(db,course_id):
+        return db.execute("SELECT COALESCE(MAX(version),0)+1 AS next FROM course_versions WHERE course_id=%s",(course_id,)).fetchone()["next"]
+
+    @staticmethod
+    def _insert_version(db, course_id, version, prompt, timeout, flow, draft=None, channel="formal"):
+        if draft is not None:
+            validate_material_refs(db,draft)
+            for step in (draft.workflow or []):
+                ref=getattr(step,"competency_id",None)
+                if ref is not None:
+                    known=db.execute("SELECT 1 FROM knowledge_entries WHERE id=%s AND kind='competency' AND status='approved' FOR SHARE",(ref,)).fetchone()
+                    if not known:
+                        raise HTTPException(422,"Activity competency must be an approved learning target.")
+        row = db.execute("""INSERT INTO course_versions (course_id,version,step_id,prompt,timeout_seconds,flow,definition,release_channel)
+                          VALUES (%s,%s,'S04',%s,%s,%s,%s,%s) RETURNING *""",
                          (course_id, version, prompt, timeout, flow,
-                          Jsonb(draft.model_dump(mode="json")) if draft else None)).fetchone()
-        db.execute("""INSERT INTO active_courses (course_id,version) VALUES (%s,%s) ON CONFLICT (course_id)
+                          Jsonb(draft.model_dump(mode="json")) if draft else None,channel)).fetchone()
+        if channel=="formal":
+            db.execute("""INSERT INTO active_courses (course_id,version) VALUES (%s,%s) ON CONFLICT (course_id)
                    DO UPDATE SET version=EXCLUDED.version,paused=false""", (course_id, version))
         return public_course(row, definition(row))
 
@@ -128,7 +142,7 @@ class PostgreSQL:
             next_flow = flow or current["flow"]
             if current["prompt"] == prompt and current["flow"] == next_flow:
                 return public_course(current, definition(current))
-            return self._insert_version(db, COURSE_ID, expected_version + 1, prompt, current["timeout_seconds"],
+            return self._insert_version(db, COURSE_ID, self._next_version(db,COURSE_ID), prompt, current["timeout_seconds"],
                                         next_flow)
 
     def publish_snapshot(self, course_id, expected_version, draft, preparation_id=None):
@@ -143,7 +157,7 @@ class PostgreSQL:
                                  (preparation_id,course_id)).fetchone()
                 if not known:
                     raise HTTPException(422,"Knowledge preparation is not for this course.")
-            published=self._insert_version(db, course_id, expected_version + 1, prompt, draft.timeout_seconds,
+            published=self._insert_version(db, course_id, self._next_version(db,course_id), prompt, draft.timeout_seconds,
                                         draft.flow, draft)
             if preparation_id is not None:
                 db.execute("UPDATE course_versions SET knowledge_preparation_id=%s WHERE course_id=%s AND version=%s",
@@ -163,35 +177,60 @@ class PostgreSQL:
                          WHERE s.session_id=%s AND s.expires_at > CURRENT_TIMESTAMP""", (sid,)).fetchone()
         PostgreSQL._authorize(row, token, require_browser_token=require_browser_token)
         evidence = db.execute("""SELECT stage,result FROM classroom_events WHERE session_id=%s AND stage IS NOT NULL
-                              ORDER BY CASE stage WHEN 'listening' THEN 0 WHEN 'listening_choice' THEN 1
-                                                  WHEN 'demo' THEN 2 WHEN 'vision' THEN 3
-                                                  WHEN 'picture' THEN 4 ELSE 5 END, created_at, event_id""", (sid,)).fetchall()
+                              ORDER BY sequence""", (sid,)).fetchall()
         draft = definition(row)
+        concealed=any(step.kind=="listening" and row["phase"] in {step.id,step.id+"-choice"} for step in (draft.workflow or []))
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
+                "feedback": None if concealed else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
                 "course": public_course(row, draft, row["phase"]), "activity": activity_view(draft, row["phase"])}
 
-    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False):
+    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None):
         if not token:
             raise ValueError("New classrooms require a browser token.")
         sid = uuid4()
         with self.transaction() as db:
-            if require_invitation:
+            if learner_id is not None:
+                learner=db.execute("""SELECT id FROM learners WHERE id=%s AND family_id=%s AND consent_at IS NOT NULL
+                    FOR KEY SHARE""",(learner_id,family_id)).fetchone()
+                if not learner:
+                    raise HTTPException(404,"Learner not found.")
+            selected_version=None
+            if review_id is not None:
+                if learner_id is None or invitation or require_invitation:
+                    raise HTTPException(422,"A review requires its guardian-owned learner.")
+                review=db.execute("""SELECT r.id,c.course_id,c.version FROM learner_reviews r JOIN classrooms c
+                    ON c.session_id=r.session_id WHERE r.id=%s AND r.learner_id=%s AND r.due_at<=now()
+                    AND r.retake_session_id IS NULL FOR UPDATE OF r""",(review_id,learner_id)).fetchone()
+                if not review or review["course_id"]!=course_id:
+                    raise HTTPException(409,"Review is not due or has already been started.")
+                selected_version=review["version"]
+            if require_invitation or invitation:
                 self._lock_course(db, course_id)
                 if not invitation:
                     raise HTTPException(403, "Open a valid classroom invitation.")
                 used = db.execute("""UPDATE classroom_invitations SET redeemed_at=CURRENT_TIMESTAMP
                     WHERE token_hash=%s AND course_id=%s AND redeemed_at IS NULL
-                    AND expires_at > CURRENT_TIMESTAMP RETURNING course_id""",
+                    AND expires_at > CURRENT_TIMESTAMP RETURNING course_id,release_version""",
                     (_token_hash(invitation), course_id)).fetchone()
                 if not used:
                     raise HTTPException(403, "Invitation expired, already used, or for another course.")
-            pick = db.execute("""SELECT v.* FROM active_courses a JOIN course_versions v
-                USING (course_id,version) WHERE a.course_id=%s AND NOT a.paused""", (course_id,)).fetchone()
+                selected_version=used["release_version"]
+            if review_id is not None:
+                pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s",
+                    (course_id,selected_version)).fetchone()
+            elif selected_version is not None:
+                pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
+                    (course_id,selected_version)).fetchone()
+            else:
+                pick = db.execute("""SELECT v.* FROM active_courses a JOIN course_versions v
+                    USING (course_id,version) WHERE a.course_id=%s AND NOT a.paused""", (course_id,)).fetchone()
             if pick is None:
                 raise HTTPException(404, "Course is not published.")
-            db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash)
-                       VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s)""",
-                       (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token)))
+            db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash,learner_id)
+                       VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s,%s)""",
+                       (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token),learner_id))
+            if review_id is not None:
+                db.execute("UPDATE learner_reviews SET retake_session_id=%s WHERE id=%s",(sid,review_id))
             return self._snapshot(db, sid, token)
 
     def restore(self, sid, token=None, *, require_browser_token=False):
@@ -212,9 +251,12 @@ class PostgreSQL:
                 if previous["input"] != payload:
                     raise HTTPException(409, "Event ID already used with a different payload.")
                 return self._snapshot(db, sid, token)
-            phase, result = transition(definition(row), row["phase"], event, allow_legacy=row["definition"] is None)
-            db.execute("INSERT INTO classroom_events (session_id,event_id,input,result,stage) VALUES (%s,%s,%s,%s,%s)",
-                       (sid, event.event_id, Jsonb(payload), result, row["phase"]))
+            draft=definition(row)
+            phase, result = transition(draft, row["phase"], event, allow_legacy=row["definition"] is None)
+            step=next((item for item in (draft.workflow or []) if row["phase"] in {item.id,item.id+"-choice"}),None)
+            ref=getattr(step,"competency_id",None) if step else None
+            db.execute("INSERT INTO classroom_events (session_id,event_id,input,result,stage,competency_id) VALUES (%s,%s,%s,%s,%s,%s)",
+                       (sid, event.event_id, Jsonb(payload), result, row["phase"],ref))
             db.execute("UPDATE classrooms SET phase=%s,result=%s WHERE session_id=%s", (phase, result, sid))
             return self._snapshot(db, sid, token)
 
@@ -236,16 +278,20 @@ class PostgreSQL:
             with self.transaction() as db:
                 db.execute("DELETE FROM studio_sessions WHERE token_hash=%s", (_token_hash(token),))
 
-    def create_invitation(self, course_id, token):
+    def create_invitation(self, course_id, token, release_version=None):
         with self.transaction() as db:
             self._lock_course(db, course_id)
             active = db.execute("SELECT version,paused FROM active_courses WHERE course_id=%s", (course_id,)).fetchone()
-            if not active or active["paused"]:
+            if release_version is None and (not active or active["paused"]):
                 raise HTTPException(404, "Course is not open for new classrooms.")
+            if release_version is not None:
+                found=db.execute("SELECT 1 FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
+                    (course_id,release_version)).fetchone()
+                if not found: raise HTTPException(404,"Preview release not found.")
             db.execute("DELETE FROM classroom_invitations WHERE expires_at <= CURRENT_TIMESTAMP")
-            row = db.execute("""INSERT INTO classroom_invitations (token_hash,course_id,expires_at)
-                VALUES (%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours') RETURNING expires_at""",
-                (_token_hash(token), course_id)).fetchone()
+            row = db.execute("""INSERT INTO classroom_invitations (token_hash,course_id,expires_at,release_version)
+                VALUES (%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s) RETURNING expires_at""",
+                (_token_hash(token), course_id,release_version)).fetchone()
             return {"token": token, "expires_at": row["expires_at"]}
 
     def reports(self):
@@ -295,21 +341,51 @@ class PostgreSQL:
 
     def versions(self, course_id):
         with self.transaction() as db:
-            return db.execute("""SELECT version,published_at FROM course_versions WHERE course_id=%s
+            return db.execute("""SELECT version,published_at FROM course_versions WHERE course_id=%s AND release_channel='formal'
                 ORDER BY version DESC""", (course_id,)).fetchall()
 
     def republish(self, course_id, expected_version, source_version):
         with self.transaction() as db:
             self._lock_course(db, course_id)
             self._check_revision(self._active(db, course_id), expected_version)
-            old = db.execute("""SELECT * FROM course_versions WHERE course_id=%s AND version=%s""",
+            old = db.execute("""SELECT * FROM course_versions WHERE course_id=%s AND version=%s AND release_channel='formal'""",
                 (course_id,source_version)).fetchone()
             if not old:
                 raise HTTPException(404, "Course version not found.")
             draft = definition(old) if old["definition"] is not None else None
-            published=self._insert_version(db,course_id,expected_version+1,old["prompt"],
+            published=self._insert_version(db,course_id,self._next_version(db,course_id),old["prompt"],
                 old["timeout_seconds"],old["flow"],draft)
             if old.get("knowledge_preparation_id"):
                 db.execute("UPDATE course_versions SET knowledge_preparation_id=%s WHERE course_id=%s AND version=%s",
                            (old["knowledge_preparation_id"],course_id,published["version"]))
             return published
+
+
+    def release_review(self,review_id,channel):
+        from curriculum import Draft
+
+        with self.transaction() as db:
+            review=db.execute("SELECT * FROM course_reviews WHERE id=%s FOR UPDATE",(review_id,)).fetchone()
+            if not review or review["status"]!="approved":
+                raise HTTPException(409,"An approved review is required.")
+            prior=db.execute("SELECT version,channel FROM course_review_releases WHERE review_id=%s",(review_id,)).fetchall()
+            channels={row["channel"]:row["version"] for row in prior}
+            course_id=review["course_id"]
+            if channel in channels:
+                return {"course_id":course_id,"version":channels[channel],"channel":channel}
+            requires={"gray":"test","formal":"gray"}
+            if channel in requires and requires[channel] not in channels:
+                raise HTTPException(409,"Complete the previous release stage first.")
+            self._lock_course(db,course_id)
+            self._check_revision(self._active(db,course_id),review["base_version"])
+            draft=Draft.model_validate(review["draft"])
+            validate_course_template(course_id,draft)
+            prompt=draft.activities["vision" if "vision" in draft.activities else "picture"].prompt
+            version=self._next_version(db,course_id)
+            self._insert_version(db,course_id,version,prompt,draft.timeout_seconds,draft.flow,draft,channel)
+            if review["preparation_id"]:
+                db.execute("UPDATE course_versions SET knowledge_preparation_id=%s WHERE course_id=%s AND version=%s",
+                           (review["preparation_id"],course_id,version))
+            db.execute("INSERT INTO course_review_releases(review_id,channel,course_id,version) VALUES (%s,%s,%s,%s)",
+                       (review_id,channel,course_id,version))
+            return {"course_id":course_id,"version":version,"channel":channel}

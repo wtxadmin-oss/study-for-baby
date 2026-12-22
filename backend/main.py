@@ -99,7 +99,7 @@ def create_app(store=None):
             response.headers["Referrer-Policy"] = "no-referrer"
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
-            response.headers["Permissions-Policy"] = "camera=(self), microphone=()"
+            response.headers["Permissions-Policy"] = "camera=(self), microphone=(self)" if os.getenv("STUDY_MEDIA_SPEECH_URL") else "camera=(self), microphone=()"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -215,6 +215,8 @@ def create_app(store=None):
 
     @app.post("/api/studio/releases/{course_id}/republish", dependencies=[Depends(require_editor)])
     def republish(course_id: CourseID, body: RepublishRelease):
+        if os.getenv("STUDY_REQUIRE_REVIEW")=="1":
+            raise HTTPException(409,"Submit the rehearsed draft for independent review.")
         return database.republish(course_id, body.expected_version, body.source_version)
 
     @app.get("/api/studio/course", dependencies=[Depends(require_editor)])
@@ -223,6 +225,8 @@ def create_app(store=None):
 
     @app.post("/api/studio/course/publish", dependencies=[Depends(require_editor)])
     def publish(body: Publish):
+        if os.getenv("STUDY_REQUIRE_REVIEW")=="1":
+            raise HTTPException(409,"Submit the rehearsed draft for independent review.")
         return database.publish(body.expected_version, body.prompt, body.flow)
 
     @app.get("/api/studio/templates", dependencies=[Depends(require_editor)])
@@ -241,11 +245,35 @@ def create_app(store=None):
 
     @app.post("/api/studio/publish")
     def publish_snapshot(body: PublishSnapshot, key: str = Depends(require_editor)):
+        if os.getenv("STUDY_REQUIRE_REVIEW")=="1":
+            raise HTTPException(409,"Submit the rehearsed draft for independent review.")
         snapshot = read_receipt(key, body.preview_token)
         return database.publish_snapshot(snapshot.course_id, snapshot.expected_version, snapshot.draft, snapshot.preparation_id)
 
     from knowledge_routes import install_knowledge
     install_knowledge(app,database,require_editor)
+
+    from family import install_family
+    install_family(app,database,require_editor,pilot)
+    from review_routes import install_reviews
+    install_reviews(app,database,require_editor)
+    from assets import install_assets
+    install_assets(app,database,require_editor,cookie_name)
+    from media_runtime import install_media
+    def guardian_media_allowed(sid,request,kind):
+        with database.transaction() as db:
+            return db.execute("""SELECT 1 FROM classrooms c JOIN learners l ON c.learner_id=l.id
+                WHERE c.session_id=%s AND l.media_consent AND l.consent_at IS NOT NULL
+                AND c.expires_at>now()""",(sid,)).fetchone() is not None
+    install_media(app,database,cookie_name,guardian_media_allowed)
+    from teacher_dialogue import install_dialogue
+    install_dialogue(app,database,cookie_name,guardian_media_allowed)
+
+    from analytics import install_analytics
+    install_analytics(app,database,require_editor)
+
+    from admin_status import install_admin_status
+    install_admin_status(app,database,require_editor,pilot)
 
     static_path = os.getenv("STUDY_WEB_ROOT")
     if static_path:

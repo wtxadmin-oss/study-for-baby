@@ -23,3 +23,14 @@ header a{color:#643da0;text-underline-offset:.2em} .studio h1{font-size:clamp(2r
 .knowledge-list > li{margin-block:1rem;overflow-wrap:anywhere}
 .knowledge-list p{white-space:pre-wrap}
 .knowledge-center .knowledge-list button{margin:.35rem}
+
+.teacher-avatar{display:flex;flex-direction:column;align-items:center;margin:.75rem auto;color:#315454}
+.teacher-avatar svg{width:min(160px,45vw);height:auto;background:#eff8f7;border-radius:1.3rem}
+.teacher-avatar figcaption{font-size:.9rem;margin-top:.25rem}
+.teacher-wave .teacher-arm{transform-origin:53px 82px;animation:teacher-wave .9s ease-in-out infinite alternate}
+.teacher-speak .teacher-mouth{transform-origin:82px 56px;animation:teacher-talk .35s ease-in-out infinite alternate}
+.teacher-celebrate svg{animation:teacher-cheer .4s ease-in-out 2 alternate}
+@keyframes teacher-wave{to{transform:rotate(-25deg)}}
+@keyframes teacher-talk{to{transform:scaleY(1.8)}}
+@keyframes teacher-cheer{to{transform:translateY(-5px)}}
+@media(prefers-reduced-motion:reduce){.teacher-avatar *{animation:none!important}}

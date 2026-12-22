@@ -10,11 +10,11 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from curriculum import Draft, activity_view, public_course, start_phase
+from curriculum import Draft, activity_view, public_course, start_phase, workflow_feedback
 from domain import Attempt, transition
 
 CourseID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=40)]
-PreviewToken = Annotated[str, StringConstraints(min_length=1, max_length=20000)]
+PreviewToken = Annotated[str, StringConstraints(min_length=1, max_length=64000)]
 
 
 class PreviewRequest(BaseModel):
@@ -31,7 +31,7 @@ class PublishSnapshot(BaseModel):
 
 
 class Rehearse(PublishSnapshot):
-    history: list[Attempt] = Field(default_factory=list, max_length=8)
+    history: list[Attempt] = Field(default_factory=list, max_length=40)
 
 
 def make_receipt(key, preview):
@@ -73,4 +73,4 @@ def simulate(preview, history):
            "prompt": draft.activities.get("vision", draft.activities["picture"]).prompt,
            "timeout_seconds": draft.timeout_seconds, "flow": draft.flow, "definition": True}
     return {"session_id": "rehearsal", "course": public_course(row, draft, phase), "phase": phase,
-            "result": result, "evidence": evidence, "activity": activity_view(draft, phase)}
+            "result": result, "feedback": workflow_feedback(draft, evidence[-1]["stage"] if evidence else None, result), "evidence": evidence, "activity": activity_view(draft, phase)}

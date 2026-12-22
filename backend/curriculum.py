@@ -1,5 +1,6 @@
 """Course snapshot validation and public projection. Legacy versions are projected, never rewritten."""
 from typing import Literal
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -8,12 +9,15 @@ from typing_extensions import Annotated
 Flow = Literal["single", "full", "picture"]
 ActivityID = Literal["listening", "listening_choice", "demo", "vision", "picture", "transfer", "done"]
 LISTENING_PHASES = {"listening", "listening_choice"}
-Asset = Literal["soccer-ball", "playground-ball", "toy-truck", "car",
+BuiltinAsset = Literal["soccer-ball", "playground-ball", "toy-truck", "car",
                 "red-circle", "blue-circle", "red-square", "blue-square", "red-swatch"]
+PrivateAsset = Annotated[str, StringConstraints(pattern=r"^asset-[a-f0-9]{64}$")]
+Asset = BuiltinAsset | PrivateAsset
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 OptionID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
-AudioAsset = Literal["this-is-a-ball-v1", "show-me-the-ball-v1", "which-one-is-a-ball-v1",
+BuiltinAudio = Literal["this-is-a-ball-v1", "show-me-the-ball-v1", "which-one-is-a-ball-v1",
                      "this-is-red-v1", "show-me-red-v1", "which-one-is-red-v1"]
+AudioAsset = BuiltinAudio | PrivateAsset
 AUDIO_TEXT = {
     "this-is-a-ball-v1": "This is a ball.",
     "show-me-the-ball-v1": "Show me the ball.",
@@ -51,8 +55,52 @@ class Activity(BaseModel):
 
     @model_validator(mode="after")
     def matching_audio(self):
-        if self.audio_asset_id and AUDIO_TEXT[self.audio_asset_id] != self.prompt:
+        if self.audio_asset_id in AUDIO_TEXT and AUDIO_TEXT[self.audio_asset_id] != self.prompt:
             raise ValueError("Audio must match the exact approved prompt.")
+        return self
+
+
+WorkflowID = Annotated[str, StringConstraints(pattern=r"^w-[a-z0-9][a-z0-9-]{0,37}$")]
+
+
+class WorkflowStep(Activity):
+    id: WorkflowID
+    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening"]
+    target: Literal["ball"] | None = None
+    competency_id: UUID | None = None
+    teacher_action: Literal["wave", "show", "listen", "celebrate"] | None = None
+    on_correct: WorkflowID | Literal["done"] | None = None
+    on_other: WorkflowID | Literal["done"] | None = None
+    on_skip: WorkflowID | Literal["done"] | None = None
+    feedback_correct: Label | None = None
+    feedback_other: Label | None = None
+    feedback_skip: Label | None = None
+    feedback_completed: Label | None = None
+
+    @model_validator(mode="after")
+    def enforce_kind(self):
+        if (self.kind == "vision") != (self.target is not None):
+            raise ValueError("Only vision steps require a supported camera target.")
+        if self.id.endswith("-choice") or (self.kind == "listening" and len(self.id) > 33):
+            raise ValueError("The -choice suffix is reserved; listening IDs have a 33 character maximum.")
+        scored = self.kind in {"picture", "letter", "vision", "listening"}
+        if not scored and (self.on_correct or self.on_other or self.feedback_correct or self.feedback_other):
+            raise ValueError("Only scored and recognition steps have correct/other outcomes.")
+        if self.kind not in {"vision", "speaking", "listening"} and (self.on_skip or self.feedback_skip):
+            raise ValueError("This activity cannot be skipped.")
+        ids = [option.id for option in self.options]
+        if self.kind in {"picture", "letter", "listening"}:
+            if len(ids) < 2 or len(set(ids)) != len(ids) or self.correct_option_id not in ids:
+                raise ValueError("A scored step requires unique choices and a valid answer.")
+        elif self.options or self.correct_option_id:
+            raise ValueError("Demonstration and speaking steps have no scored choices.")
+        if self.kind == "listening":
+            targets = AUDIO_TARGETS.get(self.audio_asset_id)
+            if (not targets or self.asset_id or len({option.asset_id for option in self.options}) != len(self.options)
+                    or {option.id for option in self.options if option.asset_id in targets} != {self.correct_option_id}):
+                raise ValueError("Listening requires a verified fixed clip and exactly one matching image.")
+        if self.kind == "demo" and not self.asset_id:
+            raise ValueError("Demo requires a visual asset.")
         return self
 
 
@@ -62,12 +110,27 @@ class Draft(BaseModel):
     flow: Flow
     timeout_seconds: int = Field(ge=1, le=60)
     activities: dict[ActivityID, Activity]
+    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=16)
+    order: list[Literal["listening", "demo", "picture", "transfer"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="after")
     def validate_templates(self):
+        if self.workflow is not None:
+            ids = [step.id for step in self.workflow]
+            if (self.flow != "picture" or len(ids) != len(set(ids))
+                    or not any(step.kind in {"picture", "letter", "listening"} for step in self.workflow)):
+                raise ValueError("Workflow requires picture flow, unique steps and a scored activity.")
+            for index,step in enumerate(self.workflow):
+                allowed={"done", *ids[index+1:]}
+                if any(target is not None and target not in allowed for target in (step.on_correct,step.on_other,step.on_skip)):
+                    raise ValueError("Branch targets must be later activities or done.")
         expected = set(STEPS[self.flow])
         if "listening" in self.activities and self.flow == "picture":
             expected.add("listening")
+        if self.order is not None:
+            if self.flow != "picture" or len(set(self.order)) != len(self.order) or "picture" not in self.order:
+                raise ValueError("A custom picture workflow needs unique steps and a picture choice.")
+            expected = set(self.order)
         if set(self.activities) != expected:
             raise ValueError("Activities must match the selected template.")
         for phase, activity in self.activities.items():
@@ -82,6 +145,8 @@ class Draft(BaseModel):
                     len({item.asset_id for item in activity.options}) != len(activity.options)):
                 raise ValueError("Listening needs a matching audio clip and visually distinct image choices.")
             if phase == "listening":
+                if activity.audio_asset_id not in AUDIO_TARGETS:
+                    raise ValueError("Scored listening uses only approved fixed clips with verified targets.")
                 targets = AUDIO_TARGETS[activity.audio_asset_id]
                 matching = {item.id for item in activity.options if item.asset_id in targets}
                 if matching != {activity.correct_option_id}:
@@ -135,18 +200,33 @@ def public_course(row, draft, phase=None):
     public = {key: row[key] for key in ("course_id", "version", "step_id", "prompt", "timeout_seconds", "flow")} | {
         "title": draft.title, "customized": bool(row.get("definition")),
     }
-    if phase in LISTENING_PHASES:
+    if phase in LISTENING_PHASES or (draft.workflow and phase and any(
+            step.kind=="listening" and phase in {step.id,step.id+"-choice"} for step in draft.workflow)):
         public["prompt"] = ""
     return public
 
 
 def start_phase(draft):
+    if draft.workflow:
+        return draft.workflow[0].id
+    if draft.order is not None:
+        return draft.order[0]
     return "listening" if "listening" in draft.activities else STEPS[draft.flow][0]
 
 
 def activity_view(draft, phase):
     if phase == "done":
         return {"id": "done", "prompt": None, "options": []}
+    if draft.workflow:
+        step = next(step for step in draft.workflow if step.id == phase or
+                    (step.kind=="listening" and step.id+"-choice" == phase))
+        if step.kind == "listening":
+            choices=[{"id":f"option-{i}","asset_id":opt.asset_id,"label":f"第 {i} 张图"}
+                     for i,opt in enumerate(step.options,1)] if phase.endswith("-choice") else []
+            return {"id":phase,"kind":"listening","prompt":None,"options":choices,
+                    "audio_asset_id":step.audio_asset_id,"teacher_action":step.teacher_action or "listen"}
+        return step.model_dump(mode="json", exclude={"correct_option_id","on_correct","on_other","on_skip",
+            "feedback_correct","feedback_other","feedback_skip","feedback_completed","competency_id"})
     if phase in LISTENING_PHASES:
         activity = draft.activities["listening"]
         choices = [{"id": opt.id, "asset_id": opt.asset_id, "label": f"第 {i} 张图"}
@@ -160,3 +240,33 @@ def validate_course_template(course_id, draft):
     # Only legacy My Toys owns a camera template. Any other valid ID can publish a picture snapshot.
     if (course_id != "my-toys") != (draft.flow == "picture"):
         raise HTTPException(422, "The requested template does not belong to this course.")
+
+
+def referenced_private_assets(draft):
+    """Return vetted-looking image IDs for the authorization layer to check."""
+    activities = [*draft.activities.values(), *(draft.workflow or [])]
+    ids = {item.asset_id for item in activities}
+    ids.update(option.asset_id for item in activities for option in item.options)
+    ids.update(asset for asset, _ in referenced_audio_prompts(draft))
+    return {item for item in ids if item and item.startswith("asset-")}
+
+def workflow_feedback(draft, step_id, result):
+    if not draft.workflow or not step_id or not result or result == "audio_completed":
+        return None
+    step=next((item for item in draft.workflow if item.id==step_id or (item.kind=="listening" and item.id+"-choice"==step_id)),None)
+    if not step:
+        return None
+    if result.endswith("_correct"):
+        return step.feedback_correct
+    if result in {"speaking_skipped","audio_unavailable","vision_uncertain","camera_unavailable","timeout"}:
+        return step.feedback_skip
+    if result.endswith("_other") or result == "other_object":
+        return step.feedback_other
+    return step.feedback_completed
+
+
+def referenced_audio_prompts(draft):
+    """Return immutable private WAV bindings for validation during publication."""
+    return {(item.audio_asset_id,item.prompt) for item in
+            [*draft.activities.values(),*(draft.workflow or [])]
+            if item.audio_asset_id and item.audio_asset_id.startswith("asset-")}

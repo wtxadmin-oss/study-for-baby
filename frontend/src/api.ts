@@ -1,14 +1,21 @@
 export type CourseFlow = 'single' | 'full' | 'picture';
-export type Phase = 'listening' | 'listening_choice' | 'demo' | 'vision' | 'picture' | 'transfer' | 'done';
+export type Phase = 'listening' | 'listening_choice' | 'demo' | 'vision' | 'picture' | 'transfer' | 'done' | `w-${string}`;
 export type Evidence = {stage: Exclude<Phase, 'done'>; result: string};
 export type CourseSummary = {course_id: string; title: string; version: number};
 export type Course = Omit<CourseSummary,'title'> & {title?: string; customized?: boolean; step_id: string; prompt: string; timeout_seconds: number; flow?: CourseFlow};
 export type Option = {id: string; label: string; asset_id: string};
-export type Activity = {id: Phase; prompt: string | null; options: Option[]; asset_id?: string | null; audio_asset_id?: string | null};
-export type Classroom = {session_id: string; course: Course; phase: Phase; result: string | null; evidence?: Evidence[]; activity?: Activity | null};
-export type Attempt = {event_id: string; activity_id?: Phase; step_id?: string; kind: 'audio_played' | 'audio_fallback' | 'listening' | 'continue' | 'transfer' | 'vision' | 'picture' | 'camera_unavailable' | 'timeout'; choice?: string; confidence?: number};
+export type TeacherAction = "wave"|"show"|"listen"|"celebrate";
+export type Activity = {teacher_action?: TeacherAction|null;id: Phase; kind?: WorkflowKind; target?: 'ball' | null; prompt: string | null; options: Option[]; asset_id?: string | null; audio_asset_id?: string | null};
+export type Classroom = {session_id: string; course: Course; phase: Phase; result: string | null; feedback?: string | null; evidence?: Evidence[]; activity?: Activity | null};
+export type Attempt = {event_id: string; activity_id?: Phase; step_id?: string; kind: 'audio_played' | 'audio_fallback' | 'listening' | 'continue' | 'transfer' | 'vision' | 'picture' | 'camera_unavailable' | 'timeout' | 'practice_done' | 'practice_skip'; choice?: string; confidence?: number; source?: 'local'|'cloud'};
 export type DraftActivity = Omit<Activity,'id'> & {correct_option_id?: string | null};
-export type Draft = {title: string; flow: CourseFlow; timeout_seconds: number; activities: Partial<Record<Exclude<Phase,'done'>, DraftActivity>>};
+export type PictureStage = 'listening'|'demo'|'picture'|'transfer';
+export type WorkflowKind = 'demo'|'picture'|'letter'|'speaking'|'vision'|'listening';
+export type WorkflowStep = DraftActivity & {id: `w-${string}`; kind: WorkflowKind; target?: 'ball'|null; competency_id?: string|null;
+  on_correct?: Phase|null; on_other?: Phase|null; on_skip?: Phase|null;
+  feedback_correct?: string|null; feedback_other?: string|null; feedback_skip?: string|null; feedback_completed?: string|null;
+};
+export type Draft = {workflow?: WorkflowStep[] | null; order?: PictureStage[] | null; title: string; flow: CourseFlow; timeout_seconds: number; activities: Partial<Record<Exclude<Phase,'done'>, DraftActivity>>};
 export type Template = CourseSummary & {draft: Draft; paused?: boolean};
 export type Preview = {preview_token: string; room: Classroom};
 

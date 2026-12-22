@@ -16,7 +16,12 @@ export type Candidate = {
 };
 export type Entry = Candidate & {id: string; status: string; created_at: string};
 export type SearchResult = {sources: Source[]; warning: string | null};
-export type PreparedDraft = SearchResult & {draft: Draft; preparation_id?: string};
+export type LessonBrief = {age:number; level:'starter'|'beginner'|'elementary'; duration:number;
+  goals:string[]; interactions:('picture'|'listen'|'recap'|'letter'|'speaking')[]};
+export type LessonPlan = {steps:{kind:string; seconds:number; feedback:string; asset_ids:string[]; knowledge_ids:string[]}[];review_suggestions:string[]};
+export type PreparedDraft = SearchResult & {draft: Draft; lesson_plan?:LessonPlan|null; preparation_id?: string};
+
+export type AuthoringJob = {id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;error?:string|null;result?:PreparedDraft|null};
 
 export function knowledgeApi(key: string) {
   const root = '/api/studio/knowledge';
@@ -45,8 +50,12 @@ export function knowledgeApi(key: string) {
     propose:(entry:Candidate)=>request<Entry>('/entries',json(entry)),
     edit:(id:string,entry:Candidate)=>request<Entry>(idPath('/entries',id),json(entry,'PUT')),
     review:(id:string,status:Review)=>request<Entry>(idPath('/entries',id)+'/review',json({status})),
-    prepare:(objective:string,mode:SearchMode,course_id:string)=>
-      request<PreparedDraft>('/prepare',json({objective,mode,course_id})),
+    author:(objective:string,mode:SearchMode,course_id:string,lesson:LessonBrief,request_id:string)=>
+      request<AuthoringJob>('/authoring-jobs',json({objective,mode,course_id,lesson,request_id})),
+    authorStatus:(id:string)=>request<AuthoringJob>(idPath('/authoring-jobs',id)),
+    authorRetry:(id:string)=>request<AuthoringJob>(idPath('/authoring-jobs',id)+'/retry',{method:'POST'}),
+    prepare:(objective:string,mode:SearchMode,course_id:string,lesson?:LessonBrief)=>
+      request<PreparedDraft>('/prepare',json({objective,mode,course_id,...(lesson ? {lesson}: {})})),
   };
 }
 export type KnowledgeApi = ReturnType<typeof knowledgeApi>;

@@ -3,8 +3,16 @@ import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {ApiError, getStudioSession, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
+import {Family} from './family';
+import {Analytics} from './analytics';
+import {AdminHome} from './admin-home';
+import {TeacherAvatar} from './teacher-avatar';
+import {ReviewDesk} from './review';
+import {SpeechPanel,VisionAssist} from './media-runtime';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
+import {isListeningChoice} from './room-view';
+import {classroomAudioUrl} from './room-view';
 import './style.css';
 
 const sessionKey = 'study-for-baby-s04';
@@ -55,6 +63,14 @@ const captions: Record<string,string> = {
 };
 
 function Takeaways({room}: {room: Classroom}) {
+  const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
+  if(workflowEvidence.length){
+    const description:Record<string,string>={audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
+      <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
+      <p>单次表现不代表长期掌握。</p></section>;
+  }
+
   const outcome = (stage: 'vision' | 'picture' | 'transfer') =>
     room.evidence?.find(entry => entry.stage === stage)?.result;
   const listening = room.evidence?.find(entry=>entry.result === 'listening_correct' ||
@@ -197,12 +213,12 @@ function App() {
     finally {setBusy(false);}
   }
 
-  async function record(kind: Attempt['kind'], choice?: Attempt['choice'], confidence?: number) {
+  async function record(kind: Attempt['kind'], choice?: Attempt['choice'], confidence?: number, source?: 'local'|'cloud') {
     if (!room || sending.current) return;
     sending.current = true;
     stopPlayback();
     stopCamera(); setCamera(false); setBusy(true); setStatus('');
-    const attempt = pending.current ?? {event_id:crypto.randomUUID(),...(room.activity ? {activity_id:room.activity.id} : {step_id:'S04'}),kind,choice,confidence};
+    const attempt = pending.current ?? {event_id:crypto.randomUUID(),...(room.activity ? {activity_id:room.activity.id} : {step_id:'S04'}),kind,choice,confidence,source};
     pending.current = attempt;
     try {
       setRoom(await submit(room.session_id, attempt));
@@ -250,17 +266,17 @@ function App() {
     clip.onended = () => {
       if (playback.current !== clip) return;
       stopPlayback();
-      if (room.phase === 'listening') void record('audio_played');
+      if (!isListeningChoice(room)) void record('audio_played');
     };
     void clip.play().catch(onError);
   }
 
   function speak() {
     const asset = room?.activity?.audio_asset_id;
-    if (asset && /^[a-z0-9-]+$/i.test(asset)) {
+    if (room && asset && /^[a-z0-9-]+$/i.test(asset)) {
       window.speechSynthesis?.cancel();
       playback.current?.pause();
-      const clip = new Audio(import.meta.env.BASE_URL + 'audio/' + asset + '.mp3');
+      const clip = new Audio(classroomAudioUrl(room, asset));
       playback.current = clip;
       void clip.play().catch(()=>{if (playback.current === clip) setStatus('英语音频暂时无法播放，请看屏幕上的提示。');});
       return;
@@ -334,7 +350,7 @@ function App() {
   }
 
   return <main>
-    <header><span>STUDY FOR BABY</span><a href="?mode=studio">教研工作台</a></header>
+    <header><span>STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family">家长端</a></nav></header>
     <section className="card">
       <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>
       {!room ? <>
@@ -348,31 +364,41 @@ function App() {
         <div className="actions">{courses?.map(course=><button key={course.course_id} onClick={()=>begin(course.course_id)}
           disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
       </> : <>
-        <StageVisual room={room}/>
+        <TeacherAvatar action={room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'}/><StageVisual room={room}/>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{displayedPrompt}</p>
           <button className="secondary" onClick={speak}>播放英语</button>
         </>}
         {caption && <p role="status">{caption}</p>}
         {isListening(room) && !pending.current && <>
-          <p>{room.phase === 'listening' ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>
+          <p>{!isListeningChoice(room) ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>
           <div className="actions">
-            <button disabled={busy} onClick={playListening}>{room.phase === 'listening' ? '播放题目' : '重播题目'}</button>
+            <button disabled={busy} onClick={playListening}>{!isListeningChoice(room) ? '播放题目' : '重播题目'}</button>
             <button disabled={busy} className="secondary" onClick={()=>record('audio_fallback')}>跳过听音题</button>
           </div>
-          {room.phase === 'listening_choice' && <Choices room={room} disabled={busy} choose={id=>record('listening',id)}/>}
+          {isListeningChoice(room) && <Choices room={room} disabled={busy} choose={id=>record('listening',id)}/>}
         </>}
+        {room.activity?.kind === 'demo' && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
+        {(room.activity?.kind === 'picture' || room.activity?.kind === 'letter') && !pending.current &&
+          <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
+        {room.activity?.kind === 'speaking' && <div className="actions">
+          <SpeechPanel sessionId={room.session_id} activityId={room.activity.id} onTranscript={()=>record('practice_done')}/>
+          <button disabled={busy} onClick={()=>record('practice_done')}>我练习了</button>
+          <button disabled={busy} onClick={()=>record('practice_skip')}>跳过跟读</button>
+        </div>}
         {room.phase === 'demo' && !pending.current && <div className="actions">
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}
         <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
-        {room.phase === 'vision' && !pending.current && <div className="actions">
+        {(room.phase==='vision'||room.activity?.kind==='vision') && camera && <VisionAssist key={room.session_id} sessionId={room.session_id} video={video} onObservation={(label,confidence)=>record('vision',label==='ball'?'ball':'other',confidence,'cloud')}/>}
+        {(room.phase === 'vision' || room.activity?.kind === 'vision') && !pending.current && <div className="actions">
           <button onClick={enableCamera} disabled={busy || camera}>打开摄像头</button>
           {camera && <button className="secondary" onClick={()=>{stopCamera();setCamera(false);setStatus('摄像头已停止。');}}>停止摄像头</button>}
           <button className="secondary" disabled={busy} onClick={()=>record('camera_unavailable')}>用图片继续</button>
         </div>}
         {(room.phase === 'picture' || room.phase === 'transfer') && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record(room.phase === 'transfer' ? 'transfer' : 'picture',id)}/>}
+        {room.feedback&&<p className="status" role="status">{room.feedback}</p>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
         {room.phase === 'done' && pilot === false && <button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
@@ -384,4 +410,4 @@ function App() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(knowledgeMode ? <KnowledgeCenter/> : studioMode ? <Studio/> : <App/>);
+createRoot(document.getElementById('root')!).render(pageMode==='admin' ? <AdminHome/> : pageMode==='analytics' ? <Analytics/> : pageMode==='family' ? <Family/> : pageMode==='review' ? <ReviewDesk/> : knowledgeMode ? <KnowledgeCenter/> : studioMode ? <Studio/> : <App/>);

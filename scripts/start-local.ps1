@@ -2,13 +2,15 @@
 param(
     [string]$PgRoot = 'E:\study-for-baby-postgres',
     [ValidateRange(1024,65535)][int]$ApiPort = 8000,
-    [switch]$ShowEditorKey
+    [switch]$ShowEditorKey,
+    [switch]$ShowReviewerKey
 )
 $ErrorActionPreference = 'Stop'
 $backend = Join-Path $PSScriptRoot '..\backend'
 $secure = Join-Path $PgRoot 'local-credentials'
 $credentialFile = Join-Path $secure 'app.xml'
 $editorFile = Join-Path $secure 'studio-editor.xml'
+$reviewerFile=Join-Path $secure 'studio-reviewer.xml'
 $python = Join-Path $backend '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $credentialFile -PathType Leaf)) {
     throw 'Missing DPAPI-protected PostgreSQL credential for this Windows account.'
@@ -19,6 +21,13 @@ if (-not (Test-Path -LiteralPath $editorFile -PathType Leaf)) {
         Export-Clixml -LiteralPath $editorFile
 }
 $editor = Import-Clixml -LiteralPath $editorFile
+if (-not (Test-Path -LiteralPath $reviewerFile -PathType Leaf)) {
+    $reviewKey=[Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+    [pscredential]::new('study-reviewer',(ConvertTo-SecureString $reviewKey -AsPlainText -Force)) |
+        Export-Clixml -LiteralPath $reviewerFile
+}
+$reviewer=Import-Clixml -LiteralPath $reviewerFile
+if ($ShowReviewerKey) { $reviewer.GetNetworkCredential().Password; return }
 if ($ShowEditorKey) {
     # This switch is intended for the owner in an interactive, private terminal.
     $editor.GetNetworkCredential().Password
@@ -44,6 +53,15 @@ $variables = @{
     STUDY_DRAFT_MODEL_URL = $null
     STUDY_DRAFT_MODEL_ID = $null
     STUDY_DRAFT_MODEL_KEY = $null
+    STUDY_REVIEWER_KEY = $reviewer.GetNetworkCredential().Password
+    STUDY_REQUIRE_REVIEW = '1'
+    STUDY_MEDIA_SPEECH_URL=$null
+    STUDY_MEDIA_SPEECH_KEY=$null
+    STUDY_MEDIA_VISION_URL=$null
+    STUDY_MEDIA_VISION_KEY=$null
+    STUDY_DIALOGUE_URL=$null
+    STUDY_DIALOGUE_KEY=$null
+    STUDY_DIALOGUE_MODEL=$null
     STUDY_DATABASE_URL = $null
     STUDY_KNOWLEDGE_STORAGE = 'E:\study-for-baby-knowledge\objects'
     PGOPTIONS = $null
@@ -56,6 +74,19 @@ if (Test-Path -LiteralPath $personalConfig -PathType Leaf) {
     if ($p.WebUrl -and $p.WebKey) {
         $variables.STUDY_WEB_SEARCH_URL=$p.WebUrl
         $variables.STUDY_WEB_SEARCH_KEY=([pscredential]::new('search',$p.WebKey)).GetNetworkCredential().Password
+    }
+    if ($p.SpeechUrl -and $p.SpeechKey) {
+        $variables.STUDY_MEDIA_SPEECH_URL=$p.SpeechUrl
+        $variables.STUDY_MEDIA_SPEECH_KEY=([pscredential]::new('speech',$p.SpeechKey)).GetNetworkCredential().Password
+    }
+    if ($p.VisionUrl -and $p.VisionKey) {
+        $variables.STUDY_MEDIA_VISION_URL=$p.VisionUrl
+        $variables.STUDY_MEDIA_VISION_KEY=([pscredential]::new('vision',$p.VisionKey)).GetNetworkCredential().Password
+    }
+    if ($p.DialogueUrl -and $p.DialogueKey -and $p.DialogueModel) {
+        $variables.STUDY_DIALOGUE_URL=$p.DialogueUrl
+        $variables.STUDY_DIALOGUE_MODEL=$p.DialogueModel
+        $variables.STUDY_DIALOGUE_KEY=([pscredential]::new('dialogue',$p.DialogueKey)).GetNetworkCredential().Password
     }
     if ($p.ModelUrl -and $p.ModelId -and $p.ModelKey) {
         $variables.STUDY_DRAFT_MODEL_URL=$p.ModelUrl
