@@ -1,6 +1,10 @@
 import './family-layout.css';
 import {useEffect,useState} from 'react';
 import {familyRequest} from './family-api';
+import {FamilyMedia,TextbookShelf} from './family-library';
+
+const familyTabs={textbooks:'我的教材',media:'我的素材',learning:'学习记录'} as const;
+type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean};
 type Catalog={course_id:string;title:string;version:number};
@@ -36,6 +40,7 @@ export function Family() {
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
   const [adding,setAdding]=useState(false);
+  const [activeTab,setActiveTab]=useState<FamilyTab>('textbooks');
   const learner=learners?.find(x=>x.id===selected);
   const data=progress?.id===selected?progress?.data:undefined;
   async function load(){
@@ -59,14 +64,21 @@ export function Family() {
   return <main className="sfb-family">
     <header className="sfb-family-head"><div><span>STUDY FOR BABY</span><h1>家长管理端</h1><p>查看学习记录，安排下一次练习。</p></div>
       <nav><a href="?">儿童课堂</a>{learners!==null&&<button className="secondary" disabled={busy} onClick={()=>void run(async()=>{
-        await familyRequest('family/login','DELETE');setLearners(null);setSelected('');setProgress(null);setAdding(false);
+        await familyRequest('family/login','DELETE');setLearners(null);setSelected('');setProgress(null);setAdding(false);setActiveTab('textbooks');
       })}>退出家长端</button>}</nav></header>
     {status&&<p className="sfb-alert" role="status">{status}</p>}
     {learners===null?<section className="sfb-panel sfb-login"><h2>登录家长端</h2><p>使用教研工作台签发的专用家长凭证。它与教研密钥不同。</p>
       <form onSubmit={e=>{e.preventDefault();void run(async()=>{await familyRequest('family/login','POST',{key:key.trim()});setKey('');await load();});}}>
         <label>家长凭证<input type="password" value={key} onChange={e=>setKey(e.target.value)} required autoComplete="current-password"/></label>
         <button disabled={busy}>{busy?'正在连接…':'家长登录'}</button>
-      </form></section>:<div className="sfb-family-grid">
+      </form></section>:<>
+      <div className="sfb-library-tabs" role="group" aria-label="家长工作区">
+        {(Object.keys(familyTabs) as FamilyTab[]).map(tab=><button type="button" className="secondary" key={tab}
+          aria-pressed={tab===activeTab} onClick={()=>setActiveTab(tab)}>{familyTabs[tab]}</button>)}
+      </div>
+      <div hidden={activeTab!=='textbooks'}><TextbookShelf/></div>
+      <div hidden={activeTab!=='media'}>{activeTab==='media'&&<FamilyMedia/>}</div>
+      <div hidden={activeTab!=='learning'}><div className="sfb-family-grid">
       <aside className="sfb-panel"><h2>学习档案</h2>
         {learners.length===0&&<p>还没有档案。用昵称创建即可。</p>}
         <div className="sfb-profile-list">{learners.map(l=><button key={l.id} type="button" className="secondary" aria-pressed={l.id===selected} disabled={busy}
@@ -122,6 +134,6 @@ export function Family() {
           </details>
         </>}
       </div>
-    </div>}
+    </div></div></>}
   </main>;
 }

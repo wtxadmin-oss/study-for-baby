@@ -64,6 +64,7 @@ $variables = @{
     STUDY_DIALOGUE_MODEL=$null
     STUDY_DATABASE_URL = $null
     STUDY_KNOWLEDGE_STORAGE = 'E:\study-for-baby-knowledge\objects'
+    STUDY_FAMILY_MEDIA_STORAGE = 'E:\study-for-baby-knowledge\family-media'
     PGOPTIONS = $null
     PGSERVICE = $null
 }

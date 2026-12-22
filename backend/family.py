@@ -64,6 +64,13 @@ def install_family(app, database, require_editor, pilot):
     router = APIRouter(prefix="/api/family")
 
     def guardian(request: Request):
+        # Reject browser mutations initiated by another origin, including another
+        # loopback port. Native clients without browser Origin remain supported.
+        supplied_origin = request.headers.get("Origin")
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and supplied_origin is not None:
+            expected_origin = request.url.scheme + "://" + request.url.netloc
+            if not pilot and supplied_origin != expected_origin:
+                raise HTTPException(403, "Use the same-origin guardian session.")
         token = request.cookies.get(COOKIE, "")
         if len(token) != 43:
             raise HTTPException(401, "Guardian login required.")
@@ -204,4 +211,8 @@ def install_family(app, database, require_editor, pilot):
             db.execute("DELETE FROM learners WHERE id=%s",(learner_id,))
         return {"deleted":True}
 
+    from family_library import install_family_library
+    install_family_library(router,database,guardian)
+    from family_media import install_family_media
+    install_family_media(router,database,guardian,pilot)
     app.include_router(router)

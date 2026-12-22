@@ -1,0 +1,195 @@
+"""Private guardian resource library. Files are never exposed via static URLs or model calls."""
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import UUID, uuid4
+import wave
+
+from fastapi import Depends, File, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse
+
+from assets import inspect_material
+
+MAX_BYTES = 30 * 1024 * 1024
+MAX_ITEMS = 100
+MAX_TOTAL = 300 * 1024 * 1024
+IMAGE_EXTENSIONS = {".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",".webp":"image/webp"}
+COLUMNS = "id,name,mime,size,created_at"
+
+
+def object_path(family_id: UUID, asset_id: UUID):
+    default = r"E:\study-for-baby-knowledge\family-media" if os.name == "nt" else ""
+    setting = os.getenv("STUDY_FAMILY_MEDIA_STORAGE", default)
+    root = Path(setting)
+    if not root.is_absolute():
+        raise HTTPException(503, "Configure an absolute private family media directory.")
+    root = root.resolve()
+    path = (root / family_id.hex / asset_id.hex).resolve()
+    if (os.name == "nt" and root.drive.lower() != "e:") or not path.is_relative_to(root):
+        raise HTTPException(503, "Invalid private family media directory.")
+    return path
+
+
+def valid_mp4(source, size):
+    """Validate top-level ISO-BMFF boxes, not just a filename or declared Content-Type."""
+    seen = set()
+    offset = 0
+    for _ in range(1024):
+        if offset == size:
+            return {"ftyp","moov","mdat"}.issubset(seen)
+        source.seek(offset)
+        head = source.read(8)
+        if len(head) != 8:
+            return False
+        length, kind = int.from_bytes(head[:4],"big"),head[4:]
+        header_size = 8
+        if length == 1:
+            length = int.from_bytes(source.read(8),"big")
+            header_size = 16
+        elif length == 0:
+            length = size - offset
+        if length < header_size or offset+length > size:
+            return False
+        if offset == 0 and (kind != b"ftyp" or length < header_size+8):
+            return False
+        if kind in {b"ftyp",b"moov",b"mdat"}:
+            if length <= header_size:
+                return False
+            seen.add(kind.decode("ascii"))
+        offset += length
+    return False
+
+
+def valid_mp3(source, head, size):
+    offset = 0
+    if head.startswith(b"ID3") and len(head) >= 10:
+        if any(byte & 128 for byte in head[6:10]) or head[3] not in (2,3,4):
+            return False
+        for byte in head[6:10]:
+            offset = (offset << 7) | byte
+        offset += 10
+        if head[3] == 4 and head[5] & 16:
+            offset += 10
+    for _ in range(2):
+        source.seek(offset)
+        frame = source.read(4)
+        if len(frame)!=4 or frame[0]!=255 or frame[1]&224!=224 or (frame[1]>>1)&3!=1:
+            return False
+        version, rate, freq = (frame[1]>>3)&3, (frame[2]>>4)&15, (frame[2]>>2)&3
+        if version==1 or rate in (0,15) or freq==3:
+            return False
+        bitrates = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320] if version==3 else [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160]
+        sample = [44100,48000,32000][freq] // {3:1,2:2,0:4}[version]
+        offset += (144000 if version==3 else 72000)*bitrates[rate]//sample + ((frame[2]>>1)&1)
+        if offset > size:
+            return False
+    return True
+
+
+def family_mime(source, extension, size):
+    head = source.read(4096)
+    if extension in IMAGE_EXTENSIONS:
+        if size>5*1024*1024:
+            raise HTTPException(413,"Family images are limited to 5 MiB.")
+        source.seek(0)
+        kind,mime=inspect_material(source.read(5*1024*1024+1))
+        if kind=="image" and mime==IMAGE_EXTENSIONS[extension]:
+            return mime
+    elif extension==".wav" and head.startswith(b"RIFF") and head[8:12]==b"WAVE":
+        try:
+            source.seek(0)
+            with wave.open(source,"rb") as audio:
+                frames=audio.getnframes()
+                width=audio.getnchannels()*audio.getsampwidth()
+                if 0 < frames*width <= size-12 and 1<=audio.getnchannels()<=2:
+                    audio.setpos(frames-1)
+                    if len(audio.readframes(1))==width:
+                        return "audio/wav"
+        except (wave.Error,EOFError):
+            pass
+    elif extension==".mp4" and valid_mp4(source,size):
+        return "video/mp4"
+    elif extension==".webm" and head.startswith(b"\x1a\x45\xdf\xa3") and b"\x42\x82\x84webm" in head[:256] and b"\x18\x53\x80\x67" in head:
+        return "video/webm"
+    elif extension==".mp3" and valid_mp3(source,head,size):
+        return "audio/mpeg"
+    raise HTTPException(422,"Unsupported or invalid family media.")
+
+
+def install_family_media(router,database,guardian,pilot=False):
+    @router.get("/library/media")
+    def listing(fid: UUID=Depends(guardian)):
+        with database.transaction() as db:
+            return {"items":db.execute(f"SELECT {COLUMNS} FROM family_media WHERE family_id=%s ORDER BY created_at DESC,id",(fid,)).fetchall()}
+
+    @router.post("/library/media",status_code=201)
+    def upload(file: UploadFile=File(...),fid: UUID=Depends(guardian)):
+        name=Path((file.filename or "").replace("\\","/")).name.strip()
+        if not 1<=len(name)<=160 or any(ord(c)<32 or ord(c)==127 for c in name):
+            raise HTTPException(422,"Invalid filename.")
+        asset_id=uuid4()
+        path=object_path(fid,asset_id)
+        temp=None
+        moved=False
+        committed=False
+        try:
+            path.parent.mkdir(parents=True,exist_ok=True)
+            with NamedTemporaryFile(dir=path.parent,delete=False) as out:
+                temp=Path(out.name)
+                size=0
+                while chunk:=file.file.read(1024*1024):
+                    size+=len(chunk)
+                    if size>MAX_BYTES:
+                        raise HTTPException(413,"Family media is limited to 30 MiB.")
+                    out.write(chunk)
+            if not size:
+                raise HTTPException(422,"Empty file.")
+            with temp.open("rb") as source:
+                mime=family_mime(source,Path(name).suffix.lower(),size)
+            with database.transaction() as db:
+                db.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext(%s))",("family-media:"+str(fid),))
+                used=db.execute("SELECT count(*) AS items,COALESCE(sum(size),0) AS bytes FROM family_media WHERE family_id=%s",(fid,)).fetchone()
+                if used["items"]>=MAX_ITEMS or used["bytes"]+size>MAX_TOTAL:
+                    raise HTTPException(413,"Family library quota reached.")
+                os.replace(temp,path)
+                moved=True
+                row=db.execute(f"INSERT INTO family_media(id,family_id,name,mime,size) VALUES(%s,%s,%s,%s,%s) RETURNING {COLUMNS}",
+                               (asset_id,fid,name,mime,size)).fetchone()
+            committed=True
+            return row
+        except OSError as exc:
+            raise HTTPException(503,"Family file storage unavailable.") from exc
+        finally:
+            if temp:
+                temp.unlink(missing_ok=True)
+            if moved and not committed:
+                path.unlink(missing_ok=True)
+
+    @router.get("/library/media/{asset_id}/content")
+    def content(asset_id: UUID,fid: UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=db.execute("SELECT name,mime,size FROM family_media WHERE id=%s AND family_id=%s",(asset_id,fid)).fetchone()
+        if not row:
+            raise HTTPException(404,"Media not found.")
+        path=object_path(fid,asset_id)
+        if not path.is_file() or path.stat().st_size!=row["size"]:
+            raise HTTPException(404,"Media file unavailable.")
+        return FileResponse(path,media_type=row["mime"],filename=row["name"],content_disposition_type="inline",
+                            headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+    @router.delete("/library/media/{asset_id}",status_code=204)
+    def delete(asset_id: UUID,fid: UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=db.execute("SELECT id FROM family_media WHERE id=%s AND family_id=%s FOR UPDATE",
+                           (asset_id,fid)).fetchone()
+            if not row:
+                raise HTTPException(404,"Media not found.")
+            path=object_path(fid,asset_id)
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError as exc:
+                raise HTTPException(409,"Media file is locked. Close the preview and retry.") from exc
+            except OSError as exc:
+                raise HTTPException(503,"Media storage unavailable; file was not removed.") from exc
+            db.execute("DELETE FROM family_media WHERE id=%s AND family_id=%s",(asset_id,fid))
+        return Response(status_code=204)
