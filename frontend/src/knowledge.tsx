@@ -193,10 +193,33 @@ function Entries({api,items,refresh,candidate,update,sourceNames}:{
     </li>)}</ul> : <p>暂无知识候选。</p>}
   </Card>;
 }
-function Prepare({api,web,configured}:{api:KnowledgeApi;web:boolean;configured:boolean}) {
+function Prepare({api,web,configured,entries}:{api:KnowledgeApi;web:boolean;configured:boolean;entries:Entry[]}) {
   const action = useAction();
   const [objective,setObjective] = useState('');
   const [fullPlan,setFullPlan] = useState(false);
+  const [manualTopic,setManualTopic]=useState(false);
+  const [wordId,setWordId]=useState('');
+  const [targetImage,setTargetImage]=useState('');
+  const [foilImage,setFoilImage]=useState('');
+  const [transferTarget,setTransferTarget]=useState('');
+  const [transferFoil,setTransferFoil]=useState('');
+  const [images,setImages]=useState<{id:string;name:string}[]>([]);
+  const [imageError,setImageError]=useState(false);
+  useEffect(()=>{
+    if(!manualTopic)return;
+    let active=true;
+    setImageError(false);
+    void api.materials().then(data=>{
+      if(active)setImages(data.materials.filter(item=>item.kind==='image'&&item.status==='approved'));
+    }).catch(()=>{if(active)setImageError(true);});
+    return ()=>{active=false;};
+  },[api,manualTopic]);
+  const validTopic=!manualTopic || (Boolean(wordId&&targetImage&&foilImage) && targetImage!==foilImage &&
+    ((!transferTarget&&!transferFoil) || (Boolean(transferTarget&&transferFoil)&&transferTarget!==transferFoil)));
+  const selectImage=(label:string,value:string,change:(id:string)=>void,required:boolean=false)=>
+    <label>{label}<select value={value} onChange={e=>change(e.target.value)} required={required}>
+      <option value="">请选择</option>{images.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+    </select></label>;
   const [age,setAge] = useState(5);
   const [duration,setDuration] = useState(5);
   const [level,setLevel] = useState<'starter'|'beginner'|'elementary'>('starter');
@@ -245,6 +268,8 @@ function Prepare({api,web,configured}:{api:KnowledgeApi;web:boolean;configured:b
       }
       const id=crypto.randomUUID();
       const row=await api.author(objective.trim(),mode,slug,{age,level,duration,
+        ...(manualTopic ? {topic:{word_id:wordId,target_image:targetImage,foil_image:foilImage,
+          ...(transferTarget&&transferFoil ? {transfer_target:transferTarget,transfer_foil:transferFoil}: {})}} : {}),
         goals:goals.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),
         interactions:["picture",...(listen ? ["listen" as const] : []),...(recap ? ["recap" as const] : []),...(letter ? ["letter" as const] : []),...(speaking ? ["speaking" as const] : [])]},id);
       const item={id:row.id,slug};
@@ -262,6 +287,18 @@ function Prepare({api,web,configured}:{api:KnowledgeApi;web:boolean;configured:b
       <label><input type="checkbox" checked={fullPlan} onChange={e=>setFullPlan(e.target.checked)}/>生成结构化教学计划</label>
       {fullPlan && <fieldset>
         <legend>教学条件</legend>
+        <label><input type="checkbox" checked={manualTopic} onChange={e=>setManualTopic(e.target.checked)}/>使用已审核自定义主题</label>
+        {manualTopic && <>
+          <label>目标英语词<select value={wordId} required onChange={e=>setWordId(e.target.value)}>
+            <option value="">请选择</option>{entries.filter(item=>item.kind==='word'&&item.status==='approved')
+              .map(item=><option key={item.id} value={item.id}>{item.term}</option>)}
+          </select></label>
+          {imageError && <span role="status">无法读取已审核素材。</span>}
+          {selectImage('正确图片',targetImage,setTargetImage,true)}
+          {selectImage('干扰图片',foilImage,setFoilImage,true)}
+          {selectImage('迁移练习正确图片（选填）',transferTarget,setTransferTarget)}
+          {selectImage('迁移练习干扰图片（选填）',transferFoil,setTransferFoil)}
+        </>}
         <label>年龄<input type="number" min={3} max={12} value={age} required onChange={e=>setAge(e.target.valueAsNumber)}/></label>
         <label>时长（分钟）<input type="number" min={3} max={30} value={duration} required onChange={e=>setDuration(e.target.valueAsNumber)}/></label>
         <label>英语水平<select value={level} onChange={e=>{const v=e.target.value;if(v==='starter'||v==='beginner'||v==='elementary')setLevel(v);}}>
@@ -275,7 +312,7 @@ function Prepare({api,web,configured}:{api:KnowledgeApi;web:boolean;configured:b
       </fieldset>}
       <Mode value={mode} setValue={setMode} web={web} label="备课参考范围"/>
       <small>生成时，目标和命中的素材摘录可能发送给配置的模型，不要提供儿童身份或私密内容。</small>
-      <button disabled={action.busy || !configured || !validCourseId || !objective.trim()}>生成备课草稿</button>
+      <button disabled={action.busy || !configured || !validCourseId || !objective.trim() || (fullPlan&&!validTopic)}>生成备课草稿</button>
     </form>
     {pending && <p role="status">{job?.status==='failed' ? '备课任务失败。' : job?.status==='succeeded' ? '备课任务已完成。' : '备课任务正在排队或生成，可刷新后查看。'}
       {job?.status==='failed' && job.attempt<3 && <button disabled={!configured||action.busy} onClick={()=>void action.run(async()=>{
@@ -372,7 +409,7 @@ export function KnowledgeCenter() {
       <Search api={api} web={web} selected={candidate.source_ids} toggle={toggle}/>
       <Entries api={api} items={entries} candidate={candidate} update={setCandidate} sourceNames={sourceNames}
         refresh={async()=>setEntries((await api.entries()).entries)}/>
-      <Prepare api={api} web={web} configured={ai}/>
+      <Prepare api={api} web={web} configured={ai} entries={entries}/>
     </>}
   </main>;
 }

@@ -15,8 +15,18 @@ Stage=Literal["demo","picture","transfer","letter","speaking"]
 Interaction=Literal["picture","listen","recap","letter","speaking"]
 STAGES=("demo","picture","transfer")
 
+class TopicSelection(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    word_id: UUID
+    target_image: str=Field(pattern=r"^asset-[a-f0-9]{64}$")
+    foil_image: str=Field(pattern=r"^asset-[a-f0-9]{64}$")
+    transfer_target: str | None=Field(default=None,pattern=r"^asset-[a-f0-9]{64}$")
+    transfer_foil: str | None=Field(default=None,pattern=r"^asset-[a-f0-9]{64}$")
+
+
 class Brief(BaseModel):
     model_config=ConfigDict(extra="forbid")
+    topic: TopicSelection | None = None
     age: int=Field(ge=3,le=12)
     level: Literal["starter","beginner","elementary"]
     duration: int=Field(ge=3,le=30)
@@ -55,7 +65,39 @@ def request_plan(config, payload):
     return json.loads(json.loads(data)["choices"][0]["message"]["content"])
 
 
-def generate(course_id,objective,brief,context):
+def resolve_topic(database, selection):
+    if selection is None:
+        return None
+    pair=[selection.target_image,selection.foil_image]
+    transfer=[selection.transfer_target,selection.transfer_foil]
+    if pair[0]==pair[1] or bool(transfer[0])!=bool(transfer[1]) or transfer[0] and transfer[0]==transfer[1]:
+        raise HTTPException(422,"Select distinct target and foil images in both complete pairs.")
+    with database.transaction() as conn:
+        entry=conn.execute("""SELECT id,kind,term,meaning FROM knowledge_entries
+              WHERE id=%s AND kind='word' AND status='approved'""",(selection.word_id,)).fetchone()
+        ids=set(pair + ([*transfer] if transfer[0] else []))
+        rows=conn.execute("""SELECT id FROM teaching_materials WHERE id=ANY(%s::text[])
+               AND status='approved' AND kind='image'""",(list(ids),)).fetchall()
+    if set(r["id"] for r in rows)!=ids or not entry or not re.fullmatch(r"[A-Za-z]+(?:[ '-][A-Za-z]+){0,4}",entry["term"]):
+        raise HTTPException(422,"Select an approved English word and approved image materials.")
+    if len(entry["term"])>55:
+        raise HTTPException(422,"The approved word is too long for a lesson prompt.")
+    return {"entry":entry,"pair":pair,"transfer":transfer if transfer[0] else pair}
+
+
+def _teacher_template(term,topic):
+    def options(pair,reverse=False):
+        result=[{"id":"target","label":term,"asset_id":pair[0]},
+                {"id":"foil","label":"Another image","asset_id":pair[1]}]
+        return list(reversed(result)) if reverse else result
+    return {"title":term,"flow":"picture","timeout_seconds":8,"activities":{
+        "demo":{"prompt":"Look at "+term+".","asset_id":topic["pair"][0]},
+        "picture":{"prompt":"Choose "+term+".","options":options(topic["pair"]),"correct_option_id":"target"},
+        "transfer":{"prompt":"Find "+term+".","options":options(topic["transfer"],True),"correct_option_id":"target"},
+    }}
+
+
+def generate(course_id,objective,brief,context,*,topic=None):
     if course_id in {"my-toys","my-colors"}:
         raise HTTPException(422,"Create a new course for an AI draft.")
     if any(not goal.strip() or len(goal)>100 for goal in brief.goals) or len(set(brief.interactions))!=len(brief.interactions):
@@ -63,8 +105,10 @@ def generate(course_id,objective,brief,context):
     config=ai_draft._configuration()
     if not config:
         raise HTTPException(503,"A draft model is not configured.")
-    target=ai_draft.lesson_target(objective)
-    document=ai_draft._template(target)
+    if brief.topic is not None and topic is None:
+        raise HTTPException(422,"The teacher's selected topic must be verified.")
+    target=topic["entry"]["term"].lower() if topic else ai_draft.lesson_target(objective)
+    document=_teacher_template(topic["entry"]["term"],topic) if topic else ai_draft._template(target)
     allowed={stage:[a["asset_id"] for a in document["activities"][stage].get("options",[])]
              or [document["activities"][stage]["asset_id"]] for stage in STAGES}
     allowed["letter"]=allowed["picture"]
@@ -86,7 +130,7 @@ def generate(course_id,objective,brief,context):
             texts.extend((step.prompt,step.feedback))
             if step.asset_ids!=allowed[step.kind] or not {str(x) for x in step.knowledge_ids}<=knowledge:
                 raise ValueError("Unknown stage asset or knowledge ID")
-            if target not in re.findall("[a-z]+",step.prompt.lower()):
+            if not re.search(r"(?<![a-z])"+re.escape(target)+r"(?![a-z])",step.prompt.lower()):
                 raise ValueError("Prompt does not match target")
             if step.kind in STAGES:
                 activity={**document["activities"][step.kind],"prompt":step.prompt.strip(),"audio_asset_id":None}
@@ -99,7 +143,7 @@ def generate(course_id,objective,brief,context):
                 ref=document["activities"]["picture"]
                 activity={"prompt":step.prompt.strip(),"correct_option_id":ref["correct_option_id"],"options":[
                     {**option,"label":target[0].upper() if option["id"]==ref["correct_option_id"]
-                        else {"ball":"C","car":"B","red":"B"}[target]} for option in ref["options"]]}
+                        else ("B" if target[0]!="b" else "C")} for option in ref["options"]]}
             if step.kind in {"picture","letter","transfer"}:
                 selected={str(item) for item in step.knowledge_ids}&competencies
                 if len(selected)==1:

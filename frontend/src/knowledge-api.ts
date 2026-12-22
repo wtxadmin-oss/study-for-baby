@@ -17,7 +17,7 @@ export type Candidate = {
 export type Entry = Candidate & {id: string; status: string; created_at: string};
 export type SearchResult = {sources: Source[]; warning: string | null};
 export type LessonBrief = {age:number; level:'starter'|'beginner'|'elementary'; duration:number;
-  goals:string[]; interactions:('picture'|'listen'|'recap'|'letter'|'speaking')[]};
+  topic?:{word_id:string;target_image:string;foil_image:string;transfer_target?:string;transfer_foil?:string}; goals:string[]; interactions:('picture'|'listen'|'recap'|'letter'|'speaking')[]};
 export type LessonPlan = {steps:{kind:string; seconds:number; feedback:string; asset_ids:string[]; knowledge_ids:string[]}[];review_suggestions:string[]};
 export type PreparedDraft = SearchResult & {draft: Draft; lesson_plan?:LessonPlan|null; preparation_id?: string};
 
@@ -36,6 +36,12 @@ export function knowledgeApi(key: string) {
     ({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const idPath = (base:string,id:string) => base + '/' + encodeURIComponent(id);
   return {
+    materials:async()=>{
+      const headers=new Headers();if(key)headers.set('X-Editor-Key',key);
+      const response=await fetch('/api/studio/materials',{headers,cache:'no-store'});
+      if(!response.ok)throw new ApiError(response.status);
+      return response.json() as Promise<{materials:{id:string;name:string;status:string;kind:string}[]}>;
+    },
     status:()=>request<{web_available:boolean; ai_available:boolean; storage_configured:boolean}>('/status'),
     documents:()=>request<{documents:KnowledgeDocument[]}>('/documents'),
     upload:(file: File)=>{

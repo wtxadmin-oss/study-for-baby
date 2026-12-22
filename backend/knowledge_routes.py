@@ -189,7 +189,8 @@ def install_knowledge(app, database, require_editor):
         if not ai_draft.available():
             raise HTTPException(503,"Configure a personal drafting model first.")
         database.require_revision(body.course_id,0)
-        target=ai_draft.lesson_target(body.objective)
+        topic=lesson_authoring.resolve_topic(database,body.lesson.topic) if body.lesson else None
+        target=topic["entry"]["term"] if topic else ai_draft.lesson_target(body.objective)
         rows=store.search(target) if body.mode=="mixed" else []
         if body.mode=="local":
             rows,warning=select_sources(target,"local")
@@ -211,11 +212,14 @@ def install_knowledge(app, database, require_editor):
         # Pass the most relevant approved curriculum entries; raw sources are untrusted context.
         terms=set(body.objective.lower().replace("."," ").split()) | {target}
         relevant=[e for e in words if any(t in e["term"].lower() for t in terms if len(t)>1)][:8]
+        if topic:
+            chosen=topic["entry"]
+            relevant=[chosen]+[item for item in relevant if item["id"]!=chosen["id"]][:7]
         context={"sources":[{"id":str(r["source_id"]),"snippet":r["text"][:700]} for r in rows[:6]],
                  "approved":[{"id":str(e["id"]),"kind":e["kind"],"term":e["term"],"meaning":e["meaning"]} for e in relevant]}
         plan=None
         if body.lesson is not None:
-            draft,plan=lesson_authoring.generate(body.course_id,body.objective,body.lesson,context)
+            draft,plan=lesson_authoring.generate(body.course_id,body.objective,body.lesson,context,topic=topic)
         else:
             draft=ai_draft.generate(body.course_id,body.objective,context=context)
         result=draft.model_dump(mode="json")
@@ -232,6 +236,7 @@ def install_knowledge(app, database, require_editor):
         if not ai_draft.available():
             raise HTTPException(503,"Configure a personal drafting model first.")
         database.require_revision(body.course_id,0)
+        lesson_authoring.resolve_topic(database,body.lesson.topic)
         return jobs.enqueue(body.request_id,body.model_dump(mode="json",exclude={"request_id"}))
 
     @router.get("/authoring-jobs/{job_id}")
