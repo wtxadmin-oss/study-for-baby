@@ -5,6 +5,7 @@ import {
   type KnowledgeDocument, type PreparedDraft, type SearchMode, type SearchResult, type Source,
 } from './knowledge-api';
 import {stageKnowledgeHandoff} from './knowledge-handoff';
+import './knowledge-layout.css';
 
 const modes: Record<SearchMode,string> = {local:'本地素材',web:'联网搜索',mixed:'本地 + 联网'};
 const labels: Record<EntryKind,string> = {word:'单词',sentence:'句式',competency:'能力点',relationship:'关系'};
@@ -98,7 +99,7 @@ function Documents({api,items,refresh,configured}:{api:KnowledgeApi;items:Knowle
     </li>)}</ul> : <p>还没有本地素材。</p>}
   </Card>;
 }
-function Search({api,web,selected,toggle}:{api:KnowledgeApi;web:boolean;selected:string[];toggle:(source:Source)=>void}) {
+function Search({api,web,selected,toggle,onOrganize}:{api:KnowledgeApi;web:boolean;selected:string[];toggle:(source:Source)=>void;onOrganize:()=>void}) {
   const action = useAction();
   const [query,setQuery] = useState('');
   const [address,setAddress] = useState('');
@@ -132,6 +133,8 @@ function Search({api,web,selected,toggle}:{api:KnowledgeApi;web:boolean;selected
     </form>
     {result && <>{result.warning && <p role="status">{result.warning}</p>}
       <Sources sources={result.sources} selected={selected} choose={toggle}/></>}
+    {selected.length>0 && <div className="kc-next"><span>已选 {selected.length} 条引用</span>
+      <button type="button" onClick={onOrganize}>用已选来源整理知识</button></div>}
   </Card>;
 }
 function Entries({api,items,refresh,candidate,update,sourceNames}:{
@@ -140,6 +143,9 @@ function Entries({api,items,refresh,candidate,update,sourceNames}:{
 }) {
   const action = useAction();
   const [editing,setEditing] = useState<string|null>(null);
+  const [query,setQuery]=useState('');
+  const [filter,setFilter]=useState('all');
+  const visible=items.filter(item=>(filter==='all'||item.status===filter)&&(`${item.term} ${item.meaning}`).toLowerCase().includes(query.trim().toLowerCase()));
   const pending = (entry:Entry) => ['candidate','pending'].includes(entry.status);
   function upsert(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -177,8 +183,15 @@ function Entries({api,items,refresh,candidate,update,sourceNames}:{
       {editing && <button type="button" className="secondary" disabled={action.busy}
         onClick={()=>{setEditing(null);update(newCandidate());}}>取消编辑</button>}
     </form>
-    <button className="secondary" disabled={action.busy} onClick={()=>void action.run(refresh)}>刷新知识候选</button>
-    {items.length ? <ul className="knowledge-list">{items.map(entry=><li key={entry.id}>
+    <div className="kc-filters">
+      <label>查询知识记录<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索词条或解释"/></label>
+      <label>审核状态<select value={filter} onChange={e=>setFilter(e.target.value)}>
+        <option value="all">全部</option><option value="pending">待审核</option>
+        <option value="approved">已通过</option><option value="rejected">已驳回</option>
+      </select></label>
+      <button className="secondary" disabled={action.busy} onClick={()=>void action.run(refresh)}>刷新知识候选</button>
+    </div>
+    {visible.length ? <ul className="knowledge-list">{visible.map(entry=><li key={entry.id}>
       <strong>{entry.term}</strong> · {labels[entry.kind]} · {entry.status==='pending' ? '待审核' : states[entry.status] ?? entry.status}
       <p>{entry.meaning}</p>
       {entry.source_ids.length > 0 && <small>来源：{entry.source_ids.map(id=>sourceNames[id] ?? id).join('、')}</small>}
@@ -190,13 +203,14 @@ function Entries({api,items,refresh,candidate,update,sourceNames}:{
         <button className="secondary" disabled={action.busy}
           onClick={()=>void action.run(async()=>{await api.review(entry.id,'rejected');await refresh();})}>审核驳回</button>
       </div>}
-    </li>)}</ul> : <p>暂无知识候选。</p>}
+    </li>)}</ul> : <p className="kc-empty">{items.length ? "没有匹配的知识记录。":"暂无知识候选。可从知识库选取引用后开始整理。"}</p>}
   </Card>;
 }
 function Prepare({api,web,configured,entries}:{api:KnowledgeApi;web:boolean;configured:boolean;entries:Entry[]}) {
   const action = useAction();
   const [objective,setObjective] = useState('');
   const [fullPlan,setFullPlan] = useState(false);
+  const [stage,setStage]=useState<1|2>(1);
   const [manualTopic,setManualTopic]=useState(false);
   const [wordId,setWordId]=useState('');
   const [targetImage,setTargetImage]=useState('');
@@ -279,11 +293,18 @@ function Prepare({api,web,configured,entries}:{api:KnowledgeApi;web:boolean;conf
   return <Card title="AI 备课预览" message={action.message}>
     <p>根据资料生成待审查的课程建议，不发布课程，也不写入学员课堂。</p>
     {!configured && <p>备课模型尚未配置，暂不能生成草稿。</p>}
+    <ol className="kc-progress" aria-label="备课进度"><li aria-current={stage===1?'step':undefined}>1. 目标与范围</li>
+      <li aria-current={stage===2?'step':undefined}>2. 教学偏好</li><li aria-current={prepared?'step':undefined}>3. 查阅草稿</li></ol>
     <form className="studio-form" onSubmit={prepare}>
+      <div className="kc-form-step" hidden={stage!==1}>
       <label>新课程标识<input value={courseId} maxLength={40} placeholder="例如 lesson-red-1"
         autoCapitalize="off" spellCheck={false} onChange={ev=>setCourseId(ev.target.value)} required/></label>
-      <small>使用尚未发布的标识。本期支持 ball、car、red，可填例如「教孩子辨认 red」。</small>
+      <small>使用尚未发布的标识。可先用 ball、car、red 示例；结构化备课也可选任意已审核英文词条。</small>
       <label>备课目标<textarea value={objective} maxLength={300} onChange={ev=>setObjective(ev.target.value)} required/></label>
+      <Mode value={mode} setValue={setMode} web={web} label="备课参考范围"/>
+      <button type="button" disabled={!validCourseId || !objective.trim()} onClick={()=>setStage(2)}>下一步：教学偏好</button>
+      </div>
+      <div className="kc-form-step" hidden={stage!==2}>
       <label><input type="checkbox" checked={fullPlan} onChange={e=>setFullPlan(e.target.checked)}/>生成结构化教学计划</label>
       {fullPlan && <fieldset>
         <legend>教学条件</legend>
@@ -310,9 +331,10 @@ function Prepare({api,web,configured,entries}:{api:KnowledgeApi;web:boolean;conf
         <label><input type="checkbox" checked={letter} onChange={e=>setLetter(e.target.checked)}/>加入字母选择</label>
         <label><input type="checkbox" checked={speaking} onChange={e=>setSpeaking(e.target.checked)}/>加入不计分的开口练习</label>
       </fieldset>}
-      <Mode value={mode} setValue={setMode} web={web} label="备课参考范围"/>
       <small>生成时，目标和命中的素材摘录可能发送给配置的模型，不要提供儿童身份或私密内容。</small>
-      <button disabled={action.busy || !configured || !validCourseId || !objective.trim() || (fullPlan&&!validTopic)}>生成备课草稿</button>
+      <div className="kc-next"><button type="button" className="secondary" onClick={()=>setStage(1)}>上一步</button>
+      <button disabled={action.busy || !configured || !validCourseId || !objective.trim() || (fullPlan&&!validTopic)}>生成备课草稿</button></div>
+      </div>
     </form>
     {pending && <p role="status">{job?.status==='failed' ? '备课任务失败。' : job?.status==='succeeded' ? '备课任务已完成。' : '备课任务正在排队或生成，可刷新后查看。'}
       {job?.status==='failed' && job.attempt<3 && <button disabled={!configured||action.busy} onClick={()=>void action.run(async()=>{
@@ -343,7 +365,13 @@ function Prepare({api,web,configured,entries}:{api:KnowledgeApi;web:boolean;conf
   </Card>;
 }
 
-export function KnowledgeCenter() {
+type KnowledgeTab='library'|'taxonomy'|'author';
+const tabs:{id:KnowledgeTab;label:string;caption:string}[]=[
+  {id:'library',label:'知识库',caption:'导入与检索资料'},{id:'taxonomy',label:'知识体系',caption:'整理与审核知识'},{id:'author',label:'AI备课',caption:'生成与核对草稿'},
+];
+
+export function KnowledgeCenter({embedded=false}:{embedded?:boolean}={}) {
+  const [tab,setTab]=useState<KnowledgeTab>('library');
   const action = useAction();
   const [session,setSession] = useState<StudioSession|null>(null);
   const [key,setKey] = useState('');
@@ -369,15 +397,20 @@ export function KnowledgeCenter() {
     void action.run(async()=>{
       const status = await getStudioSession();
       setSession(status);
-      if (status.pilot && status.authenticated) await connect('');
+      if (status.authenticated) await connect('');
     });
   },[]);
   function open(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!session || !key.trim()) return;
     void action.run(async()=>{
-      if (session.pilot) {await signInStudio(key.trim());setKey('');}
-      await connect(session.pilot ? '' : key.trim());
+      try {
+        await signInStudio(key.trim());
+        await connect('');
+      } catch (error) {
+        if (session.pilot || !(error instanceof ApiError) || error.status!==404) throw error;
+        await connect(key.trim());
+      }
       setKey('');
     });
   }
@@ -387,29 +420,44 @@ export function KnowledgeCenter() {
       ? previous.source_ids.filter(id=>id!==source.source_id) : [...previous.source_ids,source.source_id]}));
   }
   return <main className="knowledge-center">
-    <header><span>STUDY FOR BABY</span><a href="?mode=studio">返回教研工作台</a></header>
-    <section className="card">
-      <h1>教研知识中心</h1>
-      <p>上传资料、核对来源、整理知识候选，再用它们辅助备课。</p>
+    {!embedded && <header><span>STUDY FOR BABY</span><a href="?mode=studio">返回教研工作台</a></header>}
+    <section className={embedded?"kc-heading kc-heading-embedded":"kc-heading"}>
+      {!embedded&&<><p className="kc-eyebrow">教研工具</p>
+      <h1>知识中心</h1>
+      <p>上传资料、核对来源、整理知识候选，再用它们辅助备课。</p></>}
       {!session && <button className="secondary" disabled={action.busy} onClick={()=>location.reload()}>重新连接</button>}
-      {session && !connected && <form className="studio-form" onSubmit={open}>
+      {session && !connected && !embedded && <form className="studio-form" onSubmit={open}>
         <label>教研密钥<input type="password" value={key} autoComplete="current-password"
           onChange={ev=>setKey(ev.target.value)} disabled={action.busy}/></label>
         <button disabled={action.busy || !key.trim()}>进入知识中心</button>
       </form>}
-      {connected && <button className="secondary" disabled={action.busy} onClick={()=>void action.run(async()=>{
-        if (session?.pilot) await signOutStudio();
+      {connected && !embedded && <button className="secondary" disabled={action.busy} onClick={()=>void action.run(async()=>{
+        if(!localKey)await signOutStudio();
         setConnected(false);setLocalKey('');setKey('');setDocuments([]);setEntries([]);
         setCandidate(newCandidate());setSourceNames({});
-      })}>{session?.pilot ? '退出教研登录' : '锁定知识中心'}</button>}
+      })}>退出教研登录</button>}
+      {embedded&&!connected&&action.busy&&<p role="status">正在载入知识中心…</p>}
       {action.message && <p role="status">{action.message}</p>}
     </section>
     {connected && <>
-      <Documents api={api} configured={storage} items={documents} refresh={async()=>setDocuments((await api.documents()).documents)}/>
-      <Search api={api} web={web} selected={candidate.source_ids} toggle={toggle}/>
-      <Entries api={api} items={entries} candidate={candidate} update={setCandidate} sourceNames={sourceNames}
-        refresh={async()=>setEntries((await api.entries()).entries)}/>
-      <Prepare api={api} web={web} configured={ai} entries={entries}/>
+      <nav className="kc-tabs" aria-label="知识中心分区">
+        {tabs.map(item=><button key={item.id} type="button" aria-current={tab===item.id?'page':undefined} onClick={()=>setTab(item.id)}>
+          <strong>{item.label}</strong><small>{item.caption}</small>
+        </button>)}
+      </nav>
+      <div className="kc-section" hidden={tab!=='library'}>
+        <div className="kc-columns">
+          <Search api={api} web={web} selected={candidate.source_ids} toggle={toggle} onOrganize={()=>setTab('taxonomy')}/>
+          <Documents api={api} configured={storage} items={documents} refresh={async()=>setDocuments((await api.documents()).documents)}/>
+        </div>
+      </div>
+      <div className="kc-section" hidden={tab!=='taxonomy'}>
+        <Entries api={api} items={entries} candidate={candidate} update={setCandidate} sourceNames={sourceNames}
+          refresh={async()=>setEntries((await api.entries()).entries)}/>
+      </div>
+      <div className="kc-section" hidden={tab!=='author'}>
+        <Prepare api={api} web={web} configured={ai} entries={entries}/>
+      </div>
     </>}
   </main>;
 }

@@ -3,6 +3,7 @@
 No real outbound web/model calls; provider outputs are synthetic and clearly labelled.
 """
 import os
+import re
 import sys
 import threading
 import time
@@ -56,8 +57,8 @@ try:
         page=browser.new_page()
         page.goto(origin+"/?mode=knowledge")
         page.get_by_label("教研密钥").fill(os.environ["STUDY_EDITOR_KEY"])
-        page.get_by_role("button",name="进入知识中心",exact=True).click()
-        expect(page.get_by_text("结构化知识候选",exact=True)).to_be_visible()
+        page.get_by_role("button",name="进入教研工作台",exact=True).click()
+        expect(page.get_by_label("选择本地文件")).to_be_visible()
         page.get_by_label("选择本地文件").set_input_files({"name":"qa-ball.txt","mimeType":"text/plain",
             "buffer":b"Ball is a toy. Show me the ball."})
         page.get_by_role("button",name="上传并提取",exact=True).click()
@@ -74,6 +75,7 @@ try:
         expect(page.get_by_text("Ball is a toy. Show me the ball.",exact=True)).to_be_visible()
         assert not calls
         page.get_by_label("引用此来源").check()
+        page.get_by_role("button",name="用已选来源整理知识",exact=True).click()
         page.get_by_label("词条、句式或能力点").fill("Football QA")
         page.get_by_label("解释或关系说明").fill("A toy for practice")
         page.get_by_role("button",name="提交为待审核候选",exact=True).click()
@@ -81,20 +83,21 @@ try:
         expect(candidate.get_by_role("button",name="审核通过")).to_be_visible()
         candidate.get_by_role("button",name="审核通过").click()
         expect(candidate.get_by_text("已通过",exact=False)).to_be_visible()
+        page.get_by_role("button",name=re.compile("^知识库")).click()
         page.get_by_label("搜索范围").select_option("web")
         page.get_by_role("button",name="查找来源",exact=True).click()
         expect(page.get_by_text("Synthetic web reference",exact=True)).to_be_visible()
+        page.get_by_role("button",name=re.compile("^AI备课")).click()
         page.get_by_label("新课程标识").fill("qa-ball-lesson")
         page.get_by_label("备课目标").fill("Teach a five-year-old Ball")
         page.get_by_label("备课参考范围").select_option("mixed")
+        page.get_by_role("button",name="下一步：教学偏好",exact=True).click()
         page.get_by_role("button",name="生成备课草稿",exact=True).click()
         expect(page.get_by_text("Ball practice QA · 未发布",exact=True)).to_be_visible()
         with PostgreSQL().transaction() as db:
             assert db.execute("SELECT count(*) AS n FROM knowledge_preparations").fetchone()["n"]==1
             assert db.execute("SELECT count(*) AS n FROM course_versions WHERE course_id='qa-ball-lesson'").fetchone()["n"]==0
         page.get_by_role("button",name="带到教研工作台继续编辑",exact=True).click()
-        page.get_by_label("教研密钥").fill(os.environ["STUDY_EDITOR_KEY"])
-        page.get_by_role("button",name="读取模板",exact=True).click()
         expect(page.get_by_label("课程标题")).to_have_value("Ball practice QA")
         page.get_by_role("button",name="生成预览",exact=True).click()
         page.get_by_role("button",name="确认发布",exact=True).click()
@@ -103,8 +106,7 @@ try:
             published=db.execute("SELECT knowledge_preparation_id FROM course_versions WHERE course_id='qa-ball-lesson'").fetchone()
             assert published and published["knowledge_preparation_id"]
         page.goto(origin+"/?mode=knowledge")
-        page.get_by_label("教研密钥").fill(os.environ["STUDY_EDITOR_KEY"])
-        page.get_by_role("button",name="进入知识中心",exact=True).click()
+        page.get_by_role("button",name=re.compile("^知识体系")).click()
         expect(page.get_by_text("Football QA",exact=True)).to_be_visible()
         print("PASS: real Windows Chromium + FastAPI + local PostgreSQL + document storage; simulated web/model.")
         browser.close()

@@ -1,58 +1,20 @@
-import {useEffect,useState,type FormEvent} from 'react';
-import {getStudioSession,signInStudio} from './api';
+import {useEffect,useState} from 'react';
+import {NavIcon} from './teacher-shell';
 
-type Status={counts:Record<string,number>;providers:Record<string,boolean>;
-  policy:{pilot:boolean;review_required:boolean;reviewer_configured:boolean}};
-const metrics:Record<string,string>={courses:'在用课程',drafts:'已存草稿',sources:'可追溯来源',
-  approved_entries:'已审核知识',materials:'已审核素材',classrooms:'课堂总数',families:'家庭数',pending_reviews:'待审课程'};
+type Status={counts:Record<string,number>;providers:Record<string,boolean>;policy:{pilot:boolean;review_required:boolean;reviewer_configured:boolean}};
+const metricConfig=[['courses','在用课程','grid'],['approved_entries','已审核知识','book'],['materials','已审核素材','image'],['classrooms','学习课堂','users']];
+const workflow=[['knowledge','01','准备知识','导入教材、审核词汇与素材。','book'],['studio','02','设计课程','配置步骤、老师台词、互动。','edit'],['reviews','03','审核发布','完整演练，审核后开放新课堂。','check'],['analytics','04','回顾成效','按真实学习证据查看进度。','chart']];
 const providers:Record<string,string>={draft:'AI 编课',web:'联网检索',speech:'语音服务',vision:'云端视觉'};
-const links=[['studio','课程编辑、素材、家庭管理'],['knowledge','知识中心与备课'],['review','课程审核'],
-  ['analytics','教学数据'],['family','家长端'],['','浏览器课堂']];
-
 export function AdminHome(){
-  const [key,setKey]=useState('');
-  const [pilot,setPilot]=useState<boolean|null>(null);
-  const [status,setStatus]=useState<Status|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState('');
-  async function read(editorKey:string){
-    const response=await fetch('/api/studio/admin/status',{cache:'no-store',
-      headers:editorKey?{'X-Editor-Key':editorKey}:{}});
-    if(!response.ok) throw new Error(response.status===401?'教研密钥无效或会话已过期。':'无法读取系统状态。');
-    setStatus(await response.json());
-  }
-  useEffect(()=>{
-    void getStudioSession().then(async s=>{setPilot(s.pilot);if(s.authenticated)await read('');})
-      .catch(()=>setError('无法连接教研服务。'));
-  },[]);
-  async function login(event:FormEvent){
-    event.preventDefault();setBusy(true);setError('');
-    try{if(pilot) await signInStudio(key.trim());await read(pilot?'':key.trim());setKey('');}
-    catch(e){setError(e instanceof Error?e.message:'登录失败。');}
-    finally{setBusy(false);}
-  }
-  return <main><header><span>STUDY FOR BABY</span><a href="?">返回课堂</a></header>
-    <section className="card">
-      <h1>教研首页</h1>
-      {!status&&pilot!==null&&<form className="studio-form" onSubmit={login}>
-        <label>教研密钥<input type="password" autoComplete="current-password"
-          value={key} onChange={e=>setKey(e.target.value)}/></label>
-        <button disabled={busy||!key.trim()}>进入教研首页</button>
-      </form>}
-      {error&&<p role="status">{error}</p>}
-      {status&&<>
-        <h2>教学概览</h2><dl>{Object.entries(metrics).map(([id,label])=>
-          <div key={id}><dt>{label}</dt><dd>{status.counts[id]}</dd></div>)}</dl>
-        <h2>工作入口</h2><ul>{links.map(([mode,label])=>
-          <li key={label}><a href={mode?'?mode='+mode:'?'}>{label}</a></li>)}</ul>
-        <h2>模型与系统状态</h2><ul>{Object.entries(providers).map(([id,label])=>
-          <li key={id}>{label}：{status.providers[id]?'已配置（未检测服务可用性）':'未配置'}</li>)}</ul>
-        <p>正式审核：{status.policy.review_required?'必须审核后发布':'本地开发允许直接发布'}；
-          独立审核员凭证：{status.policy.reviewer_configured?'已配置':'未配置'}。</p>
-        <p>记录存在个人 PostgreSQL，资料原件与素材存在个人存储目录。此页不显示密钥或文件路径。</p>
-        <p>在项目根目录使用 <code>scripts/configure-personal-providers.ps1</code> 配置个人账号；
-          重启后检查状态。未配置的服务保持关闭，也不会借用其他项目的凭证。</p>
-      </>}
-    </section>
-  </main>;
+ const [data,setData]=useState<Status|null>(null),[error,setError]=useState('');
+ async function load(){setError('');try{const r=await fetch('/api/studio/admin/status',{cache:'no-store'});if(!r.ok)throw new Error('加载失败');setData(await r.json())}catch{setError('无法读取本机概览，请重试。')}}
+ useEffect(()=>{void load()},[]);
+ const c=data?.counts??{};
+ return <div className="admin-dashboard">
+  <section className="dashboard-intro"><div><span className="label-chip">个人教研工作区</span><h2>从一节好课开始。</h2><p>先准备知识与素材，再设计活动、模拟课堂、审核发布。所有数据保存在你自己的本机。</p><div className="actions"><a className="button primary" href="?mode=studio">打开课程编辑器 <span aria-hidden="true">→</span></a><a className="button subtle" href="?mode=knowledge">准备教研知识</a></div></div><div className="intro-art" aria-hidden="true"><div className="intro-art-tile"><NavIcon name="book"/></div><div className="intro-art-tile"><NavIcon name="edit"/></div><div className="intro-art-tile"><NavIcon name="check"/></div></div></section>
+  {error&&<div className="notice error" role="alert">{error} <button className="ghost" onClick={()=>void load()}>重试</button></div>}
+  <section className="metric-grid" aria-label="教学概览">{metricConfig.map(([id,label,icon])=><article className="metric-card" key={id}><div><span className="metric-icon"><NavIcon name={icon}/></span><span>{label}</span></div><strong>{data?c[id]??0:'—'}</strong><small>{id==='classrooms'?'累计真实课堂':id==='courses'?'当前正式版本':'已审核可使用'}</small></article>)}</section>
+  <div className="dashboard-columns"><section className="surface"><div className="section-heading"><div><h2>教研流程</h2><p>四个步骤，从准备到验证</p></div></div><div className="workflow-list">{workflow.map(([id,n,title,desc,icon])=><a href={'?mode='+id} key={id}><span className="flow-number">{n}</span><span className="flow-copy"><strong>{title}</strong><small>{desc}</small></span><NavIcon name={icon}/><span aria-hidden="true">›</span></a>)}</div></section>
+  <section className="surface"><div className="section-heading"><div><h2>待办与状态</h2><p>真实数据，不使用演示计数</p></div><button className="ghost" onClick={()=>void load()} title="刷新概览">刷新</button></div><a className="todo" href="?mode=reviews"><span>等待审核的课程</span><strong>{data?c.pending_reviews??0:'—'}</strong></a><a className="todo" href="?mode=studio"><span>已保存草稿</span><strong>{data?c.drafts??0:'—'}</strong></a><a className="todo" href="?mode=family-admin"><span>已创建家庭</span><strong>{data?c.families??0:'—'}</strong></a><hr/><h3>个人服务</h3><div className="providers">{Object.entries(providers).map(([id,label])=><div key={id}><span>{label}</span><span className={'tag '+(data?.providers[id]?'tag-green':'')}>{data?data.providers[id]?'已配置':'未配置':'—'}</span></div>)}</div><p className="muted small">未配置的功能会保持关闭；已配置不代表真实调用已验收。</p><details><summary>配置说明</summary><p>在项目根目录运行个人配置脚本 <code>scripts/configure-personal-providers.ps1</code>。密钥存放于本机，不进入 Git。</p></details></section></div>
+ </div>;
 }

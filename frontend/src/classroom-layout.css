@@ -1,0 +1,32 @@
+.classroom-page{--ink:#172b2b;--teal:#00766d;--soft:#eef8f4;--honey:#ffe9ba;--peach:#f9e0d6;max-width:1120px;margin:auto;padding:24px clamp(16px,4vw,52px) 48px;color:var(--ink)}
+.classroom-page>header{display:flex;justify-content:space-between;align-items:center;gap:12px;border:0;padding:0 0 28px;margin:0;font-size:.85rem}
+.classroom-page>header a{color:var(--teal);font-weight:600;text-decoration:none}
+.classroom-page .class-brand{display:flex;align-items:center;gap:9px;color:var(--ink);font-weight:800;letter-spacing:.09em}
+.classroom-page .class-brand::before{content:'✦';display:grid;place-items:center;width:34px;height:34px;border-radius:12px;background:var(--honey);color:#70451e;font-size:1.1rem}
+.classroom-page .class-surface{padding:0;border:1px solid #dce9e2;border-radius:28px;background:white;box-shadow:0 20px 48px #20372d0e;overflow:hidden}
+.classroom-page .class-banner{padding:clamp(24px,5vw,56px);background:var(--soft);display:flex;align-items:center;justify-content:space-between;gap:20px}
+.classroom-page .class-banner h1{margin:8px 0;color:var(--ink);font-size:clamp(1.85rem,5vw,3.5rem);line-height:1.08;letter-spacing:-.04em}
+.classroom-page .class-banner p{margin:.55rem 0 0;color:#425c55;max-width:34rem}
+.classroom-page .class-kicker{font-size:.77rem;letter-spacing:.12em;font-weight:800;color:var(--teal)}
+.classroom-page .class-spark{display:grid;place-items:center;min-width:80px;width:clamp(80px,16vw,145px);aspect-ratio:1;border-radius:42% 58% 52% 48%;background:var(--honey);color:#895625;font-size:clamp(2.5rem,7vw,5rem);transform:rotate(-10deg)}
+.classroom-page .class-body{padding:clamp(20px,4vw,40px)}
+.classroom-page .class-course-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;margin:16px 0}
+.classroom-page .class-course{display:flex;min-height:120px;flex-direction:column;align-items:flex-start;justify-content:space-between;text-align:left;gap:10px;background:#f2f9f5;color:var(--ink);border:1px solid #d2e7db;border-radius:20px;padding:18px;box-shadow:none}
+.classroom-page .class-course:nth-child(even){background:#fff7e6;border-color:#efdfba}
+.classroom-page .class-course::before{content:'✦';font-size:1.2rem;color:var(--teal)}
+.classroom-page .class-course::after{content:'开始 →';font-size:.8rem;color:var(--teal);font-weight:800}
+.classroom-page .class-instruction{display:flex;align-items:center;gap:16px;background:#fbfdfb;border:1px solid #e0ece3;border-radius:22px;padding:16px;margin:0 0 18px}
+.classroom-page .class-instruction .prompt{font-size:clamp(1.35rem,4vw,2.25rem);line-height:1.18;margin:0 0 .4rem;color:var(--ink)}
+.classroom-page .class-instruction button{min-height:40px}
+.classroom-page .class-feedback{padding:12px 16px;border-radius:14px;background:var(--soft);color:#125047;font-weight:700}
+.classroom-page .class-feedback.is-uncertain{background:#fff4da;color:#634826}
+.classroom-page .class-body .actions:has(>.toy-choice){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;width:100%}
+.classroom-page .class-body .toy-choice{display:grid;place-items:center;min-height:clamp(108px,26vw,216px);padding:12px;min-width:0;width:100%;background:#fff9ef;color:var(--ink);border:2px solid #ecdec5;border-radius:20px}
+.classroom-page .class-body .toy-choice:nth-child(even){background:#eef8f4;border-color:#d4e9df}
+.classroom-page .class-body .toy-choice:hover,.classroom-page .class-course:hover{outline:2px solid var(--teal);outline-offset:2px}
+.classroom-page .class-body .toy-choice svg,.classroom-page .class-body .toy-choice img{max-width:100%;width:min(100%,180px);height:auto;max-height:145px;object-fit:contain}
+.classroom-page .class-body > .stage-asset{display:grid;place-items:center;margin:0 auto 18px;min-height:130px;max-width:340px;border-radius:20px;background:#fff6e4}
+.classroom-page .camera{width:100%;max-width:530px;aspect-ratio:4/3;object-fit:cover;background:#172b2b;border-radius:20px}
+.classroom-page .class-body button:not(.secondary,.toy-choice,.class-course){background:var(--teal);color:white}
+.classroom-page .class-body footer{border-top:1px solid #e5ece6;margin-top:24px;padding-top:12px;font-size:.76rem;color:#425c55}
+@media(max-width:520px){.classroom-page{padding-top:14px}.classroom-page>header{padding-bottom:15px}.classroom-page .class-banner{padding:23px 18px}.classroom-page .class-surface{border-radius:20px}.classroom-page .class-instruction{gap:8px;padding:12px}}

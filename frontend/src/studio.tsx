@@ -3,10 +3,8 @@ import {
   ApiError, getStudioSession, signInStudio, signOutStudio, loadTemplates, previewCourse, publishCourse, rehearseCourse,
   type WorkflowKind, type WorkflowStep, type Attempt, type CourseFlow, type Classroom, type Draft, type DraftActivity, type Phase, type Template, type Preview,
 } from './api';
-import {FamilyProvision} from './family';
 import {LocalDraftControls} from './local-draft';
-import {Materials} from './materials';
-import {ReviewControls,TeacherReviewList} from './review';
+import {ReviewControls} from './review';
 import {TeacherAvatar} from './teacher-avatar';
 import {PilotTools} from './pilot-studio';
 import {takeKnowledgeHandoff} from './knowledge-handoff';
@@ -14,6 +12,7 @@ import {Asset, assetLabels} from './toys';
 import {Choices, roomPrompt, StageVisual, isListening} from './room-view';
 import {isListeningChoice} from './room-view';
 import {LessonAudio} from './room-view';
+import './studio-layout.css';
 
 type PictureStage = 'listening'|'demo'|'picture'|'transfer';
 const pictureStages: PictureStage[]=['listening','demo','picture','transfer'];
@@ -69,7 +68,8 @@ function AssetField({value, onChange, caption, approved=[]}: {value: string; onC
   </label>;
 }
 
-export function Studio() {
+export function Studio({embedded=false}:{embedded?:boolean}={}) {
+  const [activeStep,setActiveStep]=useState<string|null>(null);
   const [approvedImages,setApprovedImages] = useState<ApprovedImage[]>([]);
   const [approvedAudio,setApprovedAudio] = useState<ApprovedAudio[]>([]);
   const [competencies,setCompetencies] = useState<Array<{id:string;term:string}>>([]);
@@ -110,7 +110,7 @@ export function Studio() {
 
   function clearPreview() {setPreview(null);setRoom(null);setHistory([]);}
   function select(next: Template|null) {
-    setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);
+    setActiveStep(null);setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);
     setPreparationId(undefined);setStatus('');
   }
   function importKnowledgeDraft(available: Template[]) {
@@ -127,7 +127,7 @@ export function Studio() {
     void getStudioSession().then(async session=>{
       if (!active) return;
       setPilot(session.pilot);setAuthenticated(session.authenticated);
-      if (session.pilot && session.authenticated) {
+      if (session.authenticated) {
         const next = await loadTemplates('');
         if (active) {setTemplates(next);if (!importKnowledgeDraft(next)) select(next[0] ?? null);}
       }
@@ -273,25 +273,40 @@ export function Studio() {
     finally {setBusy(false);}
   }
 
-  return <main>
-    <header><span>STUDY FOR BABY</span><nav aria-label="教研导航"><a href="?mode=admin">教研首页</a> · <a href="?mode=knowledge">知识中心</a> · <a href="?mode=review">审核发布台</a> · <a href="?mode=analytics">教学分析</a> · <a href="?mode=family">家长端</a> · <a href="?">返回课堂</a></nav></header>
-    <section className="card studio">
-      <h1>教研工作台</h1>
-      <p>修改课程草稿后先预览演练。只有点击确认发布，才会生成正式版本。</p>
+  const Root = embedded ? 'section' : 'main';
+  const workflowNames: Record<WorkflowKind,string>={demo:'示范',picture:'选图',letter:'字母',speaking:'跟读',vision:'摄像头找球',listening:'听音选图'};
+  const outline = draft?.workflow?.map(step=>({id:step.id,label:workflowNames[step.kind],activity:step})) ??
+    (draft ? (draft.order ?? (draft.flow==='picture' ? pictureStages : (draft.flow==='full' ? ['demo','vision','picture','transfer'] as Stage[] : ['vision','picture'] as Stage[])))
+      .flatMap(stage=>{const activity=draft.activities[stage];return activity?[{id:stage,label:stageLabels[stage],activity}]:[];}) : []);
+  const selected=outline.find(item=>item.id===activeStep)??outline[0];
+  const selectedId=selected?.id;
+  const draftRoom:Classroom|undefined=draft && selected ? {session_id:'rehearsal',
+    course:{course_id:template?.course_id??'draft',version:template?.version??0,step_id:'S04',title:draft.title,timeout_seconds:draft.timeout_seconds,prompt:selected.activity.prompt??''},
+    phase:selected.id as Phase,result:null,activity:{id:selected.id as Phase,prompt:selected.activity.prompt,asset_id:selected.activity.asset_id,options:selected.activity.options,audio_asset_id:selected.activity.audio_asset_id}} : undefined;
+  return <Root className={embedded?'studio-product studio-embedded':'studio-product'}>
+    {!embedded && <header><span>STUDY FOR BABY</span><nav aria-label="教研导航"><a href="?mode=admin">教研首页</a> · <a href="?mode=knowledge">知识中心</a> · <a href="?mode=review">审核发布台</a> · <a href="?mode=analytics">教学分析</a> · <a href="?mode=family">家长端</a> · <a href="?">返回课堂</a></nav></header>}
+    <section className="studio-product-body">
+      <header className="studio-product-header">
+        <div><span className="studio-kicker">课程设计</span><h1>课程编辑器</h1><p>编辑教学活动、演练课堂，并提交审核或发布。</p></div>
+        {template && draft && <div className="studio-product-actions"><span className="studio-version">{newSlug!==null?'新课程草稿':template.version?'正式 V'+template.version:'未发布'}</span>
+          {!pilot && <LocalDraftControls editorKey={key.trim()} courseId={newSlug?.trim() ?? template.course_id} baseVersion={newSlug===null?template.version:0} draft={draft} onRestore={edit} compact disabled={busy||slugInvalid||stale}/>}
+          <button type="button" onClick={buildPreview} disabled={busy || stale || slugInvalid || !draft.title.trim()}>生成预览</button></div>}
+      </header>
       {pilot === null && <p>正在检查教研服务… <button className="secondary" onClick={()=>location.reload()}>重新连接</button></p>}
-      {pilot !== null && !(pilot && authenticated) && <form className="studio-form" onSubmit={load}>
+      {!embedded && pilot !== null && !authenticated && <form className="studio-form" onSubmit={load}>
         <label>教研密钥<input value={key} type="password" autoComplete="current-password" disabled={busy}
           onChange={e=>{setKey(e.target.value);if (!pilot) {setTemplates([]);select(null);}}}/></label>
         <button disabled={busy || !key.trim()}>{pilot ? '登录教研工作台' : templates.length ? '重新读取模板' : '读取模板'}</button>
       </form>}
-      {pilot && authenticated && <div className="actions">
+      {!embedded && authenticated && <div className="actions">
         <button className="secondary" disabled={busy} onClick={()=>void load()}>重新读取模板</button>
         <button className="secondary" disabled={busy} onClick={()=>void logout()}>退出登录</button>
       </div>}
-      <p className="status" role="status">{status}</p>
-      {preparationId && <small>知识中心备课参考 ID：{preparationId}</small>}
-      {template && draft && (!pilot || authenticated) && <>
-        <fieldset className="studio-form" disabled={busy}>
+      {status && <p className="studio-alert" role="status">{status}</p>}
+      {template && draft && <div className="studio-grid">
+        <aside className="studio-panel studio-sidebar" aria-label="课程与活动">
+          <h2>课程</h2>
+        <fieldset className="studio-editor-form" disabled={busy}>
           <label>课程模板<select value={template.course_id} onChange={e=>select(templates.find(t=>t.course_id===e.target.value) ?? null)}>
             {templates.map(t=><option key={t.course_id} value={t.course_id}>{t.title} · {t.version ? 'V'+t.version : '未发布'}</option>)}
           </select></label>
@@ -302,7 +317,6 @@ export function Studio() {
               autoCapitalize="off" spellCheck={false} onChange={e=>{setNewSlug(e.target.value);clearPreview();setStatus('');}}/></label>
             <small>{conflictingSlug ? '该标识已被占用，请使用新标识。' : '使用小写英文字母、数字和连字符。新课程不会覆盖模板。'}</small>
           </>}
-          <button type="button" onClick={()=>void refreshImages()}>载入已审核图片与录音</button>
           <label>课程标题<input maxLength={160} value={draft.title} onChange={e=>edit({...draft,title:e.target.value})}/></label>
           <label>课堂流程<select value={draft.flow} onChange={e=>editFlow(e.target.value as CourseFlow)}>
             {draft.flow === 'picture' ? <option value="picture">只做图片</option> : <>
@@ -313,16 +327,21 @@ export function Studio() {
             value={draft.timeout_seconds} onChange={e=>edit({...draft,timeout_seconds:e.target.valueAsNumber || 1})}/></label>}
           {draft.flow === 'picture' && <label className="inline-field"><input type="checkbox"
             checked={Boolean(draft.activities.listening)} onChange={e=>toggleListening(e.target.checked)}/>启用听音选图</label>}
+</fieldset>
+          <div className="studio-section-title"><h2>活动大纲</h2><span>{outline.length} 步</span></div>
+          <ol className="studio-outline">{outline.map((step,index)=><li key={step.id}><button type="button" aria-current={selectedId===step.id?'step':undefined} onClick={()=>setActiveStep(step.id)}>
+            <span className="studio-step-index">{index+1}</span><span><strong>{step.label}</strong><small>{step.activity.prompt}</small></span>
+          </button></li>)}</ol>
+          <details className="studio-details" open><summary>添加 / 排序活动</summary>
           {draft.flow==='picture' && <section aria-label="多步骤课堂">
-            <h3>可重复课堂活动</h3>
+
             <button type="button" onClick={()=>{
               if(draft.workflow) {edit({...draft,workflow:null});return;}
               const picture=draft.activities.picture;
               if(!picture)return;
               edit({...draft,workflow:[{...picture,id:'w-picture',kind:'picture'}]});
             }}>{draft.workflow ? '停用多步骤模式' : '启用多步骤模式'}</button>
-            {draft.workflow && <>
-              <button type="button" onClick={()=>void refreshCompetencies()}>载入已审核能力目标</button>
+            {draft.workflow && <div className="studio-activity-add">
               {(['demo','picture','letter','speaking','vision','listening'] as WorkflowKind[]).map(kind=><button key={kind} type="button" disabled={draft.workflow?.length===16} onClick={()=>{
                 const picture=draft.activities.picture;
                 if(!picture || !draft.workflow)return;
@@ -334,110 +353,29 @@ export function Studio() {
                   {id,kind,...(kind==='vision'?{target:'ball' as const}:{}),prompt:kind==='speaking'?'Say the word aloud.':picture.prompt,asset_id:kind==='demo'?correct?.asset_id:null,options:[]};
                 edit({...draft,workflow:[...draft.workflow,step]});
               }}>添加{kind==='demo'?'示范':kind==='picture'?'选图':kind==='letter'?'字母':kind==='vision'?'摄像头找球':kind==='listening'?'听音选图':'跟读'}</button>)}
-              <ol>{draft.workflow.map((step,index,list)=>{
-                const revise=(change:Partial<WorkflowStep>)=>updateWorkflow(list.map(item=>item.id===step.id?{...item,...change}:item));
-                const scored=step.kind==='picture'||step.kind==='letter'||step.kind==='vision'||step.kind==='listening';
-                const skips=step.kind==='speaking'||step.kind==='vision'||step.kind==='listening';
-                const destinations=list.slice(index+1);
-                return <li key={step.id}>
-                  {step.kind} · {step.id}
-                  <label>步骤台词<input disabled={step.kind==="listening"} value={step.prompt??''} maxLength={160} onChange={ev=>revise({prompt:ev.target.value,audio_asset_id:null})}/></label>
-                  <label>老师动作<select value={step.teacher_action??''} onChange={ev=>{
-                    const id=ev.target.value;
-                    revise({teacher_action:id==='wave'||id==='show'||id==='listen'||id==='celebrate'?id:null});
-                  }}>
-                    <option value="">默认</option><option value="wave">挥手</option><option value="show">展示</option>
-                    <option value="listen">倾听</option><option value="celebrate">鼓励</option>
-                  </select></label>
-                  <label>能力目标<select value={step.competency_id??''} onChange={e=>revise({competency_id:e.target.value||null})}>
-                    <option value="">不关联</option>
-                    {step.competency_id && !competencies.some(item=>item.id===step.competency_id) && <option value={step.competency_id}>已关联能力目标</option>}
-                    {competencies.map(item=><option key={item.id} value={item.id}>{item.term}</option>)}
-                  </select></label>
-                  {step.kind==='listening' ? <label>固定听力录音<select value={step.audio_asset_id??''}
-                    onChange={ev=>revise({audio_asset_id:ev.target.value,prompt:clips[ev.target.value]})}>
-                    {Object.entries(clips).map(([id,prompt])=><option value={id} key={id}>{prompt}</option>)}</select></label> :
-                    <AudioField value={step.audio_asset_id} prompt={step.prompt} approved={approvedAudio} onChange={id=>revise({audio_asset_id:id})}/>}
-                  {step.kind==='demo' && <AssetField caption="步骤示范素材" value={step.asset_id??''} approved={approvedImages} onChange={id=>revise({asset_id:id||null})}/>}
-                  {step.kind==='vision' && <p>检测目标：球。权限不给、超时或置信度不足不计为答错。</p>}
-                  {step.options.map(option=><fieldset key={option.id}>
-                    <label>选项名称<input value={option.label} maxLength={160} onChange={ev=>revise({options:step.options.map(o=>o.id===option.id?{...o,label:ev.target.value}:o)})}/></label>
-                    {step.kind!=='letter' && <AssetField caption="步骤选项素材" value={option.asset_id} approved={approvedImages} onChange={id=>{if(id)revise({options:step.options.map(o=>o.id===option.id?{...o,asset_id:id}:o)});}}/>}
-                    <label><input type="radio" name={'correct-'+step.id} checked={step.correct_option_id===option.id} onChange={()=>revise({correct_option_id:option.id})}/>设为正确选项</label>
-                  </fieldset>)}
-                  {branchFields.filter(field=>field==='on_skip'?skips:scored).map(field=><label key={field}>{branchLabels[field]}
-                    <select value={step[field]??''} onChange={ev=>{
-                      const next=destinations.find(item=>item.id===ev.target.value);
-                      revise({[field]:ev.target.value==='done'?'done':next?.id??null});
-                    }}>
-                      <option value="">下一步骤</option><option value="done">结束课堂</option>
-                      {destinations.map((item,offset)=><option key={item.id} value={item.id}>第 {index+2+offset} 步：{item.prompt}</option>)}
-                    </select>
-                  </label>)}
-                  {feedbackFields.filter(field=>field==='feedback_completed' || (field==='feedback_skip'?skips:scored)).map(field=>
-                    <label key={field}>{feedbackLabels[field]}<input value={step[field]??''} maxLength={160} onChange={ev=>revise({[field]:ev.target.value.trim()?ev.target.value:null})}/></label>)}
-                  <button type="button" disabled={index===0} onClick={()=>{const next=[...list];[next[index-1],next[index]]=[next[index],next[index-1]];updateWorkflow(next);}}>上移活动</button>
-                  <button type="button" disabled={list.length===1} onClick={()=>updateWorkflow(list.filter(item=>item.id!==step.id))}>移除活动</button>
-                </li>;
-              })}</ol>
-            </>}
+            </div>}
           </section>}
-          {draft.flow==='picture' && !draft.workflow && <section aria-label="课堂步骤顺序">
-            <h3>课堂步骤顺序</h3>
-            <ol>{(draft.order ?? pictureStages.filter(stage=>draft.activities[stage])).map((stage,index,order)=><li key={stage}>
-              {stageLabels[stage]}
-              <button type="button" disabled={index===0} onClick={()=>configureStage(stage,'up')}>上移{stageLabels[stage]}</button>
-              <button type="button" disabled={index===order.length-1} onClick={()=>configureStage(stage,'down')}>下移{stageLabels[stage]}</button>
-              {stage!=='picture' && <button type="button" onClick={()=>configureStage(stage,'remove')}>移除{stageLabels[stage]}</button>}
-            </li>)}</ol>
+          {draft.flow==='picture' && !draft.workflow && <>
+            {selectedId && pictureStages.includes(selectedId as PictureStage) && <div className="studio-step-toolbar">
+              <button type="button" onClick={()=>configureStage(selectedId as PictureStage,'up')}>上移步骤</button>
+              <button type="button" onClick={()=>configureStage(selectedId as PictureStage,'down')}>下移步骤</button>
+              {selectedId!=='picture' && <button type="button" onClick={()=>configureStage(selectedId as PictureStage,'remove')}>移除步骤</button>}
+            </div>}
             {pictureStages.filter(stage=>!draft.activities[stage] && stage!=='listening').map(stage=><button key={stage} type="button" onClick={()=>configureStage(stage,'add')}>添加{stageLabels[stage]}</button>)}
+          </>}
+          </details>
+        </aside>
+        <article className="studio-panel studio-canvas" aria-label="课堂预览">
+          <div className="studio-section-title"><h2>课堂预览</h2><span>{preview?'演练中':'当前步骤'}</span></div>
+          {!preview && draftRoom && <section className="studio-live">
+            <span className="studio-kicker">草稿预览 · 不计分</span><h3>{draft.title || '未命名课程'}</h3>
+            <TeacherAvatar/><StageVisual room={draftRoom} editorKey={pilot ? undefined : key.trim()}/>
+            <p className="prompt" lang="en">{selected?.activity.prompt || '为当前步骤填写台词'}</p>
+            {selected?.activity.audio_asset_id && <LessonAudio room={draftRoom} id={selected.activity.audio_asset_id} editorKey={pilot ? undefined : key.trim()} key={selectedId}/>}
+            <p className="studio-preview-note">生成预览后可按课堂流程试做。</p>
           </section>}
-          {((draft.order ? draft.order.map(stage=>[stage,draft.activities[stage]]) : Object.entries(draft.activities)) as [Stage,DraftActivity][]).map(([phase,activity])=><fieldset key={phase} className="studio-form">
-            <legend>{stageLabels[phase] ?? phase}</legend>
-            {phase === 'listening' ? <>
-              <label>听音音频<select value={activity.audio_asset_id ?? ''} onChange={e=>editActivity(phase,{
-                ...activity,prompt:clips[e.target.value],audio_asset_id:e.target.value,
-              })}>
-                {Object.entries(clips).map(([id,prompt])=><option key={id} value={id}>{prompt}</option>)}
-              </select></label>
-              <small>孩子听完后才看到图片，不会看到英文台词。</small>
-            </> : <>
-            <label>{stageLabels[phase]}台词<textarea maxLength={160} lang="en" value={activity.prompt ?? ''}
-              onChange={e=>editActivity(phase,{...activity,prompt:e.target.value,audio_asset_id:null})}/></label>
-            <AudioField value={activity.audio_asset_id} prompt={activity.prompt} approved={approvedAudio} onChange={id=>editActivity(phase,{...activity,audio_asset_id:id})}/>
-            <small>{activity.audio_asset_id ? '已配固定英语音频，修改台词后会取消该音频。' : '未配固定录音，课堂可使用本地英语语音或阅读台词。'}</small>
-            </>}
-            {phase === 'demo' && <AssetField approved={approvedImages} caption="示范素材" value={activity.asset_id ?? ''}
-              onChange={id=>editActivity(phase,{...activity,asset_id:id || null})}/>}
-            {activity.options?.map((option,index)=><fieldset key={option.id} className="studio-form">
-              <legend>选项 {index+1}</legend>
-              <label>选项名称<input value={option.label} onChange={e=>editActivity(phase,{
-                ...activity,options:activity.options.map(o=>o.id===option.id ? {...o,label:e.target.value} : o)
-              })}/></label>
-              <AssetField approved={approvedImages} caption="选项素材" value={option.asset_id} onChange={id=>editActivity(phase,{
-                ...activity,options:activity.options.map(o=>o.id===option.id ? {...o,asset_id:id} : o)
-              })}/>
-              <label className="inline-field"><input type="radio" name={'correct-'+phase} checked={activity.correct_option_id===option.id}
-                onChange={()=>editActivity(phase,{...activity,correct_option_id:option.id})}/>设为正确答案</label>
-            </fieldset>)}
-          </fieldset>)}
-          <button type="button" onClick={buildPreview} disabled={stale || slugInvalid || !draft.title.trim()}>生成预览</button>
-        </fieldset>
-        {!pilot && <LocalDraftControls editorKey={key.trim()} courseId={newSlug?.trim() ?? template.course_id} baseVersion={newSlug===null?template.version:0} draft={draft} onRestore={edit} disabled={busy||slugInvalid||stale}/>}
-        {pilot && <PilotTools key={template.course_id+'-'+template.version} template={template} draft={draft}
-          newSlug={slugInvalid ? '' : newSlug?.trim() ?? null} disabled={busy} onRestoreDraft={edit}
-          onCourseChanged={async ()=>{
-            const next=await loadTemplates('');
-            setTemplates(next);select(next.find(item=>item.course_id===template.course_id) ?? next[0] ?? null);
-          }} />}
-      </>}
-      {templates.length>0 && (!pilot || authenticated) && <>
-        <FamilyProvision editorKey={pilot ? undefined : key.trim()}/>
-        <Materials editorKey={pilot ? '' : key.trim()}/>
-        <TeacherReviewList editorKey={pilot ? '' : key.trim()}/>
-      </>}
-      {preview && room && (!pilot || authenticated) && <section className="studio-current" aria-label="待发布演练">
-        <h2>{room.course.title ?? draft?.title} · 预览演练</h2>
+      {preview && room && <section className="studio-live" aria-label="待发布演练">
+        <h3>{room.course.title ?? draft?.title} · 预览演练</h3>
         <p>演练不写入正式数据，也不会打开摄像头。</p>
         {room.feedback && <p role="status">{room.feedback}</p>}
         {room.activity?.kind === 'vision' && <div className="actions">
@@ -483,6 +421,111 @@ export function Studio() {
           <button disabled={busy} className="secondary" onClick={clearPreview}>取消预览</button>
         </div>
       </section>}
+
+          {preparationId && <small>备课来源：{preparationId}</small>}
+          <details className="studio-details studio-draft-actions" open hidden={!pilot}><summary>草稿与发布管理</summary>
+
+        {pilot && <PilotTools key={template.course_id+'-'+template.version} template={template} draft={draft}
+          newSlug={slugInvalid ? '' : newSlug?.trim() ?? null} disabled={busy} onRestoreDraft={edit}
+          onCourseChanged={async ()=>{
+            const next=await loadTemplates('');
+            setTemplates(next);select(next.find(item=>item.course_id===template.course_id) ?? next[0] ?? null);
+          }} />}
+
+          </details>
+        </article>
+        <aside className="studio-panel studio-inspector" aria-label="步骤配置">
+          <div className="studio-section-title"><h2>步骤配置</h2><span>{selected?.label}</span></div>
+          <div className="studio-step-toolbar">
+            <button className="secondary" type="button" onClick={()=>void refreshImages()}>载入已审核图片与录音</button>
+            {draft.workflow && <button type="button" className="secondary" onClick={()=>void refreshCompetencies()}>载入已审核能力目标</button>}
+          </div>
+          {draft.workflow ? <>
+              <div>{draft.workflow.map((step,index,list)=>{
+                if(step.id!==selectedId)return null;
+                const revise=(change:Partial<WorkflowStep>)=>updateWorkflow(list.map(item=>item.id===step.id?{...item,...change}:item));
+                const scored=step.kind==='picture'||step.kind==='letter'||step.kind==='vision'||step.kind==='listening';
+                const skips=step.kind==='speaking'||step.kind==='vision'||step.kind==='listening';
+                const destinations=list.slice(index+1);
+                return <fieldset className="studio-editor-form" disabled={busy} key={step.id}>
+                  <label>步骤台词<input disabled={step.kind==="listening"} value={step.prompt??''} maxLength={160} onChange={ev=>revise({prompt:ev.target.value,audio_asset_id:null})}/></label>
+                  <details className="studio-details"><summary>教学设置</summary>
+                  <label>老师动作<select value={step.teacher_action??''} onChange={ev=>{
+                    const id=ev.target.value;
+                    revise({teacher_action:id==='wave'||id==='show'||id==='listen'||id==='celebrate'?id:null});
+                  }}>
+                    <option value="">默认</option><option value="wave">挥手</option><option value="show">展示</option>
+                    <option value="listen">倾听</option><option value="celebrate">鼓励</option>
+                  </select></label>
+                  <label>能力目标<select value={step.competency_id??''} onChange={e=>revise({competency_id:e.target.value||null})}>
+                    <option value="">不关联</option>
+                    {step.competency_id && !competencies.some(item=>item.id===step.competency_id) && <option value={step.competency_id}>已关联能力目标</option>}
+                    {competencies.map(item=><option key={item.id} value={item.id}>{item.term}</option>)}
+                  </select></label>
+                  </details>
+                  {step.kind==='listening' ? <label>固定听力录音<select value={step.audio_asset_id??''}
+                    onChange={ev=>revise({audio_asset_id:ev.target.value,prompt:clips[ev.target.value]})}>
+                    {Object.entries(clips).map(([id,prompt])=><option value={id} key={id}>{prompt}</option>)}</select></label> :
+                    <AudioField value={step.audio_asset_id} prompt={step.prompt} approved={approvedAudio} onChange={id=>revise({audio_asset_id:id})}/>}
+                  {step.kind==='demo' && <AssetField caption="步骤示范素材" value={step.asset_id??''} approved={approvedImages} onChange={id=>revise({asset_id:id||null})}/>}
+                  {step.kind==='vision' && <p>检测目标：球。权限不给、超时或置信度不足不计为答错。</p>}
+                  {step.options.map(option=><fieldset key={option.id}>
+                    <label>选项名称<input value={option.label} maxLength={160} onChange={ev=>revise({options:step.options.map(o=>o.id===option.id?{...o,label:ev.target.value}:o)})}/></label>
+                    {step.kind!=='letter' && <AssetField caption="步骤选项素材" value={option.asset_id} approved={approvedImages} onChange={id=>{if(id)revise({options:step.options.map(o=>o.id===option.id?{...o,asset_id:id}:o)});}}/>}
+                    <label><input type="radio" name={'correct-'+step.id} checked={step.correct_option_id===option.id} onChange={()=>revise({correct_option_id:option.id})}/>设为正确选项</label>
+                  </fieldset>)}
+                  <details className="studio-details"><summary>分支与反馈</summary>
+                  {branchFields.filter(field=>field==='on_skip'?skips:scored).map(field=><label key={field}>{branchLabels[field]}
+                    <select value={step[field]??''} onChange={ev=>{
+                      const next=destinations.find(item=>item.id===ev.target.value);
+                      revise({[field]:ev.target.value==='done'?'done':next?.id??null});
+                    }}>
+                      <option value="">下一步骤</option><option value="done">结束课堂</option>
+                      {destinations.map((item,offset)=><option key={item.id} value={item.id}>第 {index+2+offset} 步：{item.prompt}</option>)}
+                    </select>
+                  </label>)}
+                  {feedbackFields.filter(field=>field==='feedback_completed' || (field==='feedback_skip'?skips:scored)).map(field=>
+                    <label key={field}>{feedbackLabels[field]}<input value={step[field]??''} maxLength={160} onChange={ev=>revise({[field]:ev.target.value.trim()?ev.target.value:null})}/></label>)}
+                  </details>
+                  <div className="studio-step-toolbar"><button type="button" disabled={index===0} onClick={()=>{const next=[...list];[next[index-1],next[index]]=[next[index],next[index-1]];updateWorkflow(next);}}>上移活动</button>
+                  <button type="button" disabled={list.length===1} onClick={()=>updateWorkflow(list.filter(item=>item.id!==step.id))}>移除活动</button></div>
+                </fieldset>;
+              })}</div>
+          </> : <>
+          {((draft.order ? draft.order.map(stage=>[stage,draft.activities[stage]]) : Object.entries(draft.activities)) as [Stage,DraftActivity][]).filter(([phase])=>phase===selectedId).map(([phase,activity])=><fieldset key={phase} className="studio-editor-form" disabled={busy}>
+            <legend>{stageLabels[phase] ?? phase}</legend>
+            {phase === 'listening' ? <>
+              <label>听音音频<select value={activity.audio_asset_id ?? ''} onChange={e=>editActivity(phase,{
+                ...activity,prompt:clips[e.target.value],audio_asset_id:e.target.value,
+              })}>
+                {Object.entries(clips).map(([id,prompt])=><option key={id} value={id}>{prompt}</option>)}
+              </select></label>
+              <small>孩子听完后才看到图片，不会看到英文台词。</small>
+            </> : <>
+            <label>{stageLabels[phase]}台词<textarea maxLength={160} lang="en" value={activity.prompt ?? ''}
+              onChange={e=>editActivity(phase,{...activity,prompt:e.target.value,audio_asset_id:null})}/></label>
+            <AudioField value={activity.audio_asset_id} prompt={activity.prompt} approved={approvedAudio} onChange={id=>editActivity(phase,{...activity,audio_asset_id:id})}/>
+            <small>{activity.audio_asset_id ? '已配固定英语音频，修改台词后会取消该音频。' : '未配固定录音，课堂可使用本地英语语音或阅读台词。'}</small>
+            </>}
+            {phase === 'demo' && <AssetField approved={approvedImages} caption="示范素材" value={activity.asset_id ?? ''}
+              onChange={id=>editActivity(phase,{...activity,asset_id:id || null})}/>}
+            {activity.options?.map((option,index)=><fieldset key={option.id} className="studio-form">
+              <legend>选项 {index+1}</legend>
+              <label>选项名称<input value={option.label} onChange={e=>editActivity(phase,{
+                ...activity,options:activity.options.map(o=>o.id===option.id ? {...o,label:e.target.value} : o)
+              })}/></label>
+              <AssetField approved={approvedImages} caption="选项素材" value={option.asset_id} onChange={id=>editActivity(phase,{
+                ...activity,options:activity.options.map(o=>o.id===option.id ? {...o,asset_id:id} : o)
+              })}/>
+              <label className="inline-field"><input type="radio" name={'correct-'+phase} checked={activity.correct_option_id===option.id}
+                onChange={()=>editActivity(phase,{...activity,correct_option_id:option.id})}/>设为正确答案</label>
+            </fieldset>)}
+          </fieldset>)}
+
+          </>}
+        </aside>
+      </div>}
+      {pilot!==null && !template && (embedded || authenticated) && <p className="studio-panel">{busy?'正在读取课程…':'暂无已加载的课程。'} <button type="button" className="secondary" disabled={busy} onClick={()=>void load()}>重新读取模板</button></p>}
     </section>
-  </main>;
+  </Root>;
 }

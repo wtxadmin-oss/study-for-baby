@@ -1,13 +1,16 @@
+import './classroom-layout.css';
 import {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {ApiError, getStudioSession, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
-import {Family} from './family';
+import {Family,FamilyProvision} from './family';
 import {Analytics} from './analytics';
 import {AdminHome} from './admin-home';
 import {TeacherAvatar} from './teacher-avatar';
-import {ReviewDesk} from './review';
+import {ReviewDesk,TeacherReviewList} from './review';
+import {Materials} from './materials';
+import {TeacherShell} from './teacher-shell';
 import {SpeechPanel,VisionAssist} from './media-runtime';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
@@ -349,10 +352,13 @@ function App() {
     } catch {if (token === generation.current) void record('camera_unavailable');}
   }
 
-  return <main>
-    <header><span>STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family">家长端</a></nav></header>
-    <section className="card">
-      <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>
+  return <main className="classroom-page">
+    <header><span className="class-brand">STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family">家长端</a></nav></header>
+    <section className="card class-surface">
+      <div className="class-banner"><div><span className="class-kicker">{room ? (room.phase==='done' ? '课堂回顾' : '英语练习') : '英语小课堂'}</span>
+      <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>{!room && <p>听一听、看一看，选一节课开始吧。</p>}</div>
+      {!room && <span className="class-spark" aria-hidden="true">✦</span>}</div>
+      <div className="class-body">
       {!room ? <>
         {restoring && <p>正在恢复…</p>}
         {restoreId && !restoring && <button onClick={retryRestore} disabled={busy}>重试恢复原课堂</button>}
@@ -361,15 +367,17 @@ function App() {
         {!invitation && pilot && !restoreId && !restoring && <p>请使用老师发来的课堂邀请链接。</p>}
         {!invitation && catalogError && <p>课程列表加载失败。 <button className="secondary" onClick={retryCatalog}>重试加载课程</button></p>}
         {courses && courses.length === 0 && <p>暂无已发布课程。</p>}
-        <div className="actions">{courses?.map(course=><button key={course.course_id} onClick={()=>begin(course.course_id)}
+        <div className="class-course-grid">{courses?.map(course=><button className="class-course" key={course.course_id} onClick={()=>begin(course.course_id)}
           disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
       </> : <>
-        <TeacherAvatar action={room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'}/><StageVisual room={room}/>
+        <div className="class-instruction"><TeacherAvatar action={room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'}/><div>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{displayedPrompt}</p>
           <button className="secondary" onClick={speak}>播放英语</button>
         </>}
-        {caption && <p role="status">{caption}</p>}
+        </div></div>
+        <StageVisual room={room}/>
+        {caption && <p className={'class-feedback'+(/uncertain|timeout|unavailable|other/.test(room.result ?? '') ? ' is-uncertain' : '')} role="status">{caption}</p>}
         {isListening(room) && !pending.current && <>
           <p>{!isListeningChoice(room) ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>
           <div className="actions">
@@ -406,8 +414,20 @@ function App() {
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}
+      </div>
     </section>
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(pageMode==='admin' ? <AdminHome/> : pageMode==='analytics' ? <Analytics/> : pageMode==='family' ? <Family/> : pageMode==='review' ? <ReviewDesk/> : knowledgeMode ? <KnowledgeCenter/> : studioMode ? <Studio/> : <App/>);
+const teacherMode=pageMode && ['admin','studio','knowledge','materials','reviews','analytics','family-admin'].includes(pageMode);
+function Root(){
+  if (pageMode==='family') return <Family/>;
+  if (pageMode==='review') return <ReviewDesk/>;
+  if (!teacherMode) return <App/>;
+  const content=pageMode==='studio' ? <Studio embedded/> : pageMode==='knowledge' ? <KnowledgeCenter embedded/> :
+    pageMode==='analytics' ? <Analytics embedded/> : pageMode==='materials' ? <Materials editorKey=""/> :
+    pageMode==='reviews' ? <TeacherReviewList editorKey=""/> :
+    pageMode==='family-admin' ? <FamilyProvision editorKey=""/> : <AdminHome/>;
+  return <TeacherShell mode={pageMode!}>{content}</TeacherShell>;
+}
+createRoot(document.getElementById('root')!).render(<Root/>);

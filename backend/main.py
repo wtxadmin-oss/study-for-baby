@@ -62,6 +62,7 @@ class RepublishRelease(BaseModel):
 
 
 STUDIO_COOKIE = "__Secure-sfb-studio"
+LOCAL_STUDIO_COOKIE = "sfb-local-studio"
 
 
 def cookie_name(sid):
@@ -112,13 +113,20 @@ def create_app(store=None):
         expected = os.getenv("STUDY_EDITOR_KEY", "")
         if len(expected) < 24:
             raise HTTPException(503, "Studio is disabled until an editor key is configured.")
-        if pilot:
-            if not database.studio_authorized(request.cookies.get(STUDIO_COOKIE)):
-                raise HTTPException(401, "Sign in to Studio.")
+        cookie = STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE
+        token = request.cookies.get(cookie)
+        # The local loopback interface supports a persistent teacher session too.
+        # Header credentials remain supported only for legacy local scripts and tests.
+        if not pilot and x_editor_key and hmac.compare_digest(expected.encode(), x_editor_key.encode()):
             return expected
-        if not x_editor_key or not hmac.compare_digest(expected.encode(), x_editor_key.encode()):
-            raise HTTPException(401, "Invalid editor key.")
-        return expected
+        if token and database.studio_authorized(token):
+            if request.method not in {"GET","HEAD","OPTIONS"}:
+                allowed_origin = origin if pilot else f"{request.url.scheme}://{request.url.netloc}"
+                supplied_origin = request.headers.get("Origin")
+                if supplied_origin != allowed_origin:
+                    raise HTTPException(403, "Use the same-origin Studio session.")
+            return expected
+        raise HTTPException(401, "Sign in to Studio.")
 
     @app.get("/api/health")
     def health():
@@ -150,27 +158,33 @@ def create_app(store=None):
 
     @app.get("/api/studio/session")
     def studio_session(request: Request):
-        return {"pilot": pilot, "authenticated": pilot and
-                database.studio_authorized(request.cookies.get(STUDIO_COOKIE))}
+        return {"pilot": pilot, "authenticated": database.studio_authorized(
+                request.cookies.get(STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE))}
 
     @app.post("/api/studio/login")
-    def studio_login(body: Login, response: Response):
-        if not pilot:
-            raise HTTPException(404, "Pilot Studio sign-in is disabled.")
-        expected = os.environ["STUDY_EDITOR_KEY"]
+    def studio_login(body: Login, response: Response, request: Request):
+        expected = os.getenv("STUDY_EDITOR_KEY","")
+        if len(expected)<24:
+            raise HTTPException(503,"Studio is not configured.")
+        allowed_origin=origin if pilot else f"{request.url.scheme}://{request.url.netloc}"
+        if request.headers.get("Origin") not in (None,allowed_origin):
+            raise HTTPException(403,"Use the same-origin Studio session.")
         if not hmac.compare_digest(body.key.encode(), expected.encode()):
             raise HTTPException(401, "Invalid editor key.")
         token = secrets.token_urlsafe(32)
         database.studio_login(token)
-        response.set_cookie(STUDIO_COOKIE, token, path="/api/studio", max_age=28800,
-                            secure=True, httponly=True, samesite="strict")
+        response.set_cookie(STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE, token, path="/api/studio", max_age=28800,
+                            secure=pilot, httponly=True, samesite="strict")
         return {"authenticated": True}
 
     @app.delete("/api/studio/login")
     def studio_logout(request: Request, response: Response):
-        if pilot:
-            database.studio_logout(request.cookies.get(STUDIO_COOKIE))
-            response.delete_cookie(STUDIO_COOKIE, path="/api/studio", secure=True, httponly=True, samesite="strict")
+        cookie=STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE
+        allowed_origin=origin if pilot else f"{request.url.scheme}://{request.url.netloc}"
+        if request.cookies.get(cookie) and request.headers.get("Origin")!=allowed_origin:
+            raise HTTPException(403,"Use the same-origin Studio session.")
+        database.studio_logout(request.cookies.get(cookie))
+        response.delete_cookie(cookie, path="/api/studio", secure=pilot, httponly=True, samesite="strict")
         return {"authenticated": False}
 
     @app.post("/api/studio/invitations", status_code=201, dependencies=[Depends(require_editor)])
