@@ -4,6 +4,7 @@ import {
   type Attempt, type CourseFlow, type Classroom, type Draft, type DraftActivity, type Phase, type Template, type Preview,
 } from './api';
 import {PilotTools} from './pilot-studio';
+import {takeKnowledgeHandoff} from './knowledge-handoff';
 import {Asset, assetLabels} from './toys';
 import {Choices, roomPrompt, StageVisual, isListening} from './room-view';
 
@@ -57,10 +58,21 @@ export function Studio() {
   const [busy,setBusy] = useState(false);
   const [stale,setStale] = useState(false);
   const [status,setStatus] = useState('');
+  const [preparationId,setPreparationId] = useState<string|undefined>(undefined);
 
   function clearPreview() {setPreview(null);setRoom(null);setHistory([]);}
   function select(next: Template|null) {
-    setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);setStatus('');
+    setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);
+    setPreparationId(undefined);setStatus('');
+  }
+  function importKnowledgeDraft(available: Template[]) {
+    const base = available.find(item=>item.draft.flow==='picture');
+    if (!base) return false;
+    const prepared = takeKnowledgeHandoff();
+    if (!prepared) return false;
+    select(base);setNewSlug(prepared.courseId);setDraft(prepared.draft);setPreparationId(prepared.preparationId);
+    setStatus('知识中心草稿已载入。请核对内容，生成预览并手动确认发布。');
+    return true;
   }
   useEffect(()=>{
     let active = true;
@@ -69,7 +81,7 @@ export function Studio() {
       setPilot(session.pilot);setAuthenticated(session.authenticated);
       if (session.pilot && session.authenticated) {
         const next = await loadTemplates('');
-        if (active) {setTemplates(next);select(next[0] ?? null);}
+        if (active) {setTemplates(next);if (!importKnowledgeDraft(next)) select(next[0] ?? null);}
       }
     }).catch(err=>{if (active) setStatus(describeError(err));});
     return ()=>{active=false;};
@@ -114,6 +126,7 @@ export function Studio() {
       const next = await loadTemplates(pilot ? '' : key.trim());
       const matching = next.find(t=>t.course_id === template?.course_id);
       setTemplates(next);
+      if (importKnowledgeDraft(next)) return;
       if (newSlug !== null && draft) {
         setTemplate(matching ?? next[0] ?? null);clearPreview();setStale(false);
         setStatus('已读取最新模板，保留新课程草稿；如标识已被占用，请换一个。');
@@ -143,7 +156,7 @@ export function Studio() {
     if (!draft || !template || busy || stale || slugInvalid) return;
     setBusy(true);clearPreview();setStatus('');
     try {
-      const result = await previewCourse(pilot ? '' : key.trim(),newSlug?.trim() ?? template.course_id,newSlug === null ? template.version : 0,draft);
+      const result = await previewCourse(pilot ? '' : key.trim(),newSlug?.trim() ?? template.course_id,newSlug === null ? template.version : 0,draft,preparationId);
       setPreview(result);setRoom(result.room);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) setStale(true);
@@ -176,7 +189,7 @@ export function Studio() {
   }
 
   return <main>
-    <header><span>STUDY FOR BABY</span><a href="?">返回课堂</a></header>
+    <header><span>STUDY FOR BABY</span><nav aria-label="教研导航"><a href="?mode=knowledge">知识中心</a> · <a href="?">返回课堂</a></nav></header>
     <section className="card studio">
       <h1>教研工作台</h1>
       <p>修改课程草稿后先预览演练。只有点击确认发布，才会生成正式版本。</p>
@@ -191,6 +204,7 @@ export function Studio() {
         <button className="secondary" disabled={busy} onClick={()=>void logout()}>退出登录</button>
       </div>}
       <p className="status" role="status">{status}</p>
+      {preparationId && <small>知识中心备课参考 ID：{preparationId}</small>}
       {template && draft && (!pilot || authenticated) && <>
         <fieldset className="studio-form" disabled={busy}>
           <label>课程模板<select value={template.course_id} onChange={e=>select(templates.find(t=>t.course_id===e.target.value) ?? null)}>

@@ -3,20 +3,23 @@ import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {ApiError, getStudioSession, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
+import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
 import './style.css';
 
 const sessionKey = 'study-for-baby-s04';
 const invitationKey = 'study-for-baby-pending-invitation';
 type PendingInvitation = {token: string; courseId: string};
-const studioMode = new URLSearchParams(window.location.search).get('mode') === 'studio';
+const pageMode = new URLSearchParams(window.location.search).get('mode');
+const studioMode = pageMode === 'studio';
+const knowledgeMode = pageMode === 'knowledge';
 function decodeInvitation(token: unknown, courseId: unknown): PendingInvitation|null {
   return typeof token === 'string' && /^[a-zA-Z0-9_-]{40,80}$/.test(token) &&
     typeof courseId === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(courseId) && courseId.length <= 40
     ? {token,courseId} : null;
 }
 function readInvitation(): {pending: PendingInvitation|null; invalid: boolean} {
-  if (studioMode) return {pending:null,invalid:false};
+  if (studioMode || knowledgeMode) return {pending:null,invalid:false};
   const fragment = new URLSearchParams(window.location.hash.slice(1));
   if (fragment.has('invite')) {
     const pending = decodeInvitation(fragment.get('invite'), fragment.get('course'));
@@ -381,4 +384,4 @@ function App() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(studioMode ? <Studio/> : <App/>);
+createRoot(document.getElementById('root')!).render(knowledgeMode ? <KnowledgeCenter/> : studioMode ? <Studio/> : <App/>);

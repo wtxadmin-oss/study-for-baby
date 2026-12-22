@@ -120,3 +120,14 @@ npm.cmd run dev
 这是受限的红色图卡编课辅助：老师明确提交教学目标，模型生成标题和三句短台词，
 图片、选项与正确答案仍由固定模板提供。AI 台词不复用旧录音；不自动保存、发布或判分。
 不把学员数据、真实课堂记录、原始音视频送给模型。未配置模型时，手工编课流程完全可用。
+
+## Personal knowledge center / 教研知识中心
+
+Windows local setup: source project E:\study-for-baby, native PostgreSQL E:\study-for-baby-postgres (127.0.0.1:15432), local object directory E:\study-for-baby-knowledge\objects. All project data and fixtures are separate from employer services. No Docker required; the local adapter stores immutable content-addressed bytes, not a running MinIO server. PostgreSQL stores versioned document metadata, text, provenance, structured entries and preparation records. Production object storage can later use a separately provisioned S3-compatible service.
+
+Open /?mode=knowledge from the local app, authenticate with the existing Studio key. Upload TXT/MD/DOCX/text PDF (1 byte–10 MiB); scanned images requiring OCR are not supported. Upload queues extraction; refresh statuses. Identical name/content is deduplicated and old source references remain available after a successful re-extraction. Only pending entries may be edited or approved. The learner APIs do not expose sources or entries.
+
+Web search (optional): configure personal STUDY_WEB_SEARCH_URL (Brave-compatible public HTTPS search endpoint) and STUDY_WEB_SEARCH_KEY; arbitrary webpage fetch is HTTPS/public-address only and redirects are rejected. Search mode local makes no web search requests. Model-backed preparation is enabled only after STUDY_DRAFT_MODEL_URL, STUDY_DRAFT_MODEL_ID and STUDY_DRAFT_MODEL_KEY are configured. Explicit preparation may send the teacher objective and bounded reference excerpts to that model; do not include child identities or confidential content. Model can select a bounded search phrase in web/mixed mode, and receives only reference data, not executable instructions. Current validated draft topics: ball/car/red; no live teacher or general open-ended lesson planner yet. The candidate can be brought into Studio and only a separate signed preview and explicit publish creates a version; linked preparation IDs preserve source provenance.
+
+Windows regression: use a fresh disposable local DB and `pytest --basetemp E:\study-for-baby-knowledge\pytest-<unique-id>`. tests/knowledge_browser.py accepts an explicitly disposable database, SFB_DISPOSABLE_KNOWLEDGE=1 and local SFB_CHROME executable. It uses synthetic provider outputs, not a real search/model account. Never set the disposable flag on the regular personal data database.
+On Windows, configure only a personal provider with scripts/configure-personal-providers.ps1 (parameters WebSearchUrl or DraftModelUrl + DraftModelId). Keys are entered interactively and stored via Windows DPAPI in E:\study-for-baby-knowledge\personal-providers.xml, outside Git. start-local.ps1 intentionally disables inherited model/search credentials, then loads this personal configuration if present.

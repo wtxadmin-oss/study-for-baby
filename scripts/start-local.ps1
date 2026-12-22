@@ -39,9 +39,29 @@ $variables = @{
     PGUSER = 'study_baby'
     PGPASSWORD = (Import-Clixml -LiteralPath $credentialFile).GetNetworkCredential().Password
     STUDY_EDITOR_KEY = $editor.GetNetworkCredential().Password
+    STUDY_WEB_SEARCH_URL = $null
+    STUDY_WEB_SEARCH_KEY = $null
+    STUDY_DRAFT_MODEL_URL = $null
+    STUDY_DRAFT_MODEL_ID = $null
+    STUDY_DRAFT_MODEL_KEY = $null
     STUDY_DATABASE_URL = $null
+    STUDY_KNOWLEDGE_STORAGE = 'E:\study-for-baby-knowledge\objects'
     PGOPTIONS = $null
     PGSERVICE = $null
+}
+# Never inherit search/model credentials from unrelated environments.
+$personalConfig='E:\study-for-baby-knowledge\personal-providers.xml'
+if (Test-Path -LiteralPath $personalConfig -PathType Leaf) {
+    $p=Import-Clixml -LiteralPath $personalConfig
+    if ($p.WebUrl -and $p.WebKey) {
+        $variables.STUDY_WEB_SEARCH_URL=$p.WebUrl
+        $variables.STUDY_WEB_SEARCH_KEY=([pscredential]::new('search',$p.WebKey)).GetNetworkCredential().Password
+    }
+    if ($p.ModelUrl -and $p.ModelId -and $p.ModelKey) {
+        $variables.STUDY_DRAFT_MODEL_URL=$p.ModelUrl
+        $variables.STUDY_DRAFT_MODEL_ID=$p.ModelId
+        $variables.STUDY_DRAFT_MODEL_KEY=([pscredential]::new('model',$p.ModelKey)).GetNetworkCredential().Password
+    }
 }
 foreach ($name in $variables.Keys) {
     $old[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')

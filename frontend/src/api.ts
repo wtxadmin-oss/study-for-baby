@@ -30,8 +30,8 @@ export const start = (course_id: string, invitation?: string) =>
 export const restore = (id: string) => request<Classroom>('/api/classrooms/' + encodeURIComponent(id));
 export const submit = (id: string, event: Attempt) => request<Classroom>('/api/classrooms/' + encodeURIComponent(id) + '/events', post(event));
 export const loadTemplates = (key: string) => request<Template[]>('/api/studio/templates', key ? {headers:{'X-Editor-Key':key}} : undefined);
-export const previewCourse = (key: string, course_id: string, expected_version: number, draft: Draft) =>
-  request<Preview>('/api/studio/preview', post({course_id,expected_version,draft},key));
+export const previewCourse = (key: string, course_id: string, expected_version: number, draft: Draft, preparation_id?: string) =>
+  request<Preview>('/api/studio/preview', post({course_id,expected_version,draft,...(preparation_id ? {preparation_id}: {})},key));
 export const rehearseCourse = (key: string, preview_token: string, history: Attempt[]) =>
   request<Classroom>('/api/studio/rehearse', post({preview_token,history},key));
 export const publishCourse = (key: string, preview_token: string) =>

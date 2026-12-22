@@ -5,6 +5,7 @@ import hmac
 import json
 import time
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -21,6 +22,7 @@ class PreviewRequest(BaseModel):
     course_id: CourseID
     expected_version: int = Field(ge=0)
     draft: Draft
+    preparation_id: UUID | None = None
 
 
 class PublishSnapshot(BaseModel):

@@ -17,3 +17,9 @@ header a{color:#643da0;text-underline-offset:.2em} .studio h1{font-size:clamp(2r
 
 .pilot-report-list > li{margin-block:.85rem;overflow-wrap:anywhere}
 .pilot-report-list time{color:#624c79;font-size:.9em}
+
+.knowledge-center .knowledge-card{margin-block:1rem}
+.knowledge-list{padding-inline-start:1.25rem}
+.knowledge-list > li{margin-block:1rem;overflow-wrap:anywhere}
+.knowledge-list p{white-space:pre-wrap}
+.knowledge-center .knowledge-list button{margin:.35rem}

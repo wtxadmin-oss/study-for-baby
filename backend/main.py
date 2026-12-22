@@ -242,7 +242,10 @@ def create_app(store=None):
     @app.post("/api/studio/publish")
     def publish_snapshot(body: PublishSnapshot, key: str = Depends(require_editor)):
         snapshot = read_receipt(key, body.preview_token)
-        return database.publish_snapshot(snapshot.course_id, snapshot.expected_version, snapshot.draft)
+        return database.publish_snapshot(snapshot.course_id, snapshot.expected_version, snapshot.draft, snapshot.preparation_id)
+
+    from knowledge_routes import install_knowledge
+    install_knowledge(app,database,require_editor)
 
     static_path = os.getenv("STUDY_WEB_ROOT")
     if static_path:

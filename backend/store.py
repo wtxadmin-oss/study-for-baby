@@ -131,15 +131,24 @@ class PostgreSQL:
             return self._insert_version(db, COURSE_ID, expected_version + 1, prompt, current["timeout_seconds"],
                                         next_flow)
 
-    def publish_snapshot(self, course_id, expected_version, draft):
+    def publish_snapshot(self, course_id, expected_version, draft, preparation_id=None):
         validate_course_template(course_id, draft)
         with self.transaction() as db:
             self._lock_course(db, course_id)
             current = self._active(db, course_id)
             self._check_revision(current, expected_version)
             prompt = draft.activities["vision" if "vision" in draft.activities else "picture"].prompt
-            return self._insert_version(db, course_id, expected_version + 1, prompt, draft.timeout_seconds,
+            if preparation_id is not None:
+                known=db.execute("SELECT 1 FROM knowledge_preparations WHERE id=%s AND course_id=%s",
+                                 (preparation_id,course_id)).fetchone()
+                if not known:
+                    raise HTTPException(422,"Knowledge preparation is not for this course.")
+            published=self._insert_version(db, course_id, expected_version + 1, prompt, draft.timeout_seconds,
                                         draft.flow, draft)
+            if preparation_id is not None:
+                db.execute("UPDATE course_versions SET knowledge_preparation_id=%s WHERE course_id=%s AND version=%s",
+                           (preparation_id,course_id,published["version"]))
+            return published
 
     @staticmethod
     def _authorize(row, token, *, require_browser_token=False):
@@ -298,5 +307,9 @@ class PostgreSQL:
             if not old:
                 raise HTTPException(404, "Course version not found.")
             draft = definition(old) if old["definition"] is not None else None
-            return self._insert_version(db,course_id,expected_version+1,old["prompt"],
+            published=self._insert_version(db,course_id,expected_version+1,old["prompt"],
                 old["timeout_seconds"],old["flow"],draft)
+            if old.get("knowledge_preparation_id"):
+                db.execute("UPDATE course_versions SET knowledge_preparation_id=%s WHERE course_id=%s AND version=%s",
+                           (old["knowledge_preparation_id"],course_id,published["version"]))
+            return published
