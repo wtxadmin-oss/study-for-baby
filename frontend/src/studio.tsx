@@ -1,110 +1,194 @@
 import {useState, type FormEvent} from 'react';
-import {loadCourse, publishCourse, type Course, type CourseFlow} from './api';
+import {
+  ApiError, loadTemplates, previewCourse, publishCourse, rehearseCourse,
+  type Attempt, type CourseFlow, type Classroom, type Draft, type DraftActivity, type Phase, type Template, type Preview,
+} from './api';
+import {Asset, assetLabels} from './toys';
+import {Choices, roomPrompt, StageVisual} from './room-view';
 
-type Preview = {prompt: string; version: number; flow: CourseFlow};
-const flowLabels: Record<CourseFlow, string> = {single: '单步', full: '完整小课'};
+type Stage = Exclude<Phase,'done'>;
+const fullDefaults: Pick<Draft['activities'],'demo'|'transfer'> = {
+  demo:{prompt:'This is a ball.', asset_id:'soccer-ball', audio_asset_id:'this-is-a-ball-v1', options:[]},
+  transfer:{prompt:'Which one is a ball?', audio_asset_id:'which-one-is-a-ball-v1', correct_option_id:'ball',
+    options:[{id:'other',label:'蓝色玩具卡车',asset_id:'toy-truck'},{id:'ball',label:'红色游戏球',asset_id:'playground-ball'}]},
+};
+const stageLabels: Record<Stage,string> = {demo:'示范',vision:'实物识别',picture:'图片选择',transfer:'换图再认'};
 
-function describeError(error: unknown): string {
-  const code = error instanceof Error ? error.message : '';
-  if (code === '401' || code === '403') return '教研密钥未通过验证。请重新输入。';
-  if (code === '422') return '台词未通过校验，请检查长度后重试。';
-  if (code === '503') return '教研服务暂未就绪，请先检查本地后端配置。';
-  return '连接失败。请重新读取当前正式版，确认状态后再操作。';
+function describeError(error: unknown) {
+  const code = error instanceof ApiError ? error.status : 0;
+  if (code === 401 || code === 403) return '教研密钥未通过验证。';
+  if (code === 422) return '草稿或演练未通过校验，请检查必填项、选项和答案。';
+  if (code === 409) return '正式版已变化，或预览已失效。请重新读取模板后再预览。';
+  if (code === 503) return '教研服务未就绪。';
+  return '连接失败，请重试。若刚确认发布，请先重新读取模板核对版本。';
+}
+
+function AssetField({value, onChange, caption}: {value: string; onChange: (id:string)=>void; caption:string}) {
+  return <label>{caption}
+    <select value={value} onChange={e=>onChange(e.target.value)}>
+      <option value="">无</option>
+      {Object.entries(assetLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+    </select>
+    {value && <span className="stage-asset asset-thumb"><Asset id={value}/></span>}
+  </label>;
 }
 
 export function Studio() {
-  const [key, setKey] = useState('');
-  const [course, setCourse] = useState<Course|null>(null);
-  const [draft, setDraft] = useState('');
-  const [flow, setFlow] = useState<CourseFlow>('single');
-  const [preview, setPreview] = useState<Preview|null>(null);
-  const [busy, setBusy] = useState(false);
-  const [stale, setStale] = useState(false);
-  const [status, setStatus] = useState('');
-  const prompt = draft.trim();
+  const [key,setKey] = useState('');
+  const [templates,setTemplates] = useState<Template[]>([]);
+  const [template,setTemplate] = useState<Template|null>(null);
+  const [draft,setDraft] = useState<Draft|null>(null);
+  const [preview,setPreview] = useState<Preview|null>(null);
+  const [room,setRoom] = useState<Classroom|null>(null);
+  const [history,setHistory] = useState<Attempt[]>([]);
+  const [busy,setBusy] = useState(false);
+  const [stale,setStale] = useState(false);
+  const [status,setStatus] = useState('');
 
-  async function handleLoad(event: FormEvent<HTMLFormElement>) {
+  function clearPreview() {setPreview(null);setRoom(null);setHistory([]);}
+  function select(next: Template|null) {
+    setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);setStatus('');
+  }
+  function edit(next: Draft) {setDraft(next);clearPreview();setStatus('');}
+  function editActivity(phase: Stage, next: DraftActivity) {
+    if (draft) edit({...draft,activities:{...draft.activities,[phase]:next}});
+  }
+  function editFlow(flow: CourseFlow) {
+    if (!draft || flow === draft.flow) return;
+    const {demo,vision,picture,transfer} = draft.activities;
+    const activities = flow === 'full' ? {
+      demo:demo ?? template?.draft.activities.demo ?? fullDefaults.demo, vision,picture,
+      transfer:transfer ?? template?.draft.activities.transfer ?? fullDefaults.transfer,
+    } : {vision,picture};
+    edit({...draft,flow,activities});
+  }
+  async function load(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!key.trim() || busy) return;
-    setBusy(true);setPreview(null);setStatus('');
+    if (busy || !key.trim()) return;
+    setBusy(true);setStatus('');
     try {
-      const next = await loadCourse(key.trim());
-      const preserveDraft = stale && Boolean(course);
-      setCourse(next);
-      if (!preserveDraft) {setDraft(next.prompt);setFlow(next.flow ?? 'single');}
-      setStale(false);
-      setStatus(preserveDraft ? '已读取最新正式版，保留你的草稿，请重新预览。' : '正式版已加载。');
-    } catch (error) {
-      setStatus(describeError(error));
+      const next = await loadTemplates(key.trim());
+      const matching = next.find(t=>t.course_id === template?.course_id);
+      setTemplates(next);
+      if (stale && matching && draft) {
+        setTemplate(matching);clearPreview();setStale(false);setStatus('已读取最新版本，保留你的草稿。');
+      } else {
+        select(matching ?? next[0] ?? null);
+        setStatus(next.length ? '模板已加载。' : '暂无可编辑模板。');
+      }
+    } catch (err) {setStatus(describeError(err));}
+    finally {setBusy(false);}
+  }
+
+  async function buildPreview() {
+    if (!draft || !template || busy || stale) return;
+    setBusy(true);clearPreview();setStatus('');
+    try {
+      const result = await previewCourse(key.trim(),template.course_id,template.version,draft);
+      setPreview(result);setRoom(result.room);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setStale(true);
+      setStatus(describeError(err));
     } finally {setBusy(false);}
   }
 
-  async function confirmPublish() {
-    if (!preview || busy || stale || !key.trim()) return;
+  async function rehearse(kind: Attempt['kind'],choice?: string,confidence?: number) {
+    if (!preview || !room || busy) return;
+    setBusy(true);setStatus('');
+    const next = [...history,{event_id:crypto.randomUUID(),activity_id:room.activity?.id ?? room.phase,kind,choice,confidence}];
+    try {
+      const rehearsed = await rehearseCourse(key.trim(),preview.preview_token,next);
+      setHistory(next);setRoom(rehearsed);
+    } catch (err) {setStatus(describeError(err));}
+    finally {setBusy(false);}
+  }
+
+  async function publish() {
+    if (!preview || !template || busy || stale) return;
     setBusy(true);setStatus('');
     try {
-      const next = await publishCourse(key.trim(), preview.prompt, preview.version, preview.flow);
-      setCourse(next);setDraft(next.prompt);setFlow(next.flow ?? 'single');setPreview(null);
+      const next = await publishCourse(key.trim(),preview.preview_token);
+      const published = {...template,title:next.title ?? draft?.title ?? template.title,version:next.version,draft:draft ?? template.draft};
+      setTemplates(templates.map(t=>t.course_id===published.course_id ? published : t));
+      select(published);
       setStatus(`已发布 V${next.version}，只影响新开的课堂。`);
-    } catch (error) {
-      setPreview(null);
-      // If the request reached the server but the response was lost, reload before another publish.
-      setStale(true);
-      setStatus(error instanceof Error && error.message === '409'
-        ? '正式版本已变化，本次没有覆盖。请读取最新正式版，然后重新预览。'
-        : describeError(error));
-    } finally {setBusy(false);}
+    } catch (err) {clearPreview();setStale(true);setStatus(describeError(err));}
+    finally {setBusy(false);}
   }
 
   return <main>
-    <header><span>STUDY FOR BABY · S04</span><a href="?">返回课堂</a></header>
+    <header><span>STUDY FOR BABY</span><a href="?">返回课堂</a></header>
     <section className="card studio">
       <h1>教研工作台</h1>
-      <p>更新 S04 的英语提示和课堂流程。已经开始的课堂会继续使用原来的课程版本。</p>
-      <form className="studio-form" onSubmit={handleLoad}>
-        <label htmlFor="studio-key">教研密钥</label>
-        <input id="studio-key" value={key} type="password" autoComplete="off" spellCheck={false}
-          disabled={busy} onChange={e=>{
-            setKey(e.target.value);setCourse(null);setDraft('');setFlow('single');setPreview(null);setStale(false);setStatus('');
-          }}/>
-        <button type="submit" disabled={!key.trim() || busy}>
-          {course ? '重新读取正式版' : '读取正式版'}
-        </button>
+      <p>修改课程草稿后先预览演练。只有点击确认发布，才会生成正式版本。</p>
+      <form className="studio-form" onSubmit={load}>
+        <label>教研密钥<input value={key} type="password" autoComplete="off" disabled={busy}
+          onChange={e=>{setKey(e.target.value);setTemplates([]);select(null);}}/></label>
+        <button disabled={busy || !key.trim()}>{templates.length ? '重新读取模板' : '读取模板'}</button>
       </form>
       <p className="status" role="status">{status}</p>
-      {course && <>
-        <div className="studio-current">
-          <strong>当前正式版 · V{course.version}</strong>
-          <p lang="en">{course.prompt}</p>
-          <p>课堂流程：{flowLabels[course.flow ?? 'single']}</p>
-        </div>
-        <div className="studio-form">
-          <label htmlFor="studio-prompt">英语台词草稿</label>
-          <textarea id="studio-prompt" value={draft} maxLength={160} rows={3} lang="en"
-            disabled={busy} onChange={e=>{setDraft(e.target.value);setPreview(null);}}/>
-          <label htmlFor="studio-flow">课堂流程</label>
-          <select id="studio-flow" value={flow} disabled={busy}
-            onChange={e=>{setFlow(e.target.value === 'full' ? 'full' : 'single');setPreview(null);}}>
-            <option value="single">单步</option>
-            <option value="full">完整小课</option>
-          </select>
-          <button type="button" className="secondary"
-            disabled={busy || stale || !prompt || (prompt === course.prompt && flow === (course.flow ?? 'single'))}
-            onClick={()=>{setPreview({prompt,version:course.version,flow});setStatus('');}}>
-            预览草稿
-          </button>
-        </div>
-        {preview && <section className="studio-current" aria-label="待发布预览">
-          <strong>待发布预览</strong>
-          <p className="prompt" lang="en">{preview.prompt}</p>
-          <p>课堂流程：{flowLabels[preview.flow]}</p>
-          <p>确认后发布为新版本。此预览不会修改任何课堂。</p>
-          <div className="actions">
-            <button type="button" disabled={busy} onClick={confirmPublish}>确认发布</button>
-            <button type="button" disabled={busy} className="secondary" onClick={()=>setPreview(null)}>取消</button>
-          </div>
-        </section>}
+      {template && draft && <>
+        <fieldset className="studio-form" disabled={busy}>
+          <label>课程模板<select value={template.course_id} onChange={e=>select(templates.find(t=>t.course_id===e.target.value) ?? null)}>
+            {templates.map(t=><option key={t.course_id} value={t.course_id}>{t.title} · {t.version ? 'V'+t.version : '未发布'}</option>)}
+          </select></label>
+          <label>课程标题<input maxLength={160} value={draft.title} onChange={e=>edit({...draft,title:e.target.value})}/></label>
+          <label>课堂流程<select value={draft.flow} onChange={e=>editFlow(e.target.value as CourseFlow)}>
+            {draft.flow === 'picture' ? <option value="picture">只做图片</option> : <>
+              <option value="single">单步</option><option value="full">完整小课</option>
+            </>}
+          </select></label>
+          {draft.activities.vision && <label>实物识别等待秒数<input type="number" min={1} max={60} step={1}
+            value={draft.timeout_seconds} onChange={e=>edit({...draft,timeout_seconds:e.target.valueAsNumber || 1})}/></label>}
+          {(Object.entries(draft.activities) as [Stage,DraftActivity][]).map(([phase,activity])=><fieldset key={phase} className="studio-form">
+            <legend>{stageLabels[phase] ?? phase}</legend>
+            <label>{stageLabels[phase]}台词<textarea maxLength={160} lang="en" value={activity.prompt ?? ''}
+              onChange={e=>editActivity(phase,{...activity,prompt:e.target.value,audio_asset_id:null})}/></label>
+            <small>{activity.audio_asset_id ? '已配固定英语音频，修改台词后会取消该音频。' : '未配固定录音，课堂可使用本地英语语音或阅读台词。'}</small>
+            {phase === 'demo' && <AssetField caption="示范素材" value={activity.asset_id ?? ''}
+              onChange={id=>editActivity(phase,{...activity,asset_id:id || null})}/>}
+            {activity.options?.map((option,index)=><fieldset key={option.id} className="studio-form">
+              <legend>选项 {index+1}</legend>
+              <label>选项名称<input value={option.label} onChange={e=>editActivity(phase,{
+                ...activity,options:activity.options.map(o=>o.id===option.id ? {...o,label:e.target.value} : o)
+              })}/></label>
+              <AssetField caption="选项素材" value={option.asset_id} onChange={id=>editActivity(phase,{
+                ...activity,options:activity.options.map(o=>o.id===option.id ? {...o,asset_id:id} : o)
+              })}/>
+              <label className="inline-field"><input type="radio" name={'correct-'+phase} checked={activity.correct_option_id===option.id}
+                onChange={()=>editActivity(phase,{...activity,correct_option_id:option.id})}/>设为正确答案</label>
+            </fieldset>)}
+          </fieldset>)}
+          <button type="button" onClick={buildPreview} disabled={stale || !draft.title.trim()}>生成预览</button>
+        </fieldset>
       </>}
+      {preview && room && <section className="studio-current" aria-label="待发布演练">
+        <h2>{room.course.title ?? draft?.title} · 预览演练</h2>
+        <p>演练不写入正式数据，也不会打开摄像头。</p>
+        <StageVisual room={room}/>
+        <p className="prompt" lang="en">{roomPrompt(room)}</p>
+        {room.activity?.audio_asset_id && <audio controls preload="none" aria-label="演练英语音频" key={room.activity.id}
+          src={import.meta.env.BASE_URL + 'audio/' + room.activity.audio_asset_id + '.mp3'}/>}
+        {room.phase === 'demo' && <button disabled={busy} onClick={()=>rehearse('continue')}>继续</button>}
+        {room.phase === 'vision' && <div className="actions">
+          <button disabled={busy} onClick={()=>rehearse('vision','ball',.8)}>模拟识别到球</button>
+          <button disabled={busy} onClick={()=>rehearse('vision','other',.8)}>模拟其他物体</button>
+          <button disabled={busy} onClick={()=>rehearse('camera_unavailable')}>模拟摄像头不可用</button>
+          <button disabled={busy} onClick={()=>rehearse('timeout')}>模拟超时</button>
+        </div>}
+        {(room.phase === 'picture' || room.phase === 'transfer') && <Choices room={room} disabled={busy}
+          choose={id=>rehearse(room.phase === 'picture' ? 'picture' : 'transfer',id)}/>}
+        {room.result && <p role="status">
+          {({demo_viewed:'示范完成',physical_correct:'实物识别成功',picture_correct:'图片选择正确',picture_other:'选了另一张图片',
+            transfer_correct:'换图辨认正确',transfer_other:'换图选了另一张图片',camera_unavailable:'摄像头不可用，转入图片',
+            timeout:'识别超时，转入图片',other_object:'识别到其他物品，转入图片'} as Record<string,string>)[room.result] ?? room.result}
+        </p>}
+        <div className="actions">
+          <button disabled={busy} onClick={publish}>确认发布</button>
+          <button disabled={busy} className="secondary" onClick={()=>{setRoom(preview.room);setHistory([]);}}>重新演练</button>
+          <button disabled={busy} className="secondary" onClick={clearPreview}>取消预览</button>
+        </div>
+      </section>}
     </section>
   </main>;
 }

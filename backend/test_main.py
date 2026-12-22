@@ -92,6 +92,7 @@ def test_version_pin_and_restart(database, client):
     final = event(client, sid, "picture", choice="ball", event_id=eid).json()
     assert final["result"] == "picture_correct"
     reopened = TestClient(create_app(PostgreSQL(database.dsn, database.schema)))
+    reopened.cookies.update(client.cookies)
     database.migrate()  # A repeat setup must not republish V1.
     assert reopened.get(f"/api/classrooms/{sid}").json() == final
     assert final["course"] == original["course"]
@@ -172,6 +173,7 @@ def test_full_lesson_evidence_and_restore(client, database):
         {"stage": "transfer", "result": "transfer_correct"},
     ]
     reopened = TestClient(create_app(PostgreSQL(database.dsn, database.schema)))
+    reopened.cookies.update(client.cookies)
     assert event(reopened, sid, "transfer", choice="ball", event_id=eid).json() == done
     assert reopened.get(f"/api/classrooms/{sid}").json() == done
     assert reopened.get(f"/api/classrooms/{original['session_id']}").json() == original
@@ -216,3 +218,109 @@ def test_upgrade_preserves_existing_rows_and_published_target(database):
     finally:
         with psycopg.connect(database.dsn) as db:
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def preview_course(client, course_id):
+    templates = client.get("/api/studio/templates", headers=HEADERS).json()
+    return next(template for template in templates if template["course_id"] == course_id)
+
+
+def preview(client, template):
+    response = client.post("/api/studio/preview", headers=HEADERS, json={
+        "course_id": template["course_id"], "expected_version": template["version"], "draft": template["draft"],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def publish_receipt(client, snapshot):
+    return client.post("/api/studio/publish", headers=HEADERS, json={"preview_token": snapshot["preview_token"]})
+
+
+def snapshot_event(phase, kind, **extra):
+    return {"event_id": str(uuid4()), "activity_id": phase, "kind": kind, **extra}
+
+
+def classroom_count(database):
+    with database.transaction() as db:
+        return (
+            db.execute("SELECT count(*) AS n FROM classrooms").fetchone()["n"],
+            db.execute("SELECT count(*) AS n FROM classroom_events").fetchone()["n"],
+            db.execute("SELECT count(*) AS n FROM course_versions").fetchone()["n"],
+        )
+
+
+@pytest.mark.parametrize(("kind", "fields", "phase", "outcome"), [
+    ("vision", {"choice": "ball", "confidence": .9}, "transfer", "physical_correct"),
+    ("vision", {"choice": "other", "confidence": .9}, "picture", "other_object"),
+    ("camera_unavailable", {}, "picture", "camera_unavailable"),
+    ("timeout", {}, "picture", "timeout"),
+])
+def test_rehearsal_matches_published_without_writing(client, database, kind, fields, phase, outcome):
+    activate_full(client)
+    before = classroom_count(database)
+    template = preview_course(client, "my-toys")
+    snapshot = preview(client, template)
+    token = snapshot["preview_token"]
+    assert snapshot["room"]["phase"] == "demo"
+    invalid = client.post("/api/studio/rehearse", headers=HEADERS,
+                          json={"preview_token": token, "history": [snapshot_event("demo", "picture", choice="ball")]})
+    assert invalid.status_code == 409
+    rehearsal_events = [snapshot_event("demo", "continue"), snapshot_event("vision", kind, **fields)]
+    synthetic = client.post("/api/studio/rehearse", headers=HEADERS,
+                            json={"preview_token": token, "history": rehearsal_events})
+    assert synthetic.status_code == 200
+    assert (synthetic.json()["phase"], synthetic.json()["result"]) == (phase, outcome)
+    assert classroom_count(database) == before
+    assert publish_receipt(client, snapshot).json()["version"] == 3
+    live = start(client)
+    for payload in rehearsal_events:
+        live = client.post(f"/api/classrooms/{live['session_id']}/events", json=payload).json()
+    assert {k: v for k, v in live.items() if k != "session_id"} == {
+        k: v for k, v in synthetic.json().items() if k != "session_id"
+    }
+    assert publish_receipt(client, snapshot).status_code == 409
+
+
+def test_colors_own_snapshots_and_browser_access(client, database):
+    toys_v2 = activate_full(client)
+    original_toys = start(client)
+    assert original_toys["course"] == toys_v2
+    assert client.get("/api/studio/templates").status_code == 401
+    assert client.post("/api/classrooms", json={"course_id": "my-colors"}).status_code == 404
+    template = preview_course(client, "my-colors")
+    assert template["version"] == 0
+    initial = preview(client, template)
+    assert publish_receipt(client, {"preview_token": initial["preview_token"] + "x"}).status_code == 409
+    assert publish_receipt(client, initial).json()["version"] == 1
+    old = client.post("/api/classrooms", json={"course_id": "my-colors"}).json()
+    path = f"/api/classrooms/{old['session_id']}"
+    assert "correct_option_id" not in old["activity"]
+    outsider = TestClient(create_app(database))
+    assert outsider.get(path).status_code == 404
+    assert outsider.post(path + "/events", json=snapshot_event("demo", "continue")).status_code == 404
+    assert client.post(path + "/events", json=snapshot_event("demo", "continue")).json()["phase"] == "picture"
+    assert client.post(path + "/events", json=snapshot_event("picture", "picture", choice="invented")).status_code == 422
+
+    updated = preview_course(client, "my-colors")
+    picture = updated["draft"]["activities"]["picture"]
+    picture.update(prompt="Show me blue.", correct_option_id="blue")
+    invalid_audio = client.post("/api/studio/preview", headers=HEADERS, json={
+        "course_id": updated["course_id"], "expected_version": updated["version"], "draft": updated["draft"],
+    })
+    assert invalid_audio.status_code == 422
+    picture["audio_asset_id"] = None
+    assert publish_receipt(client, preview(client, updated)).json()["version"] == 2
+    reopened = TestClient(create_app(PostgreSQL(database.dsn, database.schema)))
+    reopened.cookies.update(client.cookies)
+    restored = reopened.get(path).json()
+    assert restored["course"]["version"] == 1 and restored["activity"]["prompt"] == "Show me red."
+    assert reopened.post(path + "/events", json=snapshot_event("picture", "picture", choice="red")).json()["result"] == "picture_correct"
+
+    new = outsider.post("/api/classrooms", json={"course_id": "my-colors"}).json()
+    new_path = f"/api/classrooms/{new['session_id']}/events"
+    assert outsider.post(new_path, json=snapshot_event("demo", "continue")).json()["activity"]["prompt"] == "Show me blue."
+    assert outsider.post(new_path, json=snapshot_event("picture", "picture", choice="red")).json()["result"] == "picture_other"
+    assert outsider.post(new_path, json=snapshot_event("transfer", "transfer", choice="red")).json()["result"] == "transfer_correct"
+    assert reopened.get(f"/api/classrooms/{original_toys['session_id']}").json() == original_toys
+    assert start(outsider)["course"] == toys_v2

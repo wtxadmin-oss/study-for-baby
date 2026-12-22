@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 .env
 *.sqlite3
+
+# Recreated from the pinned vision dependency/model during frontend setup.
+frontend/public/vendor/

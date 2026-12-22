@@ -7,3 +7,10 @@ header a{color:#643da0;text-underline-offset:.2em} .studio h1{font-size:clamp(2r
 .takeaways{display:grid;grid-template-columns:auto 1fr;gap:.45rem .8rem;margin:.75rem 0 0;line-height:1.55}
 .takeaways dt{font-weight:700}.takeaways dd{margin:0}
 [aria-label="课堂回顾"] + button{margin-top:1rem}
+.stage-asset{width:clamp(4rem,21vw,10rem);font-size:3rem}.stage-asset svg,.stage-asset .demo-ball{display:block;width:100%}
+.choice .demo-ball{margin:0}
+.studio-form fieldset,fieldset.studio-form{min-width:0;border:1px solid #dfd1ee;border-radius:1rem;padding:.75rem 1rem}
+.studio-form label input,.studio-form label select,.studio-form label textarea{display:block;margin-top:.25rem}
+.studio-form .inline-field{display:flex;align-items:center;gap:.4rem}
+.studio-form .inline-field input{width:auto;margin:0}
+.asset-thumb{display:block;width:3rem;font-size:1.5rem}

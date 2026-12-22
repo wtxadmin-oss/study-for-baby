@@ -1,19 +1,16 @@
 import {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
-import {restore, start, submit, type Classroom, type Attempt} from './api';
+import {ApiError, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
-import {DemoBall, PlaygroundBall, ToyTruck} from './toys';
+import {Choices, StageVisual, roomPrompt} from './room-view';
 import './style.css';
-
-const demoPrompt = 'This is a ball.';
-const transferPrompt = 'Which one is a ball?';
 
 const sessionKey = 'study-for-baby-s04';
 const modelURL = import.meta.env.VITE_DETECTOR_MODEL_URL ??
-  'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float32/1/efficientdet_lite0.tflite';
+  import.meta.env.BASE_URL + 'vendor/ball-detector.tflite';
 const wasmURL = import.meta.env.VITE_VISION_WASM_URL ??
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
+  import.meta.env.BASE_URL + 'vendor/wasm';
 const captions: Record<string,string> = {
   physical_correct:'Yes! A ball! 本次是实物识别。',
   picture_correct:'Yes! A ball! 本次是图片指认。',
@@ -32,6 +29,10 @@ function Takeaways({room}: {room: Classroom}) {
   const vision = outcome('vision');
   const picture = outcome('picture');
   const transfer = outcome('transfer');
+  const pictureOnly = room.course.flow === 'picture';
+  const generic = pictureOnly || room.course.customized;
+  const classified = (result?: string) => result?.endsWith('_correct') ? '本次选对了。' :
+    result?.endsWith('_other') ? '本次选了另一张图。' : '没有记录。';
   const physicalText: Record<string, string> = {
     physical_correct: '镜头识别到了球。',
     camera_unavailable: '没有使用可用的摄像头，未验证实物。',
@@ -42,11 +43,11 @@ function Takeaways({room}: {room: Classroom}) {
   return <section className="studio-current" aria-label="课堂回顾">
     <strong>课堂回顾</strong>
     <dl className="takeaways">
-      <dt>实物找球</dt><dd>{(vision && physicalText[vision]) || '未验证实物。'}</dd>
-      <dt>图片补做</dt><dd>{picture === 'picture_correct' ? '选对了图片里的足球。' :
+      {!pictureOnly && <><dt>实物找球</dt><dd>{(vision && physicalText[vision]) || '未验证实物。'}</dd></>}
+      <dt>{pictureOnly ? '图片练习' : '图片补做'}</dt><dd>{generic && picture ? classified(picture) : picture === 'picture_correct' ? '选对了图片里的足球。' :
         picture === 'picture_other' ? '选了另一张图片。' : vision === 'physical_correct'
         ? '不需要补做。' : '没有记录。'}</dd>
-      <dt>换图再认</dt><dd>{transfer === 'transfer_correct' ? '认出了另一种球。' :
+      <dt>换图再认</dt><dd>{generic ? classified(transfer) : transfer === 'transfer_correct' ? '认出了另一种球。' :
         transfer === 'transfer_other' ? '选了另一件玩具。' : '没有记录。'}</dd>
     </dl>
   </section>;
@@ -57,6 +58,9 @@ function App() {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
+  const [courses, setCourses] = useState<CourseSummary[]|null>(null);
+  const [catalogError, setCatalogError] = useState(false);
+  const [restoreId, setRestoreId] = useState<string|null>(()=>sessionStorage.getItem(sessionKey));
   const [restoring, setRestoring] = useState(true);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream|null>(null);
@@ -77,13 +81,22 @@ function App() {
     const previousDetector = detector.current; detector.current = null;
     try {previousDetector?.close();} catch { /* Video and tracks are already released. */ }
   };
+  function restoreFailure(error: unknown) {
+    return error instanceof ApiError && error.status === 404
+      ? '原课堂已过期或当前浏览器无法访问，可以开始新课堂。'
+      : '暂时无法连接，答题进度尚未恢复。请重试原课堂。';
+  }
   useEffect(() => {
     let alive = true;
     const id = sessionStorage.getItem(sessionKey);
     if (!id) setRestoring(false);
-    else restore(id).then(r => {if (alive) setRoom(r);}).catch(() => {
-      if (alive) setStatus('没有恢复课堂；可以重试连接或开始新课堂。');
+    else restore(id).then(r => {if (alive) {setRoom(r);setRestoreId(null);}}).catch(error => {
+      if (alive) {
+        if (error instanceof ApiError && error.status === 404) {sessionStorage.removeItem(sessionKey);setRestoreId(null);}
+        setStatus(restoreFailure(error));
+      }
     }).finally(() => {if (alive) setRestoring(false);});
+    void listCourses().then(items=>{if (alive) setCourses(items);}).catch(()=>{if (alive) setCatalogError(true);});
     const pause = () => {
       if (!stream.current && !cameraRequested.current) return;
       stopCamera();
@@ -101,12 +114,28 @@ function App() {
     };
   }, []);
 
-  async function begin() {
+  async function retryRestore() {
+    if (!restoreId) return;
+    setRestoring(true);setStatus('');
+    try {setRoom(await restore(restoreId));setRestoreId(null);}
+    catch (error) {
+      if (error instanceof ApiError && error.status === 404) {sessionStorage.removeItem(sessionKey);setRestoreId(null);}
+      setStatus(restoreFailure(error));
+    }
+    finally {setRestoring(false);}
+  }
+
+  async function retryCatalog() {
+    setCatalogError(false);
+    try {setCourses(await listCourses());} catch {setCatalogError(true);}
+  }
+
+  async function begin(courseId: string) {
     stopCamera(); setCamera(false); pending.current = null; setBusy(true); setStatus('');
     try {
-      const next = await start();
+      const next = await start(courseId);
       sessionStorage.setItem(sessionKey,next.session_id);
-      setRoom(next);
+      setRoom(next);setRestoreId(null);
     } catch {setStatus('无法连接教学服务，请重试。');}
     finally {setBusy(false);}
   }
@@ -115,7 +144,7 @@ function App() {
     if (!room || sending.current) return;
     sending.current = true;
     stopCamera(); setCamera(false); setBusy(true); setStatus('');
-    const attempt = pending.current ?? {event_id:crypto.randomUUID(),step_id:'S04',kind,choice,confidence};
+    const attempt = pending.current ?? {event_id:crypto.randomUUID(),...(room.activity ? {activity_id:room.activity.id} : {step_id:'S04'}),kind,choice,confidence};
     pending.current = attempt;
     try {
       setRoom(await submit(room.session_id, attempt));
@@ -129,10 +158,24 @@ function App() {
   }
 
   const full = room?.course.flow === 'full';
-  const displayedPrompt = room?.phase === 'demo' ? demoPrompt
-    : room?.phase === 'transfer' ? transferPrompt : room?.course.prompt;
+  const displayedPrompt = room ? roomPrompt(room) : null;
+  const pictureOnly = room?.course.flow === 'picture';
+  const caption = (pictureOnly || room?.course.customized) && room?.result && /^(picture|transfer)_/.test(room.result) ? ({picture_correct:'答对了！',picture_other:'选了另一张图片。',transfer_correct:'换一张图也认出来了！',transfer_other:'这次选了另一张图。'} as Record<string,string>)[room.result] : room?.result && captions[room.result];
+
+  const playback = useRef<HTMLAudioElement|null>(null);
+  useEffect(()=>()=>{playback.current?.pause();window.speechSynthesis?.cancel();},
+    [room?.session_id,room?.phase]);
 
   function speak() {
+    const asset = room?.activity?.audio_asset_id;
+    if (asset && /^[a-z0-9-]+$/i.test(asset)) {
+      window.speechSynthesis?.cancel();
+      playback.current?.pause();
+      const clip = new Audio(import.meta.env.BASE_URL + 'audio/' + asset + '.mp3');
+      playback.current = clip;
+      void clip.play().catch(()=>{if (playback.current === clip) setStatus('英语音频暂时无法播放，请看屏幕上的提示。');});
+      return;
+    }
     const voice = window.speechSynthesis?.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
     if (!voice || !displayedPrompt) {setStatus('本机暂未提供英语语音，仍可看屏幕上的英语提示。'); return;}
     const line = new SpeechSynthesisUtterance(displayedPrompt);
@@ -172,18 +215,27 @@ function App() {
       detector.current = model;
       setStatus('把球举到镜头前。也可以随时切到图片。');
       const deadline = performance.now() + 1000 * room.course.timeout_seconds;
-      let streak = 0, lastFrame = -1;
+      let streak = 0, lastFrame = -1, priorChoice = '', weakBall = 0;
+      const otherLabels = new Set(['book','cup','bottle','teddy bear']);
       const sample = () => {
         if (token !== generation.current) return;
-        if (performance.now() >= deadline) {void record('timeout'); return;}
+        if (performance.now() >= deadline) {
+          if (room.course.customized && weakBall > 0) void record('vision','ball',weakBall);
+          else void record('timeout');
+          return;
+        }
         try {
           if (v.readyState >= 2 && v.currentTime !== lastFrame) {
             lastFrame = v.currentTime;
-            const scores = model.detectForVideo(v, performance.now()).detections.flatMap(x=>x.categories)
-              .filter(c=>c.categoryName === 'sports ball').map(c=>c.score);
-            const best = Math.max(0,...scores);
-            streak = best >= .65 ? streak + 1 : 0;
-            if (streak >= 3) {void record('vision','ball',best);return;}
+            const categories = model.detectForVideo(v, performance.now()).detections.flatMap(x=>x.categories);
+            const ball = Math.max(0,...categories.filter(c=>c.categoryName === 'sports ball').map(c=>c.score));
+            const other = room.course.customized
+              ? Math.max(0,...categories.filter(c=>otherLabels.has(c.categoryName)).map(c=>c.score)) : 0;
+            if (ball > 0 && ball < .65) weakBall = Math.max(weakBall,ball);
+            const choice = ball >= .65 ? 'ball' : !ball && other >= .8 ? 'other' : '';
+            streak = !choice ? 0 : choice === priorChoice ? streak + 1 : 1;
+            priorChoice = choice;
+            if (streak >= 3 && choice) {void record('vision',choice,choice === 'ball' ? ball : other);return;}
           }
           timer.current = setTimeout(sample,180);
         } catch {void record('camera_unavailable');}
@@ -195,19 +247,23 @@ function App() {
   return <main>
     <header><span>STUDY FOR BABY</span><a href="?mode=studio">教研工作台</a></header>
     <section className="card">
-      <h1>My Toys</h1>
+      <h1>{room?.course.title ?? (room ? 'My Toys' : '选一节课')}</h1>
       {!room ? <>
-        <p>听一听，找一找。准备好你的小球了吗？</p>
-        <button onClick={begin} disabled={busy || restoring}>{restoring?'正在恢复…':'开始课堂'}</button>
+        {restoring && <p>正在恢复…</p>}
+        {restoreId && !restoring && <button onClick={retryRestore} disabled={busy}>重试恢复原课堂</button>}
+        {catalogError && <p>课程列表加载失败。 <button className="secondary" onClick={retryCatalog}>重试加载课程</button></p>}
+        {courses && courses.length === 0 && <p>暂无已发布课程。</p>}
+        <div className="actions">{courses?.map(course=><button key={course.course_id} onClick={()=>begin(course.course_id)}
+          disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
       </> : <>
-        {room.phase === 'demo' && <DemoBall />}
-        {(room.phase !== 'done' || !full) && <>
+        <StageVisual room={room}/>
+        {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{displayedPrompt}</p>
           <button className="secondary" onClick={speak}>播放英语</button>
         </>}
-        {room.result && captions[room.result] && <p role="status">{captions[room.result]}</p>}
+        {caption && <p role="status">{caption}</p>}
         {room.phase === 'demo' && !pending.current && <div className="actions">
-          <button disabled={busy} onClick={()=>record('continue')}>我看好了，去找球</button>
+          <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}
         <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
         {room.phase === 'vision' && !pending.current && <div className="actions">
@@ -215,19 +271,12 @@ function App() {
           {camera && <button className="secondary" onClick={()=>{stopCamera();setCamera(false);setStatus('摄像头已停止。');}}>停止摄像头</button>}
           <button className="secondary" disabled={busy} onClick={()=>record('camera_unavailable')}>用图片继续</button>
         </div>}
-        {room.phase === 'picture' && !pending.current && <div className="actions">
-          <button className="choice" aria-label="选择球" disabled={busy} onClick={()=>record('picture','ball')}>⚽</button>
-          <button className="choice" aria-label="选择汽车" disabled={busy} onClick={()=>record('picture','other')}>🚗</button>
-        </div>}
-        {room.phase === 'transfer' && !pending.current && <div className="actions">
-          <button className="choice toy-choice" aria-label="选择蓝色玩具卡车" disabled={busy}
-            onClick={()=>record('transfer','other')}><ToyTruck /></button>
-          <button className="choice toy-choice" aria-label="选择红色游戏球" disabled={busy}
-            onClick={()=>record('transfer','ball')}><PlaygroundBall /></button>
-        </div>}
-        {room.phase === 'done' && full && <Takeaways room={room} />}
+        {(room.phase === 'picture' || room.phase === 'transfer') && !pending.current &&
+          <Choices room={room} disabled={busy} choose={id=>record(room.phase === 'transfer' ? 'transfer' : 'picture',id)}/>}
+        {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
-        {room.phase === 'done' && <button className="secondary" onClick={begin} disabled={busy}>再玩一次</button>}
+        {room.phase === 'done' && <button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
+        {room.phase === 'done' && <button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}
