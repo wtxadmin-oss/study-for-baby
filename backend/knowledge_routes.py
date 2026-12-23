@@ -254,8 +254,12 @@ def install_knowledge(app, database, require_editor):
         if not job:
             return
         try:
-            response,relevant=build_preparation(Prepare.model_validate(job["request"]))
-            jobs.succeed(job,response,[x["id"] for x in relevant])
+            if job["family_id"] is not None:
+                from family_authoring import prepare_family
+                jobs.succeed(job,prepare_family(job["request"]),[])
+            else:
+                response,relevant=build_preparation(Prepare.model_validate(job["request"]))
+                jobs.succeed(job,response,[x["id"] for x in relevant])
         except Exception:
             logger.warning("Lesson authoring failed for job %s",job["id"])
             jobs.fail(job)

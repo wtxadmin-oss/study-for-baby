@@ -224,6 +224,9 @@ class PostgreSQL:
             else:
                 pick = db.execute("""SELECT v.* FROM active_courses a JOIN course_versions v
                     USING (course_id,version) WHERE a.course_id=%s AND NOT a.paused""", (course_id,)).fetchone()
+                if pick is None and learner_id is not None and family_id is not None:
+                    pick=db.execute("""SELECT v.* FROM family_courses f JOIN course_versions v USING(course_id,version)
+                        WHERE f.course_id=%s AND f.family_id=%s AND v.release_channel='family'""",(course_id,family_id)).fetchone()
             if pick is None:
                 raise HTTPException(404, "Course is not published.")
             db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash,learner_id)
@@ -297,7 +300,8 @@ class PostgreSQL:
     def reports(self):
         with self.transaction() as db:
             rows = db.execute("""WITH recent AS (
-                SELECT session_id,course_id,version,phase,started_at FROM classrooms
+                SELECT session_id,course_id,version,phase,started_at FROM classrooms c
+                WHERE NOT EXISTS(SELECT 1 FROM family_courses f WHERE f.course_id=c.course_id)
                 ORDER BY started_at DESC,session_id LIMIT 100
             )
             SELECT r.session_id AS id,r.course_id,r.version AS course_version,r.phase AS stage,

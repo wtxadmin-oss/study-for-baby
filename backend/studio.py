@@ -8,12 +8,18 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 from curriculum import Draft, activity_view, public_course, start_phase, workflow_feedback
 from domain import Attempt, transition
 
-CourseID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=40)]
+def public_course_id(value: str) -> str:
+    if value.startswith("family-"):
+        raise ValueError("Family course IDs are reserved for guardian-owned courses.")
+    return value
+
+
+CourseID = Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=40), AfterValidator(public_course_id)]
 PreviewToken = Annotated[str, StringConstraints(min_length=1, max_length=64000)]
 
 

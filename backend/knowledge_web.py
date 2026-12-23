@@ -39,15 +39,15 @@ def _public_ip(host):
     return str(addresses[0])
 
 
-def _request(value, accepts, extra=None, *, body=None):
+def _request(value, accepts, extra=None, *, body=None, timeout=6):
     parts = _url(value)
     host = parts.hostname
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
     context = ssl.create_default_context()
-    connection = http.client.HTTPSConnection(host, timeout=6, context=context)
+    connection = http.client.HTTPSConnection(host, timeout=timeout, context=context)
     try:
         # Pin the checked address rather than resolving again inside the HTTP client.
-        with socket.create_connection((_public_ip(host), 443), timeout=6) as raw:
+        with socket.create_connection((_public_ip(host), 443), timeout=timeout) as raw:
             with context.wrap_socket(raw, server_hostname=host) as tls:
                 connection.sock = tls
                 connection.request("GET" if body is None else "POST", target, body=body, headers={"Accept": accepts, "User-Agent": "StudyForBaby/1", **(extra or {})})
@@ -114,12 +114,58 @@ def fetch_web_content(url: str) -> dict[str, str]:
 
 
 def web_available() -> bool:
+    if qwen_search_available():
+        return True
     try:
         parts = _url(os.getenv("STUDY_WEB_SEARCH_URL", ""))
     except KnowledgeWebError:
         return False
     key = os.getenv("STUDY_WEB_SEARCH_KEY", "").strip()
     return bool(key and "\r" not in key and "\n" not in key and not parts.query and not parts.fragment)
+
+
+def qwen_search_available() -> bool:
+    return bool(os.getenv("STUDY_QWEN_SEARCH_KEY","").strip())
+
+
+def qwen_search(query: str, limit: int) -> list[dict[str,str]]:
+    # Only provider-returned search metadata is evidence; never parse invented URLs from model prose.
+    sites=[]
+    if re.search(r"power[ -]*up|cambridge",query,re.I):
+        sites=["cambridge.org","cambridgeenglish.org","cambridgeone.org"]
+    elif re.search(r"oxford",query,re.I):
+        sites=["oup.com","oxfordlearnersbookshelf.com"]
+    elif re.search(r"pearson",query,re.I):
+        sites=["pearson.com"]
+    options={"forced_search":True,"enable_source":True,"search_strategy":"turbo"}
+    if sites:
+        options["assigned_site_list"]=sites
+    payload={"model":"qwen3.7-plus","input":{"messages":[{"role":"user","content":[
+        {"text":"Search for public educational source references for this query. Return concise results only: "+query}]}]},
+        "parameters":{"enable_search":True,"search_options":options,"enable_thinking":False,"max_tokens":300}}
+    raw,_,_=_request("https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+        "application/json",{"Content-Type":"application/json","Authorization":"Bearer "+os.environ["STUDY_QWEN_SEARCH_KEY"]},
+        body=json.dumps(payload,ensure_ascii=False).encode(),timeout=40)
+    try:
+        rows=json.loads(raw)["output"]["search_info"]["search_results"]
+        if not isinstance(rows,list):
+            raise ValueError
+    except (ValueError,KeyError,TypeError) as exc:
+        raise KnowledgeWebError("Search provider did not return verifiable sources.") from exc
+    result=[]
+    for row in rows:
+        if not isinstance(row,dict) or not isinstance(row.get("url"),str) or not isinstance(row.get("title"),str):
+            continue
+        try:
+            host=_url(row["url"]).hostname
+            if sites and not any(host==site or host.endswith("."+site) for site in sites):
+                continue
+            result.append(_source(row["url"],row["title"],str(row.get("snippet") or row.get("description") or row.get("text") or "")))
+        except KnowledgeWebError:
+            continue
+        if len(result)>=limit:
+            break
+    return result
 
 
 def search_web(query: str, limit: int = 5) -> list[dict[str, str]]:
@@ -129,6 +175,8 @@ def search_web(query: str, limit: int = 5) -> list[dict[str, str]]:
     query = " ".join(query.split())
     if not query or len(query) > 240 or not 1 <= limit <= 5:
         raise KnowledgeWebError("Invalid search query or limit.")
+    if qwen_search_available():
+        return qwen_search(query,limit)
     endpoint = os.environ["STUDY_WEB_SEARCH_URL"]
     raw, _, _ = _request(endpoint + "?" + urlencode({"q": query, "count": limit}),
                          "application/json", {"X-Subscription-Token": os.environ["STUDY_WEB_SEARCH_KEY"].strip()})

@@ -41,3 +41,13 @@
 2. 真实联网未配置时呈现公开目录/不可用状态；配置真实搜索服务后可尝试任意教材。不把检索摘要冒充全文。
 3. A 上传授权样例视频，刷新后能回放；B 不可读取或删除；非法文件拒绝，删除限于 A。
 4. 原有学习档案、公开课程、教学编排和学习事件不受影响；窄屏不横向溢出。
+# Family private authoring (2026-12-23)
+
+Guardian portal → textbook discovery or private uploaded resource → explicit vocabulary objective → durable authoring job → guardian confirms reviewed draft → immutable family course version → existing classroom engine → evidence and 1/7-day review.
+
+* The same queue claims both teacher and family jobs, fenced by attempt number and lease. A family ID comes only from the authenticated cookie. Family jobs have a daily cap of six; retry is explicit and bounded.
+* Family versions are never inserted into the public active-course catalog or teacher release pipeline. They can only be started by a learner owned by that family. Evidence, review tasks and resumable sessions use the existing shared PostgreSQL tables. A new authenticated browser may resume a room by rotating its browser credential.
+* Snapshots retain exact selected source URL, title, edition, level, syllabus topic and a metadata digest (not a hash of the publisher's textbook bytes). A private media snapshot references the owned upload; no filename or media content is sent to the model. It is not automatic video transcription.
+* The structured model proposal selects the title and order of a bounded sequence of demo, picture, optional speaking, and transfer activities. Approved illustrations and correct answers are built server-side. Five vocabulary topics are currently supported: ball, car, red, book and pencil. A parent-selected vocabulary objective is supplemental practice, not a guarantee of exact textbook coverage.
+* Optional Volcengine Seed TTS 3.0 prepares and caches the fixed instructional utterances in private object storage. Classroom access is authenticated; playback requires no inference request. Unavailable audio falls back to local device speech or text, and is never considered measured listening/pronunciation mastery. Browser autoplay can still require one user gesture.
+* Configure the ordinary personal Qwen API key separately from subscription/Coding Plan credentials. On Windows, explicitly run `scripts/start-local.ps1 -UsePersonalQwen` to opt into the ordinary user-variable key for personal application calls. The subscription key is not used by the FastAPI backend.

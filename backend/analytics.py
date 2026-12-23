@@ -40,16 +40,17 @@ def install_analytics(app,database,require_editor):
                  COALESCE(r.delay_days,0) AS retake,e.result,count(*) AS count
                  FROM classroom_events e JOIN classrooms c USING(session_id)
                  LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
-                 WHERE c.started_at >= %s
+                 WHERE c.started_at >= %s AND NOT EXISTS(SELECT 1 FROM family_courses f WHERE f.course_id=c.course_id)
                  GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5""",(since,)).fetchall()
             trend=db.execute("""SELECT (c.started_at AT TIME ZONE 'UTC')::date AS day,c.course_id,c.version,
               COALESCE(r.delay_days,0) AS retake,count(*) AS started,
               count(*) FILTER (WHERE c.phase='done') AS completed,
               count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM classroom_events e WHERE e.session_id=c.session_id)) AS no_events
               FROM classrooms c LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
-              WHERE c.started_at >= %s GROUP BY 1,2,3,4 ORDER BY 1,2,3,4""",(since,)).fetchall()
+              WHERE c.started_at >= %s AND NOT EXISTS(SELECT 1 FROM family_courses f WHERE f.course_id=c.course_id)
+              GROUP BY 1,2,3,4 ORDER BY 1,2,3,4""",(since,)).fetchall()
             provenance=db.execute("""SELECT DISTINCT c.course_id,c.version,
               (v.knowledge_preparation_id IS NOT NULL) AS has_provenance
               FROM classrooms c JOIN course_versions v USING(course_id,version)
-              WHERE c.started_at >= %s ORDER BY 1,2""",(since,)).fetchall()
+              WHERE c.started_at >= %s AND v.release_channel<>'family' ORDER BY 1,2""",(since,)).fetchall()
         return {"days":days,"evidence":summarize(rows),"trend":trend,"versions":provenance}

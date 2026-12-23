@@ -9,7 +9,7 @@ from typing_extensions import Annotated
 Flow = Literal["single", "full", "picture"]
 ActivityID = Literal["listening", "listening_choice", "demo", "vision", "picture", "transfer", "done"]
 LISTENING_PHASES = {"listening", "listening_choice"}
-BuiltinAsset = Literal["soccer-ball", "playground-ball", "toy-truck", "car",
+BuiltinAsset = Literal["soccer-ball", "playground-ball", "toy-truck", "car", "school-book", "open-book", "pencil", "yellow-pencil",
                 "red-circle", "blue-circle", "red-square", "blue-square", "red-swatch"]
 PrivateAsset = Annotated[str, StringConstraints(pattern=r"^asset-[a-f0-9]{64}$")]
 Asset = BuiltinAsset | PrivateAsset

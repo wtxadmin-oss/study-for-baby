@@ -38,6 +38,13 @@ export const assetLabels: Record<string,string> = {
 };
 
 export function Asset({id}: {id: string}) {
+  if (id==='school-book'||id==='open-book') return <svg viewBox="0 0 96 96" role="img" aria-label="书">
+    {id==='school-book'?<><rect x="22" y="12" width="55" height="72" rx="5" fill="#3764ce" stroke="#203a7f" strokeWidth="3"/><path d="M30 14v68" stroke="#92b7ff" strokeWidth="4"/><rect x="39" y="28" width="27" height="19" rx="3" fill="#fff3c7"/></>:
+      <><path d="M48 25Q27 11 9 25v50q20-9 39 3 19-12 39-3V25Q68 11 48 25Z" fill="#fff5cc" stroke="#986539" strokeWidth="3"/><path d="M48 25v53M18 37l20 5M18 49l20 5M58 42l20-5M58 54l20-5" stroke="#b78d58" strokeWidth="3"/></>}
+    </svg>;
+  if (id==='pencil'||id==='yellow-pencil') return <svg viewBox="0 0 96 96" role="img" aria-label="铅笔">
+    <g transform={id==='pencil'?'rotate(30 48 48)':'rotate(-30 48 48)'}><rect x="39" y="12" width="18" height="60" rx="3" fill={id==='pencil'?'#38a99a':'#efbd43'} stroke="#825d27" strokeWidth="2"/><path d="M39 72h18l-9 16Z" fill="#e5bf87" stroke="#825d27" strokeWidth="2"/><path d="M44 81h8l-4 7Z" fill="#27303a"/><rect x="39" y="9" width="18" height="9" rx="3" fill="#df879c"/></g>
+    </svg>;
   if (id === 'soccer-ball') return <DemoBall/>;
   if (id === 'playground-ball') return <PlaygroundBall/>;
   if (id === 'toy-truck') return <ToyTruck/>;

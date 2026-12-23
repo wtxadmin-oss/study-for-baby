@@ -144,6 +144,30 @@ def install_family(app, database, require_editor, pilot):
     def start(learner_id:UUID,body:Course,response:Response,fid:UUID=Depends(guardian)):
         return open_room(learner_id,body.course_id,response,fid)
 
+    @router.get("/learners/{learner_id}/classrooms")
+    def recent_rooms(learner_id:UUID,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            return {"rooms":db.execute("""SELECT c.session_id,c.course_id,c.version,c.phase,
+                coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
+                c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
+                WHERE c.learner_id=%s ORDER BY c.started_at DESC LIMIT 20""",(learner_id,)).fetchall()}
+
+    @router.post("/learners/{learner_id}/classrooms/{sid}/resume")
+    def resume_room(learner_id:UUID,sid:UUID,response:Response,fid:UUID=Depends(guardian)):
+        from main import classroom_path,cookie_name
+        token=secrets.token_urlsafe(32)
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            row=db.execute("""UPDATE classrooms SET browser_token_hash=%s WHERE session_id=%s
+                AND learner_id=%s AND expires_at>now() RETURNING session_id""",(digest(token),sid,learner_id)).fetchone()
+            if not row:
+                raise HTTPException(404,"Classroom missing or expired.")
+            room=database._snapshot(db,sid,token)
+        response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
+                            httponly=True,samesite="lax",secure=pilot)
+        return room
+
     @router.put("/learners/{learner_id}/media-consent")
     def media_consent(learner_id:UUID,body:MediaConsent,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
@@ -215,4 +239,6 @@ def install_family(app, database, require_editor, pilot):
     install_family_library(router,database,guardian)
     from family_media import install_family_media
     install_family_media(router,database,guardian,pilot)
+    from family_authoring import install_family_authoring
+    install_family_authoring(router,database,guardian)
     app.include_router(router)

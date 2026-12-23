@@ -279,6 +279,17 @@ function App() {
 
   function speak() {
     const asset = room?.activity?.audio_asset_id;
+    if (room?.course.course_id.startsWith('family-')&&room.activity?.id&&displayedPrompt) {
+      stopPlayback();
+      const clip=new Audio('/api/classrooms/'+encodeURIComponent(room.session_id)+'/narration/'+encodeURIComponent(room.activity.id));
+      playback.current=clip;
+      clip.onplay=()=>{if(playback.current===clip)setAudioPlaying(true);};
+      clip.onended=()=>{if(playback.current===clip)stopPlayback();};
+      const fallback=()=>{if(playback.current===clip){stopPlayback();speakLocal();}};
+      clip.onerror=fallback;
+      void clip.play().catch(fallback);
+      return;
+    }
     if (room && asset && /^[a-z0-9-]+$/i.test(asset)) {
       window.speechSynthesis?.cancel();
       stopPlayback();
@@ -289,12 +300,19 @@ function App() {
       void clip.play().catch(()=>{if (playback.current === clip) {stopPlayback();setStatus('英语音频暂时无法播放，请看屏幕上的提示。');}});
       return;
     }
+    speakLocal();
+  }
+  function speakLocal() {
     const voice = window.speechSynthesis?.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
     if (!voice || !displayedPrompt) {setStatus('本机暂未提供英语语音，仍可看屏幕上的英语提示。'); return;}
     const line = new SpeechSynthesisUtterance(displayedPrompt);
     line.voice = voice; line.rate = .82;
+    line.onstart=()=>setAudioPlaying(true);line.onend=()=>setAudioPlaying(false);line.onerror=()=>setAudioPlaying(false);
     window.speechSynthesis.cancel(); window.speechSynthesis.speak(line);
   }
+  useEffect(()=>{
+    if(room?.course.course_id.startsWith('family-')&&room.phase!=='done'&&displayedPrompt&&!document.hidden) speak();
+  },[room?.session_id,room?.phase]);
 
   async function enableCamera() {
     if (!room || cameraRequested.current || pending.current) return;
@@ -415,8 +433,9 @@ function App() {
         {room.feedback&&<p className="status" role="status">{room.feedback}</p>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
-        {room.phase === 'done' && pilot === false && <button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
-        {room.phase === 'done' && pilot === false && <button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
+        {room.phase === 'done' && room.course.course_id.startsWith('family-')&&<a className="secondary" href="?mode=family&tab=learning">回家长端查看学习记录</a>}
+        {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
+        {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}

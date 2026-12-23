@@ -8,6 +8,7 @@ type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean};
 type Catalog={course_id:string;title:string;version:number};
+type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;resumable:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
 type Progress={competencies:Competency[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
@@ -40,17 +41,26 @@ export function Family() {
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
   const [adding,setAdding]=useState(false);
-  const [activeTab,setActiveTab]=useState<FamilyTab>('textbooks');
+  const [activeTab,setActiveTab]=useState<FamilyTab>(()=>new URLSearchParams(location.search).get('tab')==='learning'?'learning':'textbooks');
+  const [recent,setRecent]=useState<{id:string;rooms:RecentRoom[]}|null>(null);
   const learner=learners?.find(x=>x.id===selected);
   const data=progress?.id===selected?progress?.data:undefined;
   async function load(){
     const rows=await familyRequest<{learners:Learner[]}>('family/learners');
-    const available=await familyRequest<Catalog[]>('courses');
+    const available=await familyRequest<Catalog[]>('family/courses');
     setLearners(rows.learners);setCourses(available);
     setSelected(current=>rows.learners.some(x=>x.id===current)?current:rows.learners[0]?.id||'');
     setCourse(current=>available.some(x=>x.course_id===current)?current:available[0]?.course_id||'');
   }
   useEffect(()=>{void load().catch(()=>{});},[]);
+  useEffect(()=>{
+    if(!selected)return;
+    let live=true;
+    void familyRequest<{rooms:RecentRoom[]}>('family/learners/'+selected+'/classrooms').then(r=>{
+      if(live)setRecent({id:selected,rooms:r.rooms});
+    }).catch(()=>{if(live)setRecent(null);});
+    return()=>{live=false;};
+  },[selected,activeTab]);
   async function run(fn:()=>Promise<void>){
     if(busy)return;
     setBusy(true);setStatus('');
@@ -76,7 +86,10 @@ export function Family() {
         {(Object.keys(familyTabs) as FamilyTab[]).map(tab=><button type="button" className="secondary" key={tab}
           aria-pressed={tab===activeTab} onClick={()=>setActiveTab(tab)}>{familyTabs[tab]}</button>)}
       </div>
-      <div hidden={activeTab!=='textbooks'}><TextbookShelf/></div>
+      <div hidden={activeTab!=='textbooks'}><TextbookShelf learners={learners} learnerId={selected}
+        onLearner={setSelected} onCreateLearner={()=>{setActiveTab('learning');setAdding(true);}}
+        onStart={async id=>{await open('family/learners/'+selected+'/classrooms',{course_id:id});}}
+        onPublished={load}/></div>
       <div hidden={activeTab!=='media'}>{activeTab==='media'&&<FamilyMedia/>}</div>
       <div hidden={activeTab!=='learning'}><div className="sfb-family-grid">
       <aside className="sfb-panel"><h2>学习档案</h2>
@@ -100,6 +113,12 @@ export function Family() {
               {!courses.length&&<option value="">暂无可用课程</option>}
               {courses.map(c=><option key={c.course_id} value={c.course_id}>{c.title} · V{c.version}</option>)}
             </select></label><button disabled={busy||!course} onClick={()=>void run(()=>open(path+'/classrooms',{course_id:course}))}>开始关联课堂</button></div>
+          </section>
+          <section className="sfb-panel"><h2>最近课堂</h2>
+            {recent?.id===selected&&recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
+              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?'已完成':r.resumable?'可以继续':'已过期'}</p>
+              {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
+            </article>):<p>还没有课堂记录。</p>}
           </section>
           <section className="sfb-panel"><div className="sfb-section-head"><div><h2>学习与复习</h2><p>未验证不等于答错；单次表现不能判定掌握。</p></div>
             <button className="secondary" disabled={busy} onClick={()=>void run(async()=>{setProgress({id:learner.id,data:await familyRequest<Progress>(path+'/progress')});})}>查看学习记录</button></div>

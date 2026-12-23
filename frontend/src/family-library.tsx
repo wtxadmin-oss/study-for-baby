@@ -1,6 +1,7 @@
 import './family-library.css';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {familyRequest,familyUpload} from './family-api';
+import {FamilyCourseAuthoring,type FamilyCourseProps} from './family-authoring';
 
 type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web'};
 type SavedTextbook=Textbook&{id:string;created_at:string};
@@ -40,7 +41,7 @@ function TextbookInfo({book}:{book:Textbook}) {
     </a>}
   </div>;
 }
-function TextbookShelf() {
+function TextbookShelf(props:FamilyCourseProps) {
   const [books,setBooks]=useState<SavedTextbook[]>([]);
   const [available,setAvailable]=useState<boolean|null>(null);
   const [loaded,setLoaded]=useState(false);
@@ -117,6 +118,7 @@ function TextbookShelf() {
         <button className="secondary sfb-library-remove" disabled={working} onClick={()=>remove(book)}>移除教材</button>
       </article>)}</div>
     </section>
+    <FamilyCourseAuthoring books={books} {...props}/>
   </section>;
 }
 
