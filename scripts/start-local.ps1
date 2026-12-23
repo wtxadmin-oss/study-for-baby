@@ -50,6 +50,7 @@ $variables = @{
     PGPASSWORD = (Import-Clixml -LiteralPath $credentialFile).GetNetworkCredential().Password
     STUDY_EDITOR_KEY = $editor.GetNetworkCredential().Password
     STUDY_WEB_SEARCH_URL = $null
+    STUDY_OPEN_LIBRARY_SEARCH = '1'
     STUDY_WEB_SEARCH_KEY = $null
     STUDY_QWEN_SEARCH_KEY = $null
     STUDY_VOLCENGINE_SPEECH_API_KEY = $null

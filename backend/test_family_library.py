@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 import knowledge_web
+import textbook_bibliography
 from family_library import discover, safe_url
 from main import create_app
 from test_main import database, HEADERS
@@ -58,3 +59,18 @@ def test_family_private_shelf_discovery_receipt_and_expiration(database,monkeypa
     with database.transaction() as db:
         db.execute("UPDATE family_textbook_candidates SET expires_at=now()")
     assert a.post(root+"/textbooks",json=receipt).status_code==404
+
+
+def test_live_bibliography_does_not_claim_unverified_edition(monkeypatch):
+    monkeypatch.setattr(knowledge_web,"web_available",lambda:False)
+    monkeypatch.setattr(textbook_bibliography,"available",lambda:True)
+    monkeypatch.setattr(textbook_bibliography,"search",lambda *_:[
+        {"title":"Power Up Level 1 Pupil's Book","url":"https://openlibrary.org/works/OL123W","publishers":["Cambridge University Press"]},
+        {"title":"Power Up Level 2 Pupil's Book","url":"https://openlibrary.org/works/OL124W","publishers":["Cambridge"]},
+        {"title":"Power Up Level 1","url":"https://openlibrary.org/works/OL125W","publishers":["Other"]}])
+    found,method=discover("Power Up Level 1")
+    assert method=="bibliography"
+    assert [b.source_kind for b in found]==["publisher","publisher","web"]
+    assert found[-1].edition=="未核实" and found[-1].study_topics==[]
+    found,method=discover("Power Up original Level 1")
+    assert method=="catalog" and len(found)==1

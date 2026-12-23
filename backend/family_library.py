@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 import knowledge_web
+import textbook_bibliography
 
 
 class Discovery(BaseModel):
@@ -132,6 +133,32 @@ def discover(raw: str) -> tuple[list[Textbook],str]:
         if found:
             return found,"web"
     fallback=[item for item in CATALOG if (not edition or item.edition==edition) and (not level or item.level==level)] if pu else []
+    if textbook_bibliography.available():
+        try:
+            title=("Power Up"+(" Level "+level if level else "")) if pu else query
+            rows=textbook_bibliography.search(title,"Cambridge" if pu else None)
+            results=[]
+            for row in rows:
+                name=row["title"]
+                if pu and (not re.search(r"power[ _-]*up",name,re.I)
+                           or not any("cambridge" in p.lower() for p in row["publishers"])):
+                    continue
+                found_level=re.search(r"\blevel\s*([1-6])\b",name,re.I)
+                detected_level=found_level[1] if found_level else "未核实"
+                detected_edition=("second" if re.search(r"second|2nd",name,re.I) else
+                                  "original" if re.search(r"first|1st|original",name,re.I) else "未核实")
+                if pu and ((level and level!=detected_level) or (edition and edition!=detected_edition)):
+                    continue
+                results.append(Textbook(title=name,edition=detected_edition,level=detected_level,
+                    source_kind="web",source_url=row["url"],
+                    summary="Open Library 实时书目记录，未核实具体版本全文或单元内容。"))
+            if results:
+                # Keep separately verified official publisher links first.
+                return (fallback+results)[:8],"bibliography"
+            if not fallback:
+                return [],"bibliography"
+        except (OSError,ValueError,TypeError,AttributeError,KeyError):
+            pass
     return fallback,"catalog" if fallback else "unavailable"
 
 
@@ -141,7 +168,7 @@ def install_family_library(router: APIRouter,database,guardian) -> None:
         with database.transaction() as db:
             rows=db.execute(f"""SELECT {COLUMNS} FROM family_textbooks WHERE family_id=%s
                                 ORDER BY created_at DESC,id LIMIT 100""",(fid,)).fetchall()
-        return {"textbooks":rows,"search_available":knowledge_web.web_available()}
+        return {"textbooks":rows,"search_available":knowledge_web.web_available() or textbook_bibliography.available()}
 
     @router.post("/library/discover")
     def discover_books(body: Discovery,fid: UUID=Depends(guardian)):

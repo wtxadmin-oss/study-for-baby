@@ -6,10 +6,11 @@ import {FamilyCourseAuthoring,type FamilyCourseProps} from './family-authoring';
 type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web'};
 type SavedTextbook=Textbook&{id:string;created_at:string};
 type Candidate=Textbook&{receipt:string};
-type Method='web'|'catalog'|'unavailable';
+type Method='web'|'bibliography'|'catalog'|'unavailable';
 type Discovery={candidates:Candidate[];method:Method};
 const methodText={
   web:'本次来源：实时联网检索。请点开来源核对版本。',
+  bibliography:'本次来源：Open Library 实时书目检索；已整理的出版社链接优先展示。书目不是教材全文，请核对版本后保存。',
   catalog:'本次来源：已整理的出版社教材目录；没有使用实时联网结果。',
   unavailable:'现在无法联网，也没有匹配的已整理目录。可换个书名，稍后再试。',
 };
