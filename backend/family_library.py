@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import knowledge_web
 import textbook_bibliography
+from family_objectives import with_objectives
 
 
 class Discovery(BaseModel):
@@ -168,7 +169,7 @@ def install_family_library(router: APIRouter,database,guardian) -> None:
         with database.transaction() as db:
             rows=db.execute(f"""SELECT {COLUMNS} FROM family_textbooks WHERE family_id=%s
                                 ORDER BY created_at DESC,id LIMIT 100""",(fid,)).fetchall()
-        return {"textbooks":rows,"search_available":knowledge_web.web_available() or textbook_bibliography.available()}
+        return {"textbooks":[with_objectives(row) for row in rows],"search_available":knowledge_web.web_available() or textbook_bibliography.available()}
 
     @router.post("/library/discover")
     def discover_books(body: Discovery,fid: UUID=Depends(guardian)):
@@ -194,12 +195,13 @@ def install_family_library(router: APIRouter,database,guardian) -> None:
             if not row:
                 raise HTTPException(404,"Discovery result is missing or expired. Search again.")
             item=Textbook.model_validate(row["candidate"])
-            return db.execute(f"""INSERT INTO family_textbooks
+            saved=db.execute(f"""INSERT INTO family_textbooks
                 (id,family_id,title,edition,level,source_url,summary,source_kind,study_topics)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(family_id,source_url) DO UPDATE SET source_url=EXCLUDED.source_url RETURNING {COLUMNS}""",
                 (uuid4(),fid,item.title,item.edition,item.level,item.source_url,item.summary,item.source_kind,
                  item.study_topics)).fetchone()
+            return with_objectives(saved)
 
     @router.delete("/library/textbooks/{book_id}")
     def delete_book(book_id: UUID,fid: UUID=Depends(guardian)):

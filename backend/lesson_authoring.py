@@ -58,7 +58,7 @@ def request_plan(config, payload):
          "approved knowledge IDs, include the target English word in each short prompt, and total duration*60 seconds. "
          "Feedback and review suggestions are for teacher review only. No URLs, markup or personal information."},
         {"role":"user","content":json.dumps(payload,ensure_ascii=False)}]}
-    if url.startswith("https://dashscope.aliyuncs.com/"):
+    if ai_draft.qwen_compatible(url):
         body["enable_thinking"]=False
         body["response_format"]={"type":"json_object"}
     data,_,_=_request(url,"application/json",{"Content-Type":"application/json","Authorization":f"Bearer {key}"},

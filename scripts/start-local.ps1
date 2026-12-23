@@ -4,7 +4,7 @@ param(
     [ValidateRange(1024,65535)][int]$ApiPort = 8000,
     [switch]$ShowEditorKey,
     [switch]$ShowReviewerKey,
-    [switch]$UsePersonalQwen
+    [switch]$UseTokenPlanPrototype
 )
 $ErrorActionPreference = 'Stop'
 $backend = Join-Path $PSScriptRoot '..\backend'
@@ -58,6 +58,7 @@ $variables = @{
     STUDY_DRAFT_MODEL_URL = $null
     STUDY_DRAFT_MODEL_ID = $null
     STUDY_DRAFT_MODEL_KEY = $null
+    STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE = $null
     STUDY_REVIEWER_KEY = $reviewer.GetNetworkCredential().Password
     STUDY_REQUIRE_REVIEW = '1'
     STUDY_MEDIA_SPEECH_URL=$null
@@ -100,16 +101,18 @@ if (Test-Path -LiteralPath $personalConfig -PathType Leaf) {
         $variables.STUDY_DRAFT_MODEL_KEY=([pscredential]::new('model',$p.ModelKey)).GetNetworkCredential().Password
     }
 }
-# This personal application may use the owner's explicitly configured Qwen key.
-# Never send an inherited company model credential to another endpoint.
-$qwenKey=[Environment]::GetEnvironmentVariable('DASHSCOPE_API_KEY','User')
-if ($UsePersonalQwen -and $qwenKey -and -not $qwenKey.StartsWith('sk-sp-')) {
-    $variables.STUDY_QWEN_SEARCH_KEY=$qwenKey
-    if (-not $variables.STUDY_DRAFT_MODEL_KEY) {
-        $variables.STUDY_DRAFT_MODEL_URL='https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
-        $variables.STUDY_DRAFT_MODEL_ID='qwen3.7-plus'
-        $variables.STUDY_DRAFT_MODEL_KEY=$qwenKey
+# Owner's explicitly selected local, loopback-only prototype. No ordinary
+# pay-as-you-go fallback and no public deployment with a subscription key.
+if ($UseTokenPlanPrototype) {
+    $qwenKey=[Environment]::GetEnvironmentVariable('DASHSCOPE_TOKEN_PLAN_API_KEY','User')
+    if (-not $qwenKey -or -not $qwenKey.StartsWith('sk-sp-')) {
+        throw 'Personal Token Plan credential has not been configured.'
     }
+    $variables.STUDY_QWEN_SEARCH_KEY=$null
+    $variables.STUDY_DRAFT_MODEL_URL='https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions'
+    $variables.STUDY_DRAFT_MODEL_ID='qwen3.7-plus'
+    $variables.STUDY_DRAFT_MODEL_KEY=$qwenKey
+    $variables.STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE='1'
 }
 $qwenKey=$null
 $variables.STUDY_VOLCENGINE_SPEECH_API_KEY=[Environment]::GetEnvironmentVariable('STUDY_VOLCENGINE_SPEECH_API_KEY','User')

@@ -1,10 +1,10 @@
 import './family-library.css';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {familyRequest,familyUpload} from './family-api';
-import {FamilyCourseAuthoring,type FamilyCourseProps} from './family-authoring';
+import {FamilyCourseAuthoring,type FamilyCourseProps,type UnitObjective} from './family-authoring';
 
 type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web'};
-type SavedTextbook=Textbook&{id:string;created_at:string};
+type SavedTextbook=Textbook&{id:string;created_at:string;unit_objectives?:UnitObjective[]};
 type Candidate=Textbook&{receipt:string};
 type Method='web'|'bibliography'|'catalog'|'unavailable';
 type Discovery={candidates:Candidate[];method:Method};

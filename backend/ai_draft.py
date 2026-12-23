@@ -21,12 +21,21 @@ def _configuration():
     key = os.getenv("STUDY_DRAFT_MODEL_KEY", "")
     try:
         parts = urlsplit(url)
+        if key.startswith("sk-sp-") and (
+                parts.hostname!="token-plan.cn-beijing.maas.aliyuncs.com"
+                or os.getenv("STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE")!="1"
+                or os.getenv("STUDY_PILOT_MODE")=="1"):
+            return None
         if parts.scheme == "https" and parts.hostname and not (
                 parts.username or parts.password or parts.query or parts.fragment) and model and key:
             return url, model, key
     except ValueError:
         pass
     return None
+
+
+def qwen_compatible(url: str) -> bool:
+    return urlsplit(url).hostname in {"dashscope.aliyuncs.com","token-plan.cn-beijing.maas.aliyuncs.com"}
 
 
 def available():

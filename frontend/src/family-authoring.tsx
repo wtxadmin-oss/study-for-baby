@@ -1,13 +1,14 @@
 import {useEffect,useState} from 'react';
 import {familyRequest} from './family-api';
 
-type Book={id:string;title:string;edition:string;level:string;study_topics?:string[]};
 type Target='ball'|'car'|'red'|'book'|'pencil';
 const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔'};
+export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[]};
+type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type Source={title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string};
 type Media={id:string;name:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
-  request:{source:Source;target:Target};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
+  request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
 export type FamilyCourseProps={learners:{id:string;label:string}[];learnerId:string;onLearner:(id:string)=>void;
   onCreateLearner:()=>void;onStart:(courseId:string)=>Promise<void>;onPublished:()=>Promise<void>};
 
@@ -24,6 +25,14 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const book=books.find(item=>item.id===bookId)||books[0];
+  const selectedUnit=book?.unit_objectives?.find(item=>String(item.index)===unit);
+  const curated=sourceMode==="book"&&unit!=='';
+  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).map(([id,label])=>({
+    id:id as Target,label,description:'自主补充练习：辨认此单词及其图片，不声称覆盖教材课程。'}));
+  const chosen=goals.find(item=>item.id===target)||goals[0];
+  useEffect(()=>{
+    setUnit(sourceMode==="media"?'':book?.unit_objectives?.length?String(book.unit_objectives[0].index):'unverified');
+  },[book?.id,sourceMode]);
   async function refresh(){
     const result=await familyRequest<{available:boolean;jobs:Job[]}>(root);
     setAvailable(result.available);setJobs(result.jobs);
@@ -48,26 +57,34 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
     }finally{setBusy(false);}
   }
   return <section className="sfb-shelf" aria-label="家庭专属课程">
-    <div className="sfb-section-head"><div><h3>为孩子生成小课</h3><p>选择教材来源和练习目标，AI 编排课堂。确认后仅当前家庭可学习。</p></div></div>
+    <div className="sfb-section-head"><div><h3>为孩子生成小课</h3><p>选择教材和单元，按单元主题准备对应的互动目标；确认后仅当前家庭可学习。</p></div></div>
     <label>课程来源<select value={sourceMode} onChange={e=>{setSourceMode(e.target.value as "book"|"media");setUnit('');}}>
       <option value="book">网上找到的教材</option><option value="media">我上传的媒体</option></select></label>
-    {(sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
+    {(sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();
+      if(!chosen)return;
+      const mode=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('data-mode')==='template'?'template':'ai';
+      void run(async()=>{
       const source=sourceMode==="book"?{book_id:book?.id,topic_index:unit===''?null:Number(unit)}:{media_id:material?.id};
-      await familyRequest(root,'POST',{request_id:crypto.randomUUID(),...source,target});await refresh();
+      await familyRequest(root,'POST',{request_id:crypto.randomUUID(),...source,target:chosen.id,mode});await refresh();
     });}}>
       {sourceMode==="book"&&book?<><label>教材<select value={book.id} onChange={e=>{setBookId(e.target.value);setUnit('');}}>
         {books.map(b=><option key={b.id} value={b.id}>{b.title} · {b.edition} · {b.level}</option>)}</select></label>
       <label>参考单元<select value={unit} onChange={e=>setUnit(e.target.value)}>
+        {!book.study_topics?.length&&<option value="unverified">尚未核实教材单元</option>}
         <option value="">自主补充练习（不声称对应教材单元）</option>
         {book.study_topics?.map((topic,i)=><option key={i} value={i}>{topic}</option>)}</select></label></>:
         <><label>私有素材<select value={material?.id||''} onChange={e=>setMediaId(e.target.value)}>
           {media.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
           <small>选择与素材对应的练习目标。原视频、音频和文件名不会上传给模型，暂不自动解析媒体内容。</small></>}
-      <label>本节练习目标<select value={target} onChange={e=>setTarget(e.target.value as Target)}>
-        {Object.entries(targets).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-      <small>当前支持已准备插画的 5 个词汇目标。教材目录只是参考，不复制课本或假称已读完整教材。</small>
-      <button disabled={busy||available!==true}>生成互动课程</button>
-      {available===false&&<small>当前模型尚未启用。</small>}
+      {curated&&<p><strong>本单元课程目标：</strong>{selectedUnit?.topic??'暂未核实'}</p>}
+      <label>{curated?'本节练习目标':'自主补充练习目标'}<select value={chosen?.id||''} onChange={e=>setTarget(e.target.value as Target)} disabled={!chosen}>
+        {goals.length?goals.map(goal=><option key={goal.id} value={goal.id}>{goal.label}</option>):<option value="">暂未配置对应互动目标</option>}</select></label>
+      {chosen?<small>{chosen.description}{curated?' 这是单元主题下已配备素材的一部分练习目标，不代表整单元已覆盖。':''}</small>:
+        <small>暂无与该单元匹配的已核实互动活动，不能随机套用其他目标。</small>}
+      {!curated&&sourceMode==="book"&&<small>此模式是自主补充练习，尚未与教材单元建立对应关系。</small>}
+      <button data-mode="ai" disabled={busy||!chosen||available!==true}>生成互动课程</button>
+      {available===false&&<><small>AI 编课模型尚未配置，可先用课程模板体验真实课堂。</small>
+        <button data-mode="template" className="secondary" disabled={busy||!chosen}>使用标准课程模板</button></>}
     </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>}
     {error&&<p role="status" className="sfb-alert">{error}</p>}
     {jobs.map(job=><article className="sfb-book" key={job.id}>
@@ -75,7 +92,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
         <h3>{job.result?.draft.title||targets[job.request.target]}</h3>
         <p>{job.request.source.title} · {job.request.source.edition} · {job.request.source.level}</p>
         <p>{job.request.source.topic||'自主补充练习'}</p>
-        <small>{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'AI 正在编课':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
+        <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
           <p>教师配音：{job.result.voice_ready}/{job.result.voice_total}，缺失时用设备语音或屏幕提示。</p>
           {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看参考来源</a>}</details>}

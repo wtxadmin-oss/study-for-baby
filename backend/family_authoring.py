@@ -13,6 +13,7 @@ import lesson_authoring
 from authoring_queue import AuthoringQueue, PUBLIC
 from curriculum import Draft, definition, validate_course_template
 from knowledge_web import _request
+from family_objectives import GOALS,unit_objectives
 
 Target = Literal["ball", "car", "red", "book", "pencil"]
 TOPICS = {
@@ -31,6 +32,7 @@ class FamilyBrief(BaseModel):
     media_id: UUID | None=None
     target: Target
     topic_index: int | None=Field(default=None,ge=0,le=100)
+    mode: Literal["ai","template"]="ai"
 
     @model_validator(mode="after")
     def one_source(self):
@@ -50,13 +52,14 @@ def request_family_plan(target:str,source:dict) -> FamilyPlan:
     if not config:
         raise HTTPException(503,"A drafting model is not configured.")
     url,model,key=config
-    body={"model":model,"max_tokens":160,"messages":[
+    body={"model":model,"max_tokens":384,"messages":[
         {"role":"system","content":"Plan a short child English practice with the one specified word. "
-         "Return JSON only: {title: string, stages: [demo, picture, optional speaking, transfer]}. "
+         'Return exactly one JSON object like {"title":"Book practice","stages":["demo","picture","speaking","transfer"]}. '
+         "The stages array contains only strings, never objects. Exactly two top-level keys: title and stages. "
          "Exactly one demo first, exactly one transfer last, one or two picture stages. "
          "At most one speaking stage. Do not add content, links, or claims about the referenced textbook."},
         {"role":"user","content":json.dumps({"target":target,"reference":source},ensure_ascii=False)}]}
-    if url.startswith("https://dashscope.aliyuncs.com/"):
+    if ai_draft.qwen_compatible(url):
         body.update(enable_thinking=False,response_format={"type":"json_object"})
     raw,_,_=_request(url,"application/json",{"Content-Type":"application/json","Authorization":f"Bearer {key}"},
                      body=json.dumps(body).encode(),timeout=60)
@@ -92,7 +95,8 @@ def prepare_family(request: dict) -> dict:
     # Uploaded private media names or bytes never leave the family's storage.
     context=({"title":"Guardian-provided resource","edition":"local","level":"guardian-selected","topic":None}
              if source["source_kind"]=="private-media" else {k:source[k] for k in ("title","edition","level","topic")})
-    plan=request_family_plan(target,context)
+    plan=(FamilyPlan(title=GOALS[target]["label"],stages=["demo","picture","speaking","transfer"])
+          if request.get("mode")=="template" else request_family_plan(target,context))
     stages=plan.stages
     if (not plan.title.strip() or any(ord(c)<32 or c in "<>" for c in plan.title)
             or stages[0]!="demo" or stages[-1]!="transfer" or stages.count("demo")!=1
@@ -119,6 +123,7 @@ def prepare_family(request: dict) -> dict:
     prompts={step.prompt for step in draft.workflow or []}
     voice_ready=sum(prepare_narration(prompt) for prompt in prompts)
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":target,
+            "mode":request.get("mode","ai"),
             "lesson_plan":plan.model_dump(mode="json"),"voice_ready":voice_ready,"voice_total":len(prompts)}
 
 
@@ -142,12 +147,16 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
 
     @router.post("/authoring-jobs",status_code=202)
     def enqueue(body: FamilyBrief,fid: UUID=Depends(guardian)):
-        if not ai_draft.available():
+        if body.mode=="ai" and not ai_draft.available():
             raise HTTPException(503,"Configure the personal drafting model first.")
         with database.transaction() as db:
             if body.book_id:
                 book=db.execute("SELECT * FROM family_textbooks WHERE id=%s AND family_id=%s",(body.book_id,fid)).fetchone()
                 source=source_snapshot(book,body.topic_index) if book else None
+                if book and body.topic_index is not None:
+                    choices=unit_objectives(book)[body.topic_index]["goals"]
+                    if body.target not in {goal["id"] for goal in choices}:
+                        raise HTTPException(422,"The selected goal is not supported for this syllabus unit.")
             else:
                 media=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s",(body.media_id,fid)).fetchone()
                 source=media_snapshot(media) if media else None
@@ -155,6 +164,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
             raise HTTPException(404,"Family source not found.")
         request={"course_id":"family-"+body.request_id.hex,"target":body.target,
                  "source":source}
+        if body.mode=="template":
+            request["mode"]="template"
         return queue.enqueue(body.request_id,request,fid)
 
     @router.get("/authoring-jobs/{job_id}")
@@ -164,7 +175,12 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     @router.post("/authoring-jobs/{job_id}/retry",status_code=202)
     def retry(job_id: UUID,fid: UUID=Depends(guardian)):
         if not ai_draft.available():
-            raise HTTPException(503,"Configure the personal drafting model first.")
+            with database.transaction() as db:
+                job=db.execute("SELECT request FROM authoring_jobs WHERE id=%s AND family_id=%s",(job_id,fid)).fetchone()
+            if not job:
+                raise HTTPException(404,"Authoring job not found.")
+            if job["request"].get("mode")!="template":
+                raise HTTPException(503,"Configure the personal drafting model first.")
         return queue.retry(job_id,fid)
 
     @router.post("/authoring-jobs/{job_id}/approve")

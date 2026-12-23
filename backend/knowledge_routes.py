@@ -250,7 +250,7 @@ def install_knowledge(app, database, require_editor):
         return jobs.retry(job_id)
 
     def process_authoring():
-        job=jobs.claim()
+        job=jobs.claim(allow_model=ai_draft.available())
         if not job:
             return
         try:
@@ -274,7 +274,7 @@ def install_knowledge(app, database, require_editor):
 
     @app.on_event("startup")
     async def start_authoring_worker():
-        app.state.authoring_worker=asyncio.create_task(authoring_worker()) if ai_draft.available() else None
+        app.state.authoring_worker=asyncio.create_task(authoring_worker())
 
     @app.on_event("shutdown")
     async def stop_authoring_worker():

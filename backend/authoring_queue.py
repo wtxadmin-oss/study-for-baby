@@ -49,15 +49,16 @@ class AuthoringQueue:
                 raise HTTPException(409,"Job not eligible for retry.")
             return row
 
-    def claim(self):
+    def claim(self,allow_model=True):
         with self.db.transaction() as conn:
             conn.execute("""UPDATE authoring_jobs SET status='failed',error='Worker expired; retry explicitly.',
                 lease_until=NULL,updated_at=now() WHERE status='running' AND lease_until<=now()""")
             return conn.execute("""UPDATE authoring_jobs SET status='running',attempt=attempt+1,
                 lease_until=now()+interval '5 minutes',updated_at=now()
-                WHERE id=(SELECT id FROM authoring_jobs WHERE status='queued' ORDER BY updated_at,id
+                WHERE id=(SELECT id FROM authoring_jobs WHERE status='queued'
+                          AND (%s OR (family_id IS NOT NULL AND request->>'mode'='template')) ORDER BY updated_at,id
                           LIMIT 1 FOR UPDATE SKIP LOCKED)
-                RETURNING id,attempt,request,family_id""").fetchone()
+                RETURNING id,attempt,request,family_id""",(allow_model,)).fetchone()
 
     def succeed(self, job, response, entry_ids):
         with self.db.transaction() as conn:

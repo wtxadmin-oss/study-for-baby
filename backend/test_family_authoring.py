@@ -23,9 +23,12 @@ def test_private_course_source_snapshot_and_classroom(database,monkeypatch):
     root="/api/family"
     discovery=a.post(root+"/library/discover",json={"query":"Power Up original Level 1"}).json()
     book=a.post(root+"/library/textbooks",json={"receipt":discovery["candidates"][0]["receipt"]}).json()
+    assert [g["id"] for g in book["unit_objectives"][0]["goals"]]==["book","pencil"]
+    assert [g["id"] for g in book["unit_objectives"][1]["goals"]]==["ball","car"]
     body={"request_id":str(uuid4()),"book_id":book["id"],"target":"book","topic_index":0}
     path=root+"/authoring-jobs"
     assert b.post(path,json=body).status_code==404
+    assert a.post(path,json={**body,"target":"ball"}).status_code==422
     request=a.post(path,json=body)
     assert request.status_code==202,request.text
     assert a.post(path,json=body).json()==request.json()
@@ -89,6 +92,44 @@ def test_narration_requires_final_event():
     with pytest.raises(ValueError):
         decode_stream(event)
     assert decode_stream(event+b'\n{"event":"final","is_final":true}')==audio
+
+
+def test_verified_unit_template_without_model(database,monkeypatch):
+    monkeypatch.setattr(knowledge_web,"web_available",lambda:False)
+    monkeypatch.setattr(ai_draft,"_configuration",lambda:None)
+    a=guardian_client(database)
+    root="/api/family"
+    search=a.post(root+"/library/discover",json={"query":"Power Up original Level 1"}).json()
+    book=a.post(root+"/library/textbooks",json={"receipt":search["candidates"][0]["receipt"]}).json()
+    row={"request_id":str(uuid4()),"book_id":book["id"],"topic_index":1,"target":"ball"}
+    path=root+"/authoring-jobs"
+    assert a.post(path,json=row).status_code==503
+    assert a.post(path,json={**row,"mode":"template","target":"book"}).status_code==422
+    assert a.post(path,json={**row,"mode":"template"}).status_code==202
+    queue=AuthoringQueue(database)
+    job=queue.claim(allow_model=False)
+    assert job["request"]["mode"]=="template"
+    result=prepare_family(job["request"])
+    assert result["mode"]=="template" and result["target"]=="ball"
+    assert result["draft"]["workflow"][1]["competency_id"]=="48ce3822-2790-4bf8-8612-0ca113540011"
+    queue.succeed(job,result,[])
+    assert a.post(path+"/"+row["request_id"]+"/approve").status_code==200
+
+
+def test_token_plan_is_explicit_local_only(monkeypatch):
+    monkeypatch.setenv("STUDY_DRAFT_MODEL_KEY","sk-sp-fixture")
+    monkeypatch.setenv("STUDY_DRAFT_MODEL_ID","qwen3.7-plus")
+    monkeypatch.setenv("STUDY_DRAFT_MODEL_URL","https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")
+    monkeypatch.delenv("STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE",raising=False)
+    monkeypatch.delenv("STUDY_PILOT_MODE",raising=False)
+    assert not ai_draft.available()
+    monkeypatch.setenv("STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE","1")
+    assert ai_draft.available()
+    monkeypatch.setenv("STUDY_PILOT_MODE","1")
+    assert not ai_draft.available()
+    monkeypatch.delenv("STUDY_PILOT_MODE")
+    monkeypatch.setenv("STUDY_DRAFT_MODEL_URL","https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
+    assert not ai_draft.available()
 
 
 def test_private_media_reference_never_sent_to_model(database,monkeypatch):
