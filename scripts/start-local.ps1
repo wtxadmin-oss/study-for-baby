@@ -55,6 +55,7 @@ $variables = @{
     STUDY_QWEN_SEARCH_KEY = $null
     STUDY_VOLCENGINE_SPEECH_API_KEY = $null
     STUDY_TTS_STORAGE = 'E:\study-for-baby-knowledge\narration'
+    STUDY_READING_STORAGE = 'E:\study-for-baby-knowledge\open-readers'
     STUDY_DRAFT_MODEL_URL = $null
     STUDY_DRAFT_MODEL_ID = $null
     STUDY_DRAFT_MODEL_KEY = $null

@@ -19,7 +19,7 @@ def test_teacher_only_dashboard_has_real_counts_and_no_secrets(database,monkeypa
     assert response.status_code==200,response.text
     status=response.json()
     assert status["counts"]["courses"]==1
-    assert status["counts"]["approved_entries"]==11
+    assert status["counts"]["approved_entries"]==19
     assert status["counts"]["families"]==0
     assert status["policy"]["reviewer_configured"]
     assert "fixture-secret" not in response.text

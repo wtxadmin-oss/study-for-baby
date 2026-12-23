@@ -1,11 +1,12 @@
 import {useEffect,useState} from 'react';
 import {familyRequest} from './family-api';
 
-type Target='ball'|'car'|'red'|'book'|'pencil';
-const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔'};
-export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[]};
+type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading';
+const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔',
+  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习'};
+export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
-type Source={title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string};
+type Source={title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -27,7 +28,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   const book=books.find(item=>item.id===bookId)||books[0];
   const selectedUnit=book?.unit_objectives?.find(item=>String(item.index)===unit);
   const curated=sourceMode==="book"&&unit!=='';
-  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).map(([id,label])=>({
+  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading').map(([id,label])=>({
     id:id as Target,label,description:'自主补充练习：辨认此单词及其图片，不声称覆盖教材课程。'}));
   const chosen=goals.find(item=>item.id===target)||goals[0];
   useEffect(()=>{
@@ -57,7 +58,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
     }finally{setBusy(false);}
   }
   return <section className="sfb-shelf" aria-label="家庭专属课程">
-    <div className="sfb-section-head"><div><h3>为孩子生成小课</h3><p>选择教材和单元，按单元主题准备对应的互动目标；确认后仅当前家庭可学习。</p></div></div>
+    <div className="sfb-section-head"><div><h3>为孩子准备完整单元课堂</h3><p>有合法原书时，按原页共读、理解检查和课后练习；只有目录时，只能准备标明为补充的练习。</p></div></div>
     <label>课程来源<select value={sourceMode} onChange={e=>{setSourceMode(e.target.value as "book"|"media");setUnit('');}}>
       <option value="book">网上找到的教材</option><option value="media">我上传的媒体</option></select></label>
     {(sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();
@@ -70,19 +71,23 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
       {sourceMode==="book"&&book?<><label>教材<select value={book.id} onChange={e=>{setBookId(e.target.value);setUnit('');}}>
         {books.map(b=><option key={b.id} value={b.id}>{b.title} · {b.edition} · {b.level}</option>)}</select></label>
       <label>参考单元<select value={unit} onChange={e=>setUnit(e.target.value)}>
-        {!book.study_topics?.length&&<option value="unverified">尚未核实教材单元</option>}
+        {!book.unit_objectives?.length&&<option value="unverified">尚未核实教材单元</option>}
         <option value="">自主补充练习（不声称对应教材单元）</option>
-        {book.study_topics?.map((topic,i)=><option key={i} value={i}>{topic}</option>)}</select></label></>:
+        {book.unit_objectives?.map(item=><option key={item.index} value={item.index}>{item.topic}</option>)}</select></label></>:
         <><label>私有素材<select value={material?.id||''} onChange={e=>setMediaId(e.target.value)}>
           {media.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
           <small>选择与素材对应的练习目标。原视频、音频和文件名不会上传给模型，暂不自动解析媒体内容。</small></>}
       {curated&&<p><strong>本单元课程目标：</strong>{selectedUnit?.topic??'暂未核实'}</p>}
-      <label>{curated?'本节练习目标':'自主补充练习目标'}<select value={chosen?.id||''} onChange={e=>setTarget(e.target.value as Target)} disabled={!chosen}>
-        {goals.length?goals.map(goal=><option key={goal.id} value={goal.id}>{goal.label}</option>):<option value="">暂未配置对应互动目标</option>}</select></label>
-      {chosen?<small>{chosen.description}{curated?' 这是单元主题下已配备素材的一部分练习目标，不代表整单元已覆盖。':''}</small>:
+      {selectedUnit?.reference_note&&<small>{selectedUnit.reference_note} {selectedUnit.reference_url&&
+        <a href={selectedUnit.reference_url} target="_blank" rel="noopener noreferrer">查看教学进度来源</a>}</small>}
+      {book&&/Oxford Reading Tree/i.test(book.title)&&sourceMode==='book'&&<p className="sfb-alert">尚未取得原书。<a href="https://home.oxfordowl.co.uk/reading/free-ebooks/" target="_blank" rel="noopener noreferrer">打开牛津官方免费电子书库（需登录）</a>。下方仅提供明确标注的补充练习，不代替原书共读。</p>}
+      {chosen?.id==='full-reading'?<p><strong>整本原书共读</strong> · 8 个正文页 + 理解检查 + 课后练习</p>:
+      <label>{curated?'单元补充练习目标':'自主补充练习目标'}<select value={chosen?.id||''} onChange={e=>setTarget(e.target.value as Target)} disabled={!chosen}>
+        {goals.length?goals.map(goal=><option key={goal.id} value={goal.id}>{goal.label}</option>):<option value="">暂未配置对应互动目标</option>}</select></label>}
+      {chosen?<small>{chosen.description}{curated&&chosen.id!=='full-reading'?' 这是单元主题下的补充练习，尚未获得原书页面。':''}</small>:
         <small>暂无与该单元匹配的已核实互动活动，不能随机套用其他目标。</small>}
       {!curated&&sourceMode==="book"&&<small>此模式是自主补充练习，尚未与教材单元建立对应关系。</small>}
-      <button data-mode="ai" disabled={busy||!chosen||available!==true}>生成互动课程</button>
+      <button data-mode="ai" disabled={busy||!chosen||available!==true}>{chosen?.id==='full-reading'?'生成整本共读课堂':'生成补充练习（不含原书）'}</button>
       {available===false&&<><small>AI 编课模型尚未配置，可先用课程模板体验真实课堂。</small>
         <button data-mode="template" className="secondary" disabled={busy||!chosen}>使用标准课程模板</button></>}
     </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>}
@@ -95,7 +100,8 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
           <p>教师配音：{job.result.voice_ready}/{job.result.voice_total}，缺失时用设备语音或屏幕提示。</p>
-          {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看参考来源</a>}</details>}
+          {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看教材书目</a>}
+          {job.result.source.curriculum_reference&&<p><a href={job.result.source.curriculum_reference.url} target="_blank" rel="noopener noreferrer">核对教学目标来源</a> · {job.result.source.curriculum_reference.note}</p>}</details>}
       </div>
       {job.status==='failed'&&job.attempt<3&&<button disabled={busy} onClick={()=>void run(async()=>{await familyRequest(root+'/'+job.id+'/retry','POST');await refresh();})}>重试生成</button>}
       {job.status==='succeeded'&&!job.course_id&&<button disabled={busy} onClick={()=>void run(async()=>{

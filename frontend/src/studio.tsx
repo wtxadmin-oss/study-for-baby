@@ -274,7 +274,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
   }
 
   const Root = embedded ? 'section' : 'main';
-  const workflowNames: Record<WorkflowKind,string>={demo:'示范',picture:'选图',letter:'字母',speaking:'跟读',vision:'摄像头找球',listening:'听音选图'};
+  const workflowNames: Record<WorkflowKind,string>={demo:'示范',picture:'选图',letter:'字母',speaking:'跟读',vision:'摄像头找球',listening:'听音选图',reading:'原书带读',comprehension:'理解检查',exercise:'课后练习'};
   const outline = draft?.workflow?.map(step=>({id:step.id,label:workflowNames[step.kind],activity:step})) ??
     (draft ? (draft.order ?? (draft.flow==='picture' ? pictureStages : (draft.flow==='full' ? ['demo','vision','picture','transfer'] as Stage[] : ['vision','picture'] as Stage[])))
       .flatMap(stage=>{const activity=draft.activities[stage];return activity?[{id:stage,label:stageLabels[stage],activity}]:[];}) : []);

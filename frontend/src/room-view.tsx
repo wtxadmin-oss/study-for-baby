@@ -47,6 +47,11 @@ function LessonImage({room,id,editorKey}: {room:Classroom;id:string;editorKey?:s
   return src ? <img src={src} alt="" style={{maxWidth:'100%',maxHeight:'14rem',objectFit:'contain'}}/> : <span>素材预览暂不可用</span>;
 }
 export function StageVisual({room,editorKey}: {room: Classroom;editorKey?:string}) {
+  if(room.activity?.kind==='reading'&&room.activity.reader_page){
+    const src='/api/classrooms/'+encodeURIComponent(room.session_id)+'/reader-page/'+room.activity.reader_page;
+    return <figure style={{margin:'12px 0',width:'100%'}}><img style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}} src={src} alt={'原书第 '+room.activity.reader_page+' 页'}/>
+      <figcaption>原书第 {room.activity.reader_page} 页 {room.activity.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption></figure>;
+  }
   const asset = isListening(room) ? null : room.activity ? room.activity.asset_id : room.phase === 'demo' ? 'soccer-ball' : null;
   return asset ? <div className="stage-asset"><LessonImage room={room} id={asset} editorKey={editorKey}/></div> : null;
 }
@@ -55,7 +60,8 @@ export function Choices({room, disabled, choose,editorKey}: {room: Classroom; di
   const options = room.activity ? room.activity.options : room.phase === 'picture' ?
     [{id:'ball',label:'球',asset_id:'soccer-ball'}, {id:'other',label:'汽车',asset_id:'car'}] :
     [{id:'other',label:'蓝色玩具卡车',asset_id:'toy-truck'}, {id:'ball',label:'红色游戏球',asset_id:'playground-ball'}];
+  const textChoice=['comprehension','exercise'].includes(room.activity?.kind||'');
   return <div className="actions">{options.map((option,index) =>
-    <button key={option.id} className="choice toy-choice" aria-label={isListening(room) ? `选择第 ${index+1} 张图` : `选择${option.label}`}
-      disabled={disabled} onClick={()=>choose(option.id)}><span aria-hidden={isListening(room) || undefined}>{room.activity?.kind === 'letter' ? option.label : <LessonImage room={room} id={option.asset_id} editorKey={editorKey}/>}</span></button>)}</div>;
+    <button key={option.id} className={textChoice?'choice':'choice toy-choice'} style={textChoice?{minWidth:0,flex:'1 1 42%',padding:'14px 12px',fontSize:'1.05rem',whiteSpace:'normal'}:undefined} aria-label={isListening(room) ? `选择第 ${index+1} 张图` : `选择${option.label}`}
+      disabled={disabled} onClick={()=>choose(option.id)}><span aria-hidden={isListening(room) || undefined}>{['letter','comprehension','exercise'].includes(room.activity?.kind||'') ? option.label : <LessonImage room={room} id={option.asset_id} editorKey={editorKey}/>}</span></button>)}</div>;
 }

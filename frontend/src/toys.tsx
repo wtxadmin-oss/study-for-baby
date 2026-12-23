@@ -38,6 +38,10 @@ export const assetLabels: Record<string,string> = {
 };
 
 export function Asset({id}: {id: string}) {
+  if (/^letter-[satpinmd]$/.test(id)) return <svg viewBox="0 0 96 96" role="img" aria-label={'字母 '+id.slice(-1)}>
+    <rect x="10" y="10" width="76" height="76" rx="18" fill="#fff2c7" stroke="#d6ad57" strokeWidth="2"/>
+    <text x="48" y="66" textAnchor="middle" fontFamily="Arial, sans-serif" fontSize="66" fontWeight="bold" fill="#1a514b">{id.slice(-1)}</text>
+  </svg>;
   if (id==='school-book'||id==='open-book') return <svg viewBox="0 0 96 96" role="img" aria-label="书">
     {id==='school-book'?<><rect x="22" y="12" width="55" height="72" rx="5" fill="#3764ce" stroke="#203a7f" strokeWidth="3"/><path d="M30 14v68" stroke="#92b7ff" strokeWidth="4"/><rect x="39" y="28" width="27" height="19" rx="3" fill="#fff3c7"/></>:
       <><path d="M48 25Q27 11 9 25v50q20-9 39 3 19-12 39-3V25Q68 11 48 25Z" fill="#fff5cc" stroke="#986539" strokeWidth="3"/><path d="M48 25v53M18 37l20 5M18 49l20 5M58 42l20-5M58 54l20-5" stroke="#b78d58" strokeWidth="3"/></>}

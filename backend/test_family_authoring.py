@@ -132,6 +132,51 @@ def test_token_plan_is_explicit_local_only(monkeypatch):
     assert not ai_draft.available()
 
 
+def test_oxford_reference_generates_letter_rounds_not_vocabulary(database,monkeypatch):
+    from family import COOKIE,digest
+    from family_objectives import OXFORD_STAGE_ONE,OXFORD_PROGRESS,unit_objectives
+    monkeypatch.setattr(ai_draft,"_configuration",lambda:None)
+    a=guardian_client(database)
+    bid=uuid4()
+    with database.transaction() as db:
+        fid=db.execute("SELECT family_id FROM family_sessions WHERE token_hash=%s",(digest(a.cookies.get(COOKIE)),)).fetchone()["family_id"]
+        db.execute("""INSERT INTO family_textbooks(id,family_id,title,edition,level,source_url,summary,source_kind,study_topics)
+                   VALUES (%s,%s,%s,'未核实','未核实',%s,'Bibliography','web','{}')""",
+                   (bid,fid,"Oxford Reading Tree: Stage 1+: Floppy's Phonics",OXFORD_STAGE_ONE))
+    book=a.get("/api/family/library").json()["textbooks"][0]
+    assert book["unit_objectives"][0]["reference_url"]==OXFORD_PROGRESS
+    assert not unit_objectives({**book,"source_url":"https://example.com/book"})
+    root="/api/family/authoring-jobs"
+    body={"request_id":str(uuid4()),"book_id":str(bid),"topic_index":0,"target":"phonics-book-1","mode":"template"}
+    assert a.post(root,json={**body,"target":"ball"}).status_code==422
+    assert a.post(root,json=body).status_code==202
+    queue=AuthoringQueue(database); job=queue.claim(allow_model=False)
+    result=prepare_family(job["request"])
+    letters=[step for step in result["draft"]["workflow"] if step["kind"]=="letter"]
+    assert len(letters)==8 and len({step["competency_id"] for step in letters})==4
+    assert result["source"]["curriculum_reference"]["url"]==OXFORD_PROGRESS
+    assert result["source"]["edition"]=="未核实"
+    queue.succeed(job,result,[])
+    approved=a.post(root+"/"+body["request_id"]+"/approve")
+    assert approved.status_code==200,approved.text
+    learner=a.post("/api/family/learners",json={"label":"Test phonics","consent":True}).json()["id"]
+    start=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":approved.json()["course_id"]})
+    assert start.status_code==201,start.text
+    room=start.json()
+    for step in result["draft"]["workflow"]:
+        kind={"demo":"continue","letter":"picture","speaking":"practice_done"}[step["kind"]]
+        event={"event_id":str(uuid4()),"activity_id":room["phase"],"step_id":"S04","kind":kind}
+        if kind=="picture":
+            event["choice"]="target"
+        r=a.post("/api/classrooms/"+room["session_id"]+"/events",json=event)
+        assert r.status_code==200,r.text
+        room=r.json()
+    assert room["phase"]=="done"
+    progress=a.get(f"/api/family/learners/{learner}/progress").json()
+    assert len(progress["competencies"])==4
+    assert all(row["correct"]==2 for row in progress["competencies"])
+
+
 def test_private_media_reference_never_sent_to_model(database,monkeypatch):
     monkeypatch.setattr(ai_draft,"_configuration",lambda:("fixture","fixture","fixture"))
     a=guardian_client(database)
@@ -157,6 +202,56 @@ def test_private_media_reference_never_sent_to_model(database,monkeypatch):
     assert result["source"]["media_id"]==str(mid)
     queue.succeed(job,result,[])
     assert a.post(route+"/"+body["request_id"]+"/approve").status_code==200
+
+
+def test_original_reader_sequence_and_page_authorization(database,monkeypatch,tmp_path):
+    import open_reading
+    from analytics import classify
+    monkeypatch.setattr(ai_draft,"_configuration",lambda:None)
+    digest="a"*64
+    monkeypatch.setattr(open_reading,"reader_file",lambda:(tmp_path/"reader.pdf",digest))
+    fixture={n:"Read together." for n in open_reading.PAGES}
+    fixture.update({4:"My sister is asleep.",6:"My mother and grandmother are busy.",9:"I can read to myself!"})
+    monkeypatch.setattr(open_reading,"read_pages",lambda _:fixture)
+    monkeypatch.setattr(open_reading,"render_page",lambda *_:b"fixture-png")
+    a=guardian_client(database)
+    b=guardian_client(database)
+    root="/api/family"
+    search=a.post(root+"/library/discover",json={"query":"I like to read!"}).json()
+    assert search["method"]=="open-reader"
+    book=a.post(root+"/library/textbooks",json={"receipt":search["candidates"][0]["receipt"]}).json()
+    body={"request_id":str(uuid4()),"book_id":book["id"],"topic_index":0,"target":"full-reading","mode":"template"}
+    path=root+"/authoring-jobs"
+    assert b.post(path,json=body).status_code==404
+    assert a.post(path,json=body).status_code==202
+    queue=AuthoringQueue(database)
+    job=queue.claim(allow_model=False)
+    result=prepare_family(job["request"])
+    assert result["source"]["reader_sha"]==digest
+    workflow=result["draft"]["workflow"]
+    assert [s["reader_page"] for s in workflow if s["kind"]=="reading"]==list(range(2,10))
+    assert workflow[-1]["kind"]=="exercise"
+    queue.succeed(job,result,[])
+    approved=a.post(path+"/"+body["request_id"]+"/approve")
+    assert approved.status_code==200,approved.text
+    learner=a.post(root+"/learners",json={"label":"Reading test","consent":True}).json()["id"]
+    room=a.post(root+"/learners/"+learner+"/classrooms",json={"course_id":approved.json()["course_id"]}).json()
+    sid=room["session_id"]
+    assert a.get(f"/api/classrooms/{sid}/reader-page/2").status_code==200
+    assert b.get(f"/api/classrooms/{sid}/reader-page/2").status_code==404
+    assert a.get(f"/api/classrooms/{sid}/reader-page/9").status_code==404
+    for step in workflow:
+        payload={"event_id":str(uuid4()),"step_id":"S04","activity_id":room["phase"],
+                 "kind":"continue" if step["kind"]=="reading" else "picture"}
+        if step["kind"]!="reading":
+            payload["choice"]=step["correct_option_id"]
+        response=a.post(f"/api/classrooms/{sid}/events",json=payload)
+        assert response.status_code==200,response.text
+        room=response.json()
+    assert room["phase"]=="done"
+    assert sum(e["result"]=="reading_viewed" for e in room["evidence"])==8
+    assert classify("reading_viewed")=="observation"
+    assert classify("exercise_correct")=="correct"
 
 
 def test_qwen_search_uses_metadata_and_publisher_allowlist(monkeypatch):

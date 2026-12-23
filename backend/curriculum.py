@@ -10,6 +10,7 @@ Flow = Literal["single", "full", "picture"]
 ActivityID = Literal["listening", "listening_choice", "demo", "vision", "picture", "transfer", "done"]
 LISTENING_PHASES = {"listening", "listening_choice"}
 BuiltinAsset = Literal["soccer-ball", "playground-ball", "toy-truck", "car", "school-book", "open-book", "pencil", "yellow-pencil",
+                "letter-s","letter-a","letter-t","letter-p","letter-i","letter-n","letter-m","letter-d",
                 "red-circle", "blue-circle", "red-square", "blue-square", "red-swatch"]
 PrivateAsset = Annotated[str, StringConstraints(pattern=r"^asset-[a-f0-9]{64}$")]
 Asset = BuiltinAsset | PrivateAsset
@@ -65,7 +66,11 @@ WorkflowID = Annotated[str, StringConstraints(pattern=r"^w-[a-z0-9][a-z0-9-]{0,3
 
 class WorkflowStep(Activity):
     id: WorkflowID
-    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening"]
+    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening", "reading", "comprehension", "exercise"]
+    reader_id: Literal["i-like-to-read"] | None = None
+    reader_page: int | None = Field(default=None,ge=2,le=9)
+    reader_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
+    teacher_note: Label | None = None
     target: Literal["ball"] | None = None
     competency_id: UUID | None = None
     teacher_action: Literal["wave", "show", "listen", "celebrate"] | None = None
@@ -83,13 +88,18 @@ class WorkflowStep(Activity):
             raise ValueError("Only vision steps require a supported camera target.")
         if self.id.endswith("-choice") or (self.kind == "listening" and len(self.id) > 33):
             raise ValueError("The -choice suffix is reserved; listening IDs have a 33 character maximum.")
-        scored = self.kind in {"picture", "letter", "vision", "listening"}
+        if self.kind=="reading":
+            if not (self.reader_id and self.reader_page and self.reader_sha):
+                raise ValueError("Reading requires an immutable original page reference.")
+        elif self.reader_id or self.reader_page or self.reader_sha:
+            raise ValueError("Only reading activities can reference an original page.")
+        scored = self.kind in {"picture", "letter", "vision", "listening", "comprehension", "exercise"}
         if not scored and (self.on_correct or self.on_other or self.feedback_correct or self.feedback_other):
             raise ValueError("Only scored and recognition steps have correct/other outcomes.")
         if self.kind not in {"vision", "speaking", "listening"} and (self.on_skip or self.feedback_skip):
             raise ValueError("This activity cannot be skipped.")
         ids = [option.id for option in self.options]
-        if self.kind in {"picture", "letter", "listening"}:
+        if self.kind in {"picture", "letter", "listening", "comprehension", "exercise"}:
             if len(ids) < 2 or len(set(ids)) != len(ids) or self.correct_option_id not in ids:
                 raise ValueError("A scored step requires unique choices and a valid answer.")
         elif self.options or self.correct_option_id:
@@ -118,7 +128,7 @@ class Draft(BaseModel):
         if self.workflow is not None:
             ids = [step.id for step in self.workflow]
             if (self.flow != "picture" or len(ids) != len(set(ids))
-                    or not any(step.kind in {"picture", "letter", "listening"} for step in self.workflow)):
+                      or not any(step.kind in {"picture", "letter", "listening","comprehension","exercise"} for step in self.workflow)):
                 raise ValueError("Workflow requires picture flow, unique steps and a scored activity.")
             for index,step in enumerate(self.workflow):
                 allowed={"done", *ids[index+1:]}

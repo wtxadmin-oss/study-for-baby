@@ -58,7 +58,10 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                 elif step.kind == "demo" and event.kind == "continue":
                     _no_answer(event)
                     result = "demo_viewed"
-                elif step.kind in {"picture", "letter"} and event.kind == "picture":
+                elif step.kind == "reading" and event.kind == "continue":
+                    _no_answer(event)
+                    result="reading_viewed"
+                elif step.kind in {"picture", "letter","comprehension","exercise"} and event.kind == "picture":
                     correct = _score_choice(step,event)
                     result = f"{step.kind}_{'correct' if correct else 'other'}"
                     branch = step.on_correct if correct else step.on_other

@@ -13,9 +13,9 @@ import lesson_authoring
 from authoring_queue import AuthoringQueue, PUBLIC
 from curriculum import Draft, definition, validate_course_template
 from knowledge_web import _request
-from family_objectives import GOALS,unit_objectives
+from family_objectives import GOALS,PHONICS_GROUPS,unit_objectives
 
-Target = Literal["ball", "car", "red", "book", "pencil"]
+Target = Literal["ball", "car", "red", "book", "pencil","phonics-book-1","phonics-book-2","full-reading"]
 TOPICS = {
     "ball": (["soccer-ball","car"],["playground-ball","toy-truck"],11),
     "car": (["car","soccer-ball"],["toy-truck","playground-ball"],12),
@@ -67,11 +67,15 @@ def request_family_plan(target:str,source:dict) -> FamilyPlan:
 
 
 def source_snapshot(row: dict, topic_index: int | None) -> dict:
-    topics=row["study_topics"]
-    if topic_index is not None and topic_index>=len(topics):
+    units=unit_objectives(row)
+    if topic_index is not None and topic_index>=len(units):
         raise HTTPException(422,"Select an available syllabus topic.")
     snapshot={k:row[k] for k in ("title","edition","level","source_url","source_kind","summary")}
-    snapshot["topic"]=topics[topic_index] if topic_index is not None else None
+    snapshot["topic"]=units[topic_index]["topic"] if topic_index is not None else None
+    if topic_index is not None:
+        unit=units[topic_index]
+        snapshot["curriculum_reference"]={"url":unit.get("reference_url",row["source_url"]),
+                                        "note":unit.get("reference_note","Reviewed source topic.")}
     snapshot["book_id"]=str(row["id"])
     snapshot["sha256"]=sha256(json.dumps(snapshot,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     return snapshot
@@ -85,38 +89,80 @@ def media_snapshot(row:dict) -> dict:
     return snapshot
 
 
+def _letter_activities(letter:str,foil:str,transfer_foil:str) -> dict:
+    def choice(value,key):
+        return {"id":key,"label":value,"asset_id":"letter-"+value}
+    return {"demo":{"prompt":f"Look at the letter {letter}.","asset_id":"letter-"+letter},
+            "picture":{"prompt":f"Choose the letter {letter}.","options":[choice(letter,"target"),choice(foil,"foil")],
+                       "correct_option_id":"target"},
+            "transfer":{"prompt":f"Find the letter {letter}.","options":[choice(transfer_foil,"foil"),choice(letter,"target")],
+                        "correct_option_id":"target"}}
+
+
+def _phonics_document(target:str,plan:FamilyPlan) -> dict:
+    letters=PHONICS_GROUPS[target]
+    # Four children-friendly letter rounds, max 16 activities. No scored listening
+    # or phoneme mastery without a verified pure-sound recording.
+    stages=list(dict.fromkeys(plan.stages))
+    workflow=[]
+    document=None
+    for i,letter in enumerate(letters):
+        fixed=_letter_activities(letter,letters[(i+1)%4],letters[(i+2)%4])
+        if document is None:
+            document={"title":plan.title,"flow":"picture","timeout_seconds":8,"activities":fixed}
+        competency=21+"satpinmd".index(letter)
+        for stage in stages:
+            activity=fixed.get(stage,{"prompt":"Try saying the letter shown.","asset_id":"letter-"+letter,"options":[]})
+            step={**activity,"kind":"letter" if stage in {"picture","transfer"} else stage,
+                  "id":f"w-{len(workflow)+1}-{stage}","teacher_action":"show" if stage=="demo" else "listen"}
+            if stage in {"picture","transfer"}:
+                step.update(competency_id=f"48ce3822-2790-4bf8-8612-0ca1135400{competency}",
+                            feedback_correct="Great job!",feedback_other="Let's look again.")
+            workflow.append(step)
+    document["workflow"]=workflow
+    return document
+
+
 def prepare_family(request: dict) -> dict:
     """The model proposes wording; fixed materials and the server define all answers."""
     target=request["target"]
-    pair,transfer,competency=TOPICS[target]
-    ref=f"48ce3822-2790-4bf8-8612-0ca1135400{competency}"
-    topic={"entry":{"term":target},"pair":pair,"transfer":transfer}
+    if target=="full-reading":
+        from open_reading import prepare_open_reader
+        return prepare_open_reader(request)
     source=request["source"]
     # Uploaded private media names or bytes never leave the family's storage.
     context=({"title":"Guardian-provided resource","edition":"local","level":"guardian-selected","topic":None}
              if source["source_kind"]=="private-media" else {k:source[k] for k in ("title","edition","level","topic")})
+    phonics=target in PHONICS_GROUPS
+    model_target="recognize the lowercase letters "+", ".join(PHONICS_GROUPS[target]) if phonics else target
     plan=(FamilyPlan(title=GOALS[target]["label"],stages=["demo","picture","speaking","transfer"])
-          if request.get("mode")=="template" else request_family_plan(target,context))
+          if request.get("mode")=="template" else request_family_plan(model_target,context))
     stages=plan.stages
     if (not plan.title.strip() or any(ord(c)<32 or c in "<>" for c in plan.title)
             or stages[0]!="demo" or stages[-1]!="transfer" or stages.count("demo")!=1
             or stages.count("transfer")!=1 or not 1<=stages.count("picture")<=2 or stages.count("speaking")>1):
         raise ValueError("Invalid family teaching plan.")
-    document=lesson_authoring._teacher_template(target,topic)
-    fixed=lesson_authoring._teacher_template(target,topic)["activities"]
-    document["title"]=plan.title.strip()
-    workflow=[]
-    # The model chooses the lesson structure. Only server-authored prompts and answer keys can be scored.
-    for index,stage in enumerate(stages,1):
-        activity=fixed.get(stage,{"prompt":f"Try saying {target}.","options":[]})
-        step={**activity,"kind":"picture" if stage=="transfer" else stage,
-              "id":f"w-{index}-{stage}","teacher_action":"show" if stage=="demo" else "listen"}
-        if stage in {"picture","transfer"}:
-            step["competency_id"]=ref
-            step["feedback_correct"]="Great job!"
-            step["feedback_other"]="Let's look again."
-        workflow.append(step)
-    document["workflow"]=workflow
+    if phonics:
+        document=_phonics_document(target,plan)
+    else:
+        pair,transfer,competency=TOPICS[target]
+        ref=f"48ce3822-2790-4bf8-8612-0ca1135400{competency}"
+        topic={"entry":{"term":target},"pair":pair,"transfer":transfer}
+        document=lesson_authoring._teacher_template(target,topic)
+        fixed=lesson_authoring._teacher_template(target,topic)["activities"]
+        document["title"]=plan.title.strip()
+        workflow=[]
+        # The model chooses the lesson structure. Only server-authored prompts and answer keys can be scored.
+        for index,stage in enumerate(stages,1):
+            activity=fixed.get(stage,{"prompt":f"Try saying {target}.","options":[]})
+            step={**activity,"kind":"picture" if stage=="transfer" else stage,
+                  "id":f"w-{index}-{stage}","teacher_action":"show" if stage=="demo" else "listen"}
+            if stage in {"picture","transfer"}:
+                step["competency_id"]=ref
+                step["feedback_correct"]="Great job!"
+                step["feedback_other"]="Let's look again."
+            workflow.append(step)
+        document["workflow"]=workflow
     draft=Draft.model_validate(document)
     validate_course_template(request["course_id"],draft)
     from family_narration import prepare_narration
@@ -162,6 +208,16 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                 source=media_snapshot(media) if media else None
         if source is None:
             raise HTTPException(404,"Family source not found.")
+        if (body.target in PHONICS_GROUPS or body.target=="full-reading") and body.topic_index is None:
+            raise HTTPException(422,"Select the reviewed phonics reference unit.")
+        if body.target=="full-reading":
+            from open_reading import reader_file,BOOK_URL,ATTRIBUTION
+            if source["source_url"]!=BOOK_URL:
+                raise HTTPException(422,"Original reading material is not available for this textbook.")
+            _,digest=reader_file()
+            source["reader_sha"]=digest
+            source["attribution"]=ATTRIBUTION
+            source["sha256"]=sha256(json.dumps({k:v for k,v in source.items() if k!="sha256"},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         request={"course_id":"family-"+body.request_id.hex,"target":body.target,
                  "source":source}
         if body.mode=="template":

@@ -68,7 +68,7 @@ const captions: Record<string,string> = {
 function Takeaways({room}: {room: Classroom}) {
   const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
   if(workflowEvidence.length){
-    const description:Record<string,string>={audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    const description:Record<string,string>={reading_viewed:'已跟读原书这一页（观察记录）',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
     return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       <p>单次表现不代表长期掌握。</p></section>;
@@ -395,7 +395,7 @@ function App() {
       </> : <>
         <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'} audioPlaying={audioPlaying}/><div className="class-question"><span className="class-lesson-label">{room.phase==='done' ? '我们做完啦' : '轮到你啦'}</span>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
-          <p className="prompt" lang="en">{displayedPrompt}</p>
+          <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
           <button className="secondary" onClick={speak}>播放英语</button>
         </>}
         {!displayedPrompt && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
@@ -411,7 +411,10 @@ function App() {
           {isListeningChoice(room) && <Choices room={room} disabled={busy} choose={id=>record('listening',id)}/>}
         </>}
         {room.activity?.kind === 'demo' && room.phase !== 'demo' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
-        {(room.activity?.kind === 'picture' || room.activity?.kind === 'letter') && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
+        {room.activity?.kind === 'reading' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>读完这一页，继续</button>}
+        {room.activity?.kind === 'exercise'&&<p>课后练习 · 根据故事回答</p>}
+        {room.activity?.kind === 'comprehension'&&<p>理解检查 · 想一想刚才读过的内容</p>}
+        {(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
           <SpeechPanel sessionId={room.session_id} activityId={room.activity.id} onTranscript={()=>record('practice_done')}/>

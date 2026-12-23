@@ -271,6 +271,8 @@ def create_app(store=None):
     install_family(app,database,require_editor,pilot)
     from family_narration import install_family_narration
     install_family_narration(app,database,cookie_name)
+    from open_reading import install_open_reader
+    install_open_reader(app,database,cookie_name)
     from review_routes import install_reviews
     install_reviews(app,database,require_editor)
     from assets import install_assets

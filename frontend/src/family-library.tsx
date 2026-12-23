@@ -6,11 +6,12 @@ import {FamilyCourseAuthoring,type FamilyCourseProps,type UnitObjective} from '.
 type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web'};
 type SavedTextbook=Textbook&{id:string;created_at:string;unit_objectives?:UnitObjective[]};
 type Candidate=Textbook&{receipt:string};
-type Method='web'|'bibliography'|'catalog'|'unavailable';
+type Method='web'|'bibliography'|'catalog'|'unavailable'|'open-reader';
 type Discovery={candidates:Candidate[];method:Method};
 const methodText={
   web:'本次来源：实时联网检索。请点开来源核对版本。',
   bibliography:'本次来源：Open Library 实时书目检索；已整理的出版社链接优先展示。书目不是教材全文，请核对版本后保存。',
+  'open-reader':'本次来源：开放授权原始绘本，可逐页共读，不是牛津教材的替代版本。',
   catalog:'本次来源：已整理的出版社教材目录；没有使用实时联网结果。',
   unavailable:'现在无法联网，也没有匹配的已整理目录。可换个书名，稍后再试。',
 };
@@ -78,6 +79,13 @@ function TextbookShelf(props:FamilyCourseProps) {
       setFeedback('已保存到当前家长的教材架。');
     });
   }
+  function openReader(){
+    setQuery('I like to read!');
+    void act(async()=>{
+      setFound(null);
+      setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:'I like to read!'}));
+    });
+  }
   function remove(book:SavedTextbook){
     if(!window.confirm('从家庭教材架移除「'+book.title+'」？这不会删除原教材。'))return;
     void act(async()=>{
@@ -96,6 +104,7 @@ function TextbookShelf(props:FamilyCourseProps) {
       </label>
       <button disabled={working||!query.trim()}>{working&&!found?'查找中…':'找教材'}</button>
     </form>
+    <button type="button" className="secondary" disabled={working} onClick={openReader}>试读开放授权原书</button>
     {available===false&&<small>当前未配置实时联网，会尝试查找已整理的教材目录。</small>}
     {available===true&&<small>书名或级别可能发送给联网搜索服务，请勿输入家庭隐私。</small>}
     {feedback&&<p className="sfb-alert" role="status">{feedback}</p>}

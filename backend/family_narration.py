@@ -50,7 +50,7 @@ def prepare_narration(text:str) -> bool:
     if path.is_file():
         return True
     token=os.getenv("STUDY_VOLCENGINE_SPEECH_API_KEY")
-    if not token or not 1<=len(text)<=100:
+    if not token or not 1<=len(text)<=160:
         return False
     body={"text":text,"model_id":MODEL,"enable_subtitle":False,
           "output_format":{"format":"mp3","sample_rate":24000}}

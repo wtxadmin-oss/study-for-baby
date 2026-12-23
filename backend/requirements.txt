@@ -4,6 +4,7 @@ psycopg[binary]>=3.2,<4
 
 python-multipart>=0.0.20,<1
 pypdf>=6,<8
+pypdfium2==5.16.0
 
 Pillow>=11,<14
 websockets>=14,<17

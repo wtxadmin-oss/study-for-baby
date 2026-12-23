@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import knowledge_web
 import textbook_bibliography
 from family_objectives import with_objectives
+from open_reading import BOOK_URL,ATTRIBUTION
 
 
 class Discovery(BaseModel):
@@ -50,6 +51,8 @@ CATALOG = [
              summary="剑桥官方课程范围与进度表（初版）。这是教学目录，不是教材全文。",
              study_topics=["Unit 1：用英语描述日常作息并练习询问、表达时间。"]),
 ]
+OPEN_BOOK=Textbook(title="I like to read! · 开放绘本",edition="open reader",level="1",source_kind="web",
+    source_url=BOOK_URL,summary="完整原创绘本，CC BY 3.0，可用于原页共读。"+ATTRIBUTION)
 COLUMNS="id,title,edition,level,source_url,summary,source_kind,study_topics,created_at"
 
 
@@ -126,6 +129,8 @@ def web_candidates(query: str, pu: bool, edition: str|None, level: str|None) -> 
 
 def discover(raw: str) -> tuple[list[Textbook],str]:
     query,pu,edition,level=textbook_query(raw)
+    if re.search(r"(?i)i\s+like\s+to\s+read|开放绘本",query):
+        return [OPEN_BOOK],"open-reader"
     if knowledge_web.web_available():
         try:
             found=web_candidates(query,pu,edition,level)

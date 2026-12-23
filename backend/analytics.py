@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, Query
 
-CORRECT={"listening_correct","physical_correct","picture_correct","transfer_correct"}
-INCORRECT={"listening_other","picture_other","transfer_other"}
-OBSERVATION={"demo_viewed","audio_played"}
+CORRECT={"listening_correct","physical_correct","picture_correct","transfer_correct","letter_correct","comprehension_correct","exercise_correct"}
+INCORRECT={"listening_other","picture_other","transfer_other","letter_other","comprehension_other","exercise_other"}
+OBSERVATION={"demo_viewed","audio_played","reading_viewed"}
 
 
 def classify(result):
