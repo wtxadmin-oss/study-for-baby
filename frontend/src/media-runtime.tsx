@@ -3,66 +3,115 @@ import {useEffect,useRef,useState,type RefObject} from 'react';
 export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:string;activityId:string;onTranscript?:(value:string)=>void}) {
   const [enabled,setEnabled]=useState(false);
   const [recording,setRecording]=useState(false);
+  const [capturing,setCapturing]=useState(false);
   const [dialogue,setDialogue]=useState(false);
   const [feedback,setFeedback]=useState('');
   const [waiting,setWaiting]=useState(false);
   const [text,setText]=useState('');
   const [notice,setNotice]=useState('');
   const run=useRef(0);
+  const speechRun=useRef(0);
+  const captureActive=useRef(false);
   const cleanup=useRef<()=>void>(()=>{});
   const stop=useRef<()=>void>(()=>{});
   const base='/api/classrooms/'+encodeURIComponent(sessionId)+'/media';
+  const resetCapture=()=>{
+    speechRun.current++;
+    captureActive.current=false;
+    const release=cleanup.current;
+    cleanup.current=()=>{};
+    stop.current=()=>{};
+    try{release();}catch{/* Generation has already been invalidated. */}
+  };
+  const cancelCapture=()=>{
+    resetCapture();
+    setCapturing(false);setRecording(false);
+    setNotice('录音已取消，回到课堂后可重新开始。');
+  };
   useEffect(()=>{
     let active=true;
     setEnabled(false);
     fetch(base).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean})=>{if(active)setEnabled(x.speech===true);}).catch(()=>{});
-    return ()=>{active=false;run.current++;cleanup.current();};
+    return ()=>{active=false;run.current++;resetCapture();};
   },[base]);
   useEffect(()=>{
-    setRecording(false);setNotice('');setText('');setFeedback('');setWaiting(false);
-    return ()=>{run.current++;cleanup.current();};
-  },[activityId]);
+    setCapturing(false);setRecording(false);setNotice('');setText('');setFeedback('');setWaiting(false);
+    return ()=>{run.current++;resetCapture();};
+  },[base,activityId]);
+  useEffect(()=>{
+    const pause=()=>{if(captureActive.current)cancelCapture();};
+    const onVisibility=()=>{if(document.hidden)pause();};
+    document.addEventListener('visibilitychange',onVisibility);
+    window.addEventListener('pagehide',pause);
+    return ()=>{
+      document.removeEventListener('visibilitychange',onVisibility);
+      window.removeEventListener('pagehide',pause);
+      resetCapture();
+    };
+  },[]);
   async function begin() {
+    if(captureActive.current||document.hidden)return;
     if(!window.confirm('允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
-    cleanup.current();
-    const current=++run.current;
+    if(document.hidden)return;
+    resetCapture();
+    const current=speechRun.current;
+    captureActive.current=true;
+    setCapturing(true);setNotice('正在请求麦克风权限…');
+    const live=()=>speechRun.current===current&&!document.hidden;
+    const finish=(message:string)=>{
+      if(!live())return;
+      resetCapture();
+      setCapturing(false);setRecording(false);setNotice(message);
+    };
     window.speechSynthesis?.cancel();
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
-      if(run.current!==current){stream.getTracks().forEach(t=>t.stop());return;}
+      if(!live()){stream.getTracks().forEach(t=>t.stop());return;}
       cleanup.current=()=>stream.getTracks().forEach(t=>t.stop());
       const recorder=new MediaRecorder(stream);
       const chunks:Blob[]=[];
-      recorder.ondataavailable=e=>chunks.push(e.data);
+      recorder.ondataavailable=e=>{if(live())chunks.push(e.data);};
       const release=()=>{
-        if(recorder.state!=='inactive')recorder.stop();
-        stream.getTracks().forEach(t=>t.stop());
+        try{if(recorder.state!=='inactive')recorder.stop();}
+        finally{stream.getTracks().forEach(t=>t.stop());}
       };
       stop.current=release;
       const timer=window.setTimeout(release,5000);
       cleanup.current=()=>{clearTimeout(timer);release();};
       recorder.onstop=async()=>{
         clearTimeout(timer);
-        if(run.current!==current)return;
-        setRecording(false);
-        const mime=recorder.mimeType.split(';')[0];
-        const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
-        if(run.current!==current)return;
-        if(!bytes.length||bytes.length>400000){setNotice('录音不可用，可输入文字。');return;}
-        const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+'/live');
-        cleanup.current=()=>ws.close();
-        ws.onopen=()=>{if(run.current===current)ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''))}));else ws.close();};
-        ws.onmessage=e=>{
-          if(run.current!==current)return;
-          const result=JSON.parse(e.data);
-          if(result.status==='observed'&&typeof result.observation?.text==='string'){
-            setText(result.observation.text);setNotice('这是转写建议，可以修改。');
-          } else setNotice('没有听清，不算答错。');
-        };
-        ws.onerror=()=>{if(run.current===current)setNotice('语音服务不可用，可输入文字。');};
+        stream.getTracks().forEach(t=>t.stop());
+        if(!live())return;
+        setRecording(false);setNotice('正在转写录音…');
+        try{
+          const mime=recorder.mimeType.split(';')[0];
+          const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
+          if(!live())return;
+          if(!bytes.length||bytes.length>400000){finish('录音不可用，可输入文字。');return;}
+          const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+'/live');
+          const deadline=window.setTimeout(()=>finish('语音服务响应超时，可输入文字。'),15000);
+          cleanup.current=()=>{clearTimeout(deadline);ws.close();};
+          ws.onopen=()=>{
+            if(!live()){ws.close();return;}
+            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''))}));}
+            catch{finish('语音服务不可用，可输入文字。');}
+          };
+          ws.onmessage=e=>{
+            if(!live())return;
+            try{
+              const result=JSON.parse(e.data);
+              if(result.status==='observed'&&typeof result.observation?.text==='string'){
+                setText(result.observation.text);finish('这是转写建议，可以修改。');
+              }else finish('没有听清，不算答错。');
+            }catch{finish('语音服务不可用，可输入文字。');}
+          };
+          ws.onerror=()=>finish('语音服务不可用，可输入文字。');
+          ws.onclose=()=>finish('语音服务已断开，可输入文字。');
+        }catch{finish('录音不可用，可输入文字。');}
       };
-      recorder.start();setRecording(true);
-    }catch{if(run.current===current){cleanup.current();setNotice('无法录音，可输入文字。');}}
+      recorder.onerror=()=>finish('无法录音，可输入文字。');
+      recorder.start();setRecording(true);setNotice('正在录音，最长 5 秒。');
+    }catch{finish('无法录音，可输入文字。');}
   }
   const dialogueUrl=base.replace(/\/media$/,'/dialogue');
   useEffect(()=>{
@@ -95,7 +144,8 @@ export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:strin
     utterance.voice=voice;engine.speak(utterance);
   }
   return <details><summary>语音与文字练习</summary>
-    {enabled&&<button type="button" onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':'开始录音'}</button>}
+    {enabled&&<div className="actions"><button type="button" disabled={capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':'开始录音'}</button>
+      {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
     {!enabled&&<small>语音服务未启用，可进行文字练习。</small>}
     <label>练习文字<input maxLength={300} value={text} onChange={e=>setText(e.target.value)}/></label>
     <button type="button" onClick={()=>readText()} disabled={!text.trim()}>本地朗读</button>
