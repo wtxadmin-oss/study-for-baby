@@ -59,3 +59,6 @@
 @keyframes owl-spark{to{opacity:.45}}
 @media(max-width:520px){.classroom-page .class-instruction{grid-template-columns:92px 1fr;min-height:142px;gap:9px;margin-bottom:12px}.classroom-page .class-welcome-owl{width:94px}.classroom-page .class-question .prompt{font-size:clamp(1.15rem,5vw,1.6rem)}}
 @media(prefers-reduced-motion:reduce){.classroom-page .teacher-owl *{animation:none!important}}
+/* Preparing/buffering are visibly different from actual speech. */
+.classroom-page .teacher-ready .owl-hover{animation:none}
+.classroom-page .class-question .class-lesson-label{line-height:1.35;max-width:100%;white-space:normal}

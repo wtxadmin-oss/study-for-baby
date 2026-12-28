@@ -62,16 +62,19 @@ class Activity(BaseModel):
 
 
 WorkflowID = Annotated[str, StringConstraints(pattern=r"^w-[a-z0-9][a-z0-9-]{0,37}$")]
+# Slugs map only to labels known to the pinned local COCO detector.
+VisionTarget = Literal["ball", "book", "cup", "bottle", "teddy-bear"]
 
 
 class WorkflowStep(Activity):
     id: WorkflowID
     kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening", "reading", "comprehension", "exercise"]
-    reader_id: Literal["i-like-to-read"] | None = None
-    reader_page: int | None = Field(default=None,ge=2,le=9)
+    reader_id: Literal["i-like-to-read", "family-pdf"] | None = None
+    reader_page: int | None = Field(default=None,ge=1,le=40)
     reader_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
+    reader_text: str | None = Field(default=None,min_length=1,max_length=1800)
     teacher_note: Label | None = None
-    target: Literal["ball"] | None = None
+    target: VisionTarget | None = None
     competency_id: UUID | None = None
     teacher_action: Literal["wave", "show", "listen", "celebrate"] | None = None
     on_correct: WorkflowID | Literal["done"] | None = None
@@ -91,7 +94,11 @@ class WorkflowStep(Activity):
         if self.kind=="reading":
             if not (self.reader_id and self.reader_page and self.reader_sha):
                 raise ValueError("Reading requires an immutable original page reference.")
-        elif self.reader_id or self.reader_page or self.reader_sha:
+            if self.reader_id=="i-like-to-read" and (not 2<=self.reader_page<=9 or self.reader_text is not None):
+                raise ValueError("Invalid registered reader page.")
+            if self.reader_id=="family-pdf" and not self.reader_text:
+                raise ValueError("Private reading requires verified local page text.")
+        elif self.reader_id or self.reader_page or self.reader_sha or self.reader_text:
             raise ValueError("Only reading activities can reference an original page.")
         scored = self.kind in {"picture", "letter", "vision", "listening", "comprehension", "exercise"}
         if not scored and (self.on_correct or self.on_other or self.feedback_correct or self.feedback_other):
@@ -120,12 +127,27 @@ class Draft(BaseModel):
     flow: Flow
     timeout_seconds: int = Field(ge=1, le=60)
     activities: dict[ActivityID, Activity]
-    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=16)
+    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=42)
     order: list[Literal["listening", "demo", "picture", "transfer"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="after")
     def validate_templates(self):
         if self.workflow is not None:
+            # Preserve the existing general workflow ceiling. Only a complete
+            # contiguous private reading unit may exceed it.
+            private=[s for s in self.workflow if s.reader_id=="family-pdf"]
+            if private:
+                pages=[s.reader_page for s in private]
+                if ([s.reader_id for s in self.workflow if s.kind=="reading"]!=["family-pdf"]*len(private)
+                        or len({s.reader_sha for s in private})!=1
+                        or pages!=list(range(pages[0],pages[-1]+1))
+                        or len(self.workflow)!=len(private)+2
+                        or sum(s.kind=="comprehension" for s in self.workflow)!=1
+                        or self.workflow[-1].kind!="exercise"
+                        or any(s.on_correct or s.on_other or s.on_skip for s in self.workflow)):
+                    raise ValueError("Private reader must cover its complete ordered unit, one understanding check and final exercise.")
+            elif len(self.workflow)>16:
+                raise ValueError("General workflows are limited to 16 steps.")
             ids = [step.id for step in self.workflow]
             if (self.flow != "picture" or len(ids) != len(set(ids))
                       or not any(step.kind in {"picture", "letter", "listening","comprehension","exercise"} for step in self.workflow)):

@@ -210,6 +210,7 @@ def test_original_reader_sequence_and_page_authorization(database,monkeypatch,tm
     monkeypatch.setattr(ai_draft,"_configuration",lambda:None)
     digest="a"*64
     monkeypatch.setattr(open_reading,"reader_file",lambda:(tmp_path/"reader.pdf",digest))
+    monkeypatch.setattr(open_reading,"pinned_reader_file",lambda sha:tmp_path/"reader.pdf" if sha==digest else None)
     fixture={n:"Read together." for n in open_reading.PAGES}
     fixture.update({4:"My sister is asleep.",6:"My mother and grandmother are busy.",9:"I can read to myself!"})
     monkeypatch.setattr(open_reading,"read_pages",lambda _:fixture)

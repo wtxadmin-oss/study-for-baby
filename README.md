@@ -1,6 +1,6 @@
 # study-for-baby
 
-儿童英语互动课堂。当前开发从《My Toys》S04 “Show me the ball.” 开始。
+儿童英语 AI 教学平台，包含教研、孩子课堂、家长端。以下 S04 为早期基线与兼容性说明；当前完整架构和验收边界见 [产品实施图](docs/PRODUCT_STATUS.md)、[家庭学习空间](docs/FAMILY_LEARNING_SPACE.md)、[独立 HTTPS 试点](docs/PILOT_DEPLOYMENT.md) 和 [完整恢复](docs/RECOVERY.md)。
 
 ## Git 分支
 

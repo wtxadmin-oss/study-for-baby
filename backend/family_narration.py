@@ -74,7 +74,7 @@ def install_family_narration(app,database,cookie_name):
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
         activity=room["activity"]
         if (not room["course"]["course_id"].startswith("family-") or activity["id"]!=activity_id
-                or not activity.get("prompt")):
+                or activity.get("reader_id")=="family-pdf" or not activity.get("prompt")):
             raise HTTPException(404,"Narration not available.")
         path=_path(activity["prompt"])
         if path is None or not path.is_file():

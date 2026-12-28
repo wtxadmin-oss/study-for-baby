@@ -403,3 +403,32 @@ def test_listening_options_require_valid_matching_clip(client):
     listening["audio_asset_id"] = "show-me-red-v1"
     listening["options"][1]["asset_id"] = listening["options"][0]["asset_id"]
     assert client.post("/api/studio/preview",headers=HEADERS,json=request).status_code == 422
+
+
+def test_published_camera_target_is_pinned_and_wrong_category_never_scores(client, database):
+    template = preview_course(client, "my-colors")
+    template.update(course_id="show-a-book", version=0)
+    template["draft"]["workflow"] = [
+        {"id":"w-camera","kind":"vision","prompt":"Show me a book.","target":"book"},
+        {"id":"w-picture","kind":"picture",**template["draft"]["activities"]["picture"]},
+    ]
+    assert publish_receipt(client,preview(client,template)).status_code==200
+    room=client.post("/api/classrooms",json={"course_id":"show-a-book"}).json()
+    path=f"/api/classrooms/{room['session_id']}/events"
+    assert room["activity"]["target"]=="book"
+    before=classroom_count(database)
+    for wrong in ("ball","bottle","pencil"):
+        assert client.post(path,json=snapshot_event("w-camera","vision",choice=wrong,confidence=.99,source="local")).status_code==422
+    assert client.post(path,json=snapshot_event("w-camera","vision",choice="book",confidence=.99,source="cloud")).status_code==422
+    assert classroom_count(database)==before
+
+    # Publish revision 2 and confirm the existing session remains book-scoped.
+    template["version"]=1
+    template["draft"]["workflow"][0].update(target="cup",prompt="Show me a cup.")
+    assert publish_receipt(client,preview(client,template)).json()["version"]==2
+    assert client.get(path.removesuffix("/events")).json()["activity"]["target"]=="book"
+    event=snapshot_event("w-camera","vision",choice="book",confidence=.9,source="local")
+    response=client.post(path,json=event)
+    assert response.status_code==200 and response.json()["result"]=="physical_correct"
+    assert client.post(path,json=event).json()==response.json()
+    assert client.post("/api/classrooms",json={"course_id":"show-a-book"}).json()["activity"]["target"]=="cup"

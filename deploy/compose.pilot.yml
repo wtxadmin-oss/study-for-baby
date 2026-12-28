@@ -1,0 +1,66 @@
+# Isolated invited pilot, never use the employer's database or E-drive live data.
+# Reverse proxy / ingress must terminate HTTPS; API listens on loopback only.
+name: study-for-baby-pilot
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: study_for_baby
+      POSTGRES_USER: study_baby
+      POSTGRES_PASSWORD: ${SFB_DB_PASSWORD:?Set an independent random URL-safe pilot database password}
+    volumes:
+      - database:/var/lib/postgresql
+    networks: [database]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U study_baby -d study_for_baby']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.pilot
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${SFB_HTTP_PORT:-8000}:8000'
+    environment:
+      STUDY_DATABASE_URL: postgresql://study_baby:${SFB_DB_PASSWORD:?Set the independent pilot password}@db:5432/study_for_baby
+      STUDY_PUBLIC_ORIGIN: ${STUDY_PUBLIC_ORIGIN:?Set HTTPS origin without trailing slash}
+      STUDY_EDITOR_KEY: ${STUDY_EDITOR_KEY:?Set a random separate pilot editor secret}
+      STUDY_REVIEWER_KEY: ${STUDY_REVIEWER_KEY:?Set a random separate pilot reviewer secret}
+      STUDY_PILOT_MODE: '1'
+      STUDY_REQUIRE_REVIEW: '1'
+      STUDY_SECURE_COOKIE: '1'
+      STUDY_WEB_ROOT: /web
+      STUDY_KNOWLEDGE_STORAGE: /data/objects
+      STUDY_MATERIAL_STORAGE: /data/materials
+      STUDY_FAMILY_MEDIA_STORAGE: /data/family-media
+      STUDY_READING_STORAGE: /data/open-readers
+      STUDY_TTS_STORAGE: /data/narration
+      STUDY_OPEN_LIBRARY_SEARCH: '1'
+      # Optional application API, not a subscription/Token Plan key.
+      STUDY_DRAFT_MODEL_URL: ${STUDY_DRAFT_MODEL_URL:-}
+      STUDY_DRAFT_MODEL_ID: ${STUDY_DRAFT_MODEL_ID:-}
+      STUDY_DRAFT_MODEL_KEY: ${STUDY_DRAFT_MODEL_KEY:-}
+      STUDY_VOLCENGINE_SPEECH_API_KEY: ${STUDY_VOLCENGINE_SPEECH_API_KEY:-}
+      STUDY_WEB_SEARCH_URL: ${STUDY_WEB_SEARCH_URL:-}
+      STUDY_WEB_SEARCH_KEY: ${STUDY_WEB_SEARCH_KEY:-}
+    volumes:
+      - assets:/data
+    networks: [database, egress]
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=3).close()']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+networks:
+  database:
+    internal: true
+  egress: {}
+volumes:
+  database: {}
+  assets: {}

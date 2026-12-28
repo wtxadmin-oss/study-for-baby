@@ -136,3 +136,33 @@ def test_repeatable_listening_uses_neutral_choices_and_distinct_playback_state()
     body["workflow"][1]["id"]="w-listen-one-choice"
     with pytest.raises(ValidationError,match="reserved"):
         Draft.model_validate(body)
+
+@pytest.mark.parametrize("target",["book","cup","bottle","teddy-bear"])
+def test_local_vision_is_scoped_to_exact_approved_target(target):
+    from curriculum import activity_view
+    from fastapi import HTTPException
+    body=branch_draft()
+    body["workflow"][0].update(target=target,prompt=f"Show me {target}.",on_other="w-demo")
+    draft=Draft.model_validate(body)
+    assert activity_view(draft,"w-camera")["target"]==target
+    attempt=Attempt(event_id=uuid4(),activity_id="w-camera",kind="vision",choice=target,
+                    confidence=.9,source="local")
+    assert transition(draft,"w-camera",attempt)==("done","physical_correct")
+    assert transition(draft,"w-camera",attempt.model_copy(update={"confidence":.64}))==("w-quiz","vision_uncertain")
+    assert transition(draft,"w-camera",attempt.model_copy(update={"choice":"other","confidence":.75}))==("w-quiz","vision_uncertain")
+    assert transition(draft,"w-camera",attempt.model_copy(update={"choice":"other","confidence":.9}))==("w-demo","other_object")
+    assert transition(draft,"w-camera",event("w-camera","timeout"))==("w-quiz","timeout")
+    for wrong in ("ball", "not-approved"):
+        with pytest.raises(HTTPException) as exc:
+            transition(draft,"w-camera",attempt.model_copy(update={"choice":wrong}))
+        assert exc.value.status_code==422
+    with pytest.raises(HTTPException) as exc:
+        transition(draft,"w-camera",attempt.model_copy(update={"source":"cloud"}))
+    assert exc.value.status_code==422
+
+
+def test_unsupported_vision_target_cannot_publish():
+    body=branch_draft()
+    body["workflow"][0]["target"]="pencil"
+    with pytest.raises(ValidationError):
+        Draft.model_validate(body)

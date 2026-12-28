@@ -50,7 +50,7 @@ export function StageVisual({room,editorKey}: {room: Classroom;editorKey?:string
   if(room.activity?.kind==='reading'&&room.activity.reader_page){
     const src='/api/classrooms/'+encodeURIComponent(room.session_id)+'/reader-page/'+room.activity.reader_page;
     return <figure style={{margin:'12px 0',width:'100%'}}><img style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}} src={src} alt={'原书第 '+room.activity.reader_page+' 页'}/>
-      <figcaption>原书第 {room.activity.reader_page} 页 {room.activity.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption></figure>;
+      <figcaption>原书第 {room.activity.reader_page} 页 {room.activity.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>{room.activity.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}</figure>;
   }
   const asset = isListening(room) ? null : room.activity ? room.activity.asset_id : room.phase === 'demo' ? 'soccer-ball' : null;
   return asset ? <div className="stage-asset"><LessonImage room={room} id={asset} editorKey={editorKey}/></div> : null;

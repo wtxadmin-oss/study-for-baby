@@ -1,15 +1,17 @@
 import './family-library.css';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {familyRequest,familyUpload} from './family-api';
+import {LocalMediaAnalysis} from './family-media-analysis';
 import {FamilyCourseAuthoring,type FamilyCourseProps,type UnitObjective} from './family-authoring';
 
-type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web'};
+type PublisherResource={role:'pupil_book'|'activity_book';label:string;unit:number;isbn:string;publisher_index_url:string;component_url:string;demo_url:string;access:'login_required';checked_on:string};
+type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web';publisher_resources?:PublisherResource[]};
 type SavedTextbook=Textbook&{id:string;created_at:string;unit_objectives?:UnitObjective[]};
 type Candidate=Textbook&{receipt:string};
 type Method='web'|'bibliography'|'catalog'|'unavailable'|'open-reader';
 type Discovery={candidates:Candidate[];method:Method};
 const methodText={
-  web:'本次来源：实时联网检索。请点开来源核对版本。',
+  web:'本次来源：实时联网检索及已核实的出版社目录。请点开来源核对版本。',
   bibliography:'本次来源：Open Library 实时书目检索；已整理的出版社链接优先展示。书目不是教材全文，请核对版本后保存。',
   'open-reader':'本次来源：开放授权原始绘本，可逐页共读，不是牛津教材的替代版本。',
   catalog:'本次来源：已整理的出版社教材目录；没有使用实时联网结果。',
@@ -38,6 +40,15 @@ function TextbookInfo({book}:{book:Textbook}) {
     {book.study_topics?.length?<details className="sfb-book-topics"><summary>建议学习内容</summary><ul>
       {book.study_topics.map((topic,index)=><li key={index}>{topic}</li>)}
     </ul></details>:null}
+    {!!book.publisher_resources?.length&&<div className="sfb-book-topics">
+      <strong>官方 Unit 1 教材与配套练习</strong>
+      <ul>{book.publisher_resources.map(resource=><li key={resource.role}>
+        {publicUrl(resource.demo_url)&&<a href={resource.demo_url} target="_blank" rel="noopener noreferrer">{resource.label}</a>}
+        <small>ISBN {resource.isbn} · 登录后确认可访问内容</small>
+      </li>)}</ul>
+      <small>两项入口来自出版社同一版次，未取得原书或习题正文。打开后不会自动记录为已完成课堂。</small>
+      {publicUrl(book.publisher_resources[0].publisher_index_url)&&<p><a href={book.publisher_resources[0].publisher_index_url} target="_blank" rel="noopener noreferrer">官方完整入口与说明</a></p>}
+    </div>}
     {link&&<a href={link.href} target="_blank" rel="noopener noreferrer">
       {book.source_kind==='publisher'?'出版社目录':'来源页面'} · {link.hostname}
     </a>}
@@ -217,6 +228,7 @@ export function FamilyMedia() {
       {selected.mime.startsWith('video/')?<video key={selected.id} src={content} controls preload="metadata" playsInline aria-label={selected.name}/>:
         selected.mime.startsWith('audio/')?<audio key={selected.id} src={content} controls preload="metadata" aria-label={selected.name}/>:
           <img key={selected.id} src={content} alt={selected.name}/>}
+      {!selected.mime.startsWith('image/')&&<LocalMediaAnalysis key={selected.id} id={selected.id}/>}
     </section>}
     {items===null?<button className="secondary" disabled={working} onClick={()=>void act(refresh)}>读取媒体列表</button>:
       !items.length?<p className="sfb-library-empty">这里还没有媒体文件。</p>:

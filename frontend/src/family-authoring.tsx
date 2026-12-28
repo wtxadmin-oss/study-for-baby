@@ -1,9 +1,10 @@
 import {useEffect,useState} from 'react';
 import {familyRequest} from './family-api';
+import {PrivateReader} from './private-reader';
 
-type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading';
+type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading'|'private-reading';
 const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔',
-  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习'};
+  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂'};
 export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type Source={title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
@@ -18,7 +19,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   const [bookId,setBookId]=useState('');
   const [media,setMedia]=useState<Media[]>([]);
   const [mediaId,setMediaId]=useState('');
-  const [sourceMode,setSourceMode]=useState<"book"|"media">("book");
+  const [sourceMode,setSourceMode]=useState<"book"|"media"|"reader">("book");
   const [unit,setUnit]=useState('');
   const [target,setTarget]=useState<Target>('book');
   const [jobs,setJobs]=useState<Job[]>([]);
@@ -28,11 +29,11 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   const book=books.find(item=>item.id===bookId)||books[0];
   const selectedUnit=book?.unit_objectives?.find(item=>String(item.index)===unit);
   const curated=sourceMode==="book"&&unit!=='';
-  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading').map(([id,label])=>({
+  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading'&&id!=='private-reading').map(([id,label])=>({
     id:id as Target,label,description:'自主补充练习：辨认此单词及其图片，不声称覆盖教材课程。'}));
   const chosen=goals.find(item=>item.id===target)||goals[0];
   useEffect(()=>{
-    setUnit(sourceMode==="media"?'':book?.unit_objectives?.length?String(book.unit_objectives[0].index):'unverified');
+    setUnit(sourceMode!=="book"?'':book?.unit_objectives?.length?String(book.unit_objectives[0].index):'unverified');
   },[book?.id,sourceMode]);
   async function refresh(){
     const result=await familyRequest<{available:boolean;jobs:Job[]}>(root);
@@ -59,9 +60,9 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   }
   return <section className="sfb-shelf" aria-label="家庭专属课程">
     <div className="sfb-section-head"><div><h3>为孩子准备完整单元课堂</h3><p>有合法原书时，按原页共读、理解检查和课后练习；只有目录时，只能准备标明为补充的练习。</p></div></div>
-    <label>课程来源<select value={sourceMode} onChange={e=>{setSourceMode(e.target.value as "book"|"media");setUnit('');}}>
-      <option value="book">网上找到的教材</option><option value="media">我上传的媒体</option></select></label>
-    {(sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();
+    <label>课程来源<select value={sourceMode} onChange={e=>{setSourceMode(e.target.value as "book"|"media"|"reader");setUnit('');}}>
+      <option value="book">网上找到的教材</option><option value="reader">我已授权的原书 PDF</option><option value="media">我上传的媒体</option></select></label>
+    {sourceMode==="reader"?<PrivateReader onQueued={refresh}/>:((sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();
       if(!chosen)return;
       const mode=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('data-mode')==='template'?'template':'ai';
       void run(async()=>{
@@ -76,7 +77,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
         {book.unit_objectives?.map(item=><option key={item.index} value={item.index}>{item.topic}</option>)}</select></label></>:
         <><label>私有素材<select value={material?.id||''} onChange={e=>setMediaId(e.target.value)}>
           {media.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
-          <small>选择与素材对应的练习目标。原视频、音频和文件名不会上传给模型，暂不自动解析媒体内容。</small></>}
+          <small>选择与素材对应的练习目标。可先在「我的素材」本地分析并预览片段。原视频、音频和文件名不会上传给模型，暂不自动生成语义转录。</small></>}
       {curated&&<p><strong>本单元课程目标：</strong>{selectedUnit?.topic??'暂未核实'}</p>}
       {selectedUnit?.reference_note&&<small>{selectedUnit.reference_note} {selectedUnit.reference_url&&
         <a href={selectedUnit.reference_url} target="_blank" rel="noopener noreferrer">查看教学进度来源</a>}</small>}
@@ -90,8 +91,10 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
       <button data-mode="ai" disabled={busy||!chosen||available!==true}>{chosen?.id==='full-reading'?'生成整本共读课堂':'生成补充练习（不含原书）'}</button>
       {available===false&&<><small>AI 编课模型尚未配置，可先用课程模板体验真实课堂。</small>
         <button data-mode="template" className="secondary" disabled={busy||!chosen}>使用标准课程模板</button></>}
-    </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>}
+    </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>)}
     {error&&<p role="status" className="sfb-alert">{error}</p>}
+    <h3 className="sfb-course-list-heading">已准备的课堂</h3>
+    {!jobs.length&&<p className="sfb-library-empty">准备好一个单元后，课堂会出现在这里。</p>}
     {jobs.map(job=><article className="sfb-book" key={job.id}>
       <div className="sfb-book-info">
         <h3>{job.result?.draft.title||targets[job.request.target]}</h3>
@@ -99,7 +102,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
         <p>{job.request.source.topic||'自主补充练习'}</p>
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
-          <p>教师配音：{job.result.voice_ready}/{job.result.voice_total}，缺失时用设备语音或屏幕提示。</p>
+          <p>{job.request.target==='private-reading'?'私有原书使用设备本地语音或屏幕提示，不上传原文。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
           {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看教材书目</a>}
           {job.result.source.curriculum_reference&&<p><a href={job.result.source.curriculum_reference.url} target="_blank" rel="noopener noreferrer">核对教学目标来源</a> · {job.result.source.curriculum_reference.note}</p>}</details>}
       </div>

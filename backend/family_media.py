@@ -9,6 +9,7 @@ from fastapi import Depends, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 
 from assets import inspect_material
+from family_media_analysis import AnalysisRequest, PreviewRequest, analyze, preview
 
 MAX_BYTES = 30 * 1024 * 1024
 MAX_ITEMS = 100
@@ -176,6 +177,30 @@ def install_family_media(router,database,guardian,pilot=False):
             raise HTTPException(404,"Media file unavailable.")
         return FileResponse(path,media_type=row["mime"],filename=row["name"],content_disposition_type="inline",
                             headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+    def process_owned(asset_id, fid, operation):
+        # Keep the ownership row locked against deletion until the bounded
+        # decode finishes. No derivatives or background tasks are created.
+        with database.transaction() as db:
+            row=db.execute("SELECT mime,size FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                           (asset_id,fid)).fetchone()
+            if not row:
+                raise HTTPException(404,"Media not found.")
+            path=object_path(fid,asset_id)
+            if not path.is_file() or path.stat().st_size!=row["size"]:
+                raise HTTPException(404,"Media file unavailable.")
+            return operation(path,row["mime"])
+
+    @router.post("/library/media/{asset_id}/analyze")
+    def analyze_owned(asset_id: UUID,body: AnalysisRequest,response: Response,fid: UUID=Depends(guardian)):
+        response.headers["Cache-Control"]="private, no-store"
+        return process_owned(asset_id,fid,analyze)
+
+    @router.post("/library/media/{asset_id}/preview")
+    def preview_owned(asset_id: UUID,body: PreviewRequest,fid: UUID=Depends(guardian)):
+        data,mime=process_owned(asset_id,fid,lambda path,mime:preview(path,mime,body))
+        return Response(data,media_type=mime,headers={"Cache-Control":"private, no-store",
+                        "X-Content-Type-Options":"nosniff"})
 
     @router.delete("/library/media/{asset_id}",status_code=204)
     def delete(asset_id: UUID,fid: UUID=Depends(guardian)):

@@ -75,7 +75,11 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                 elif step.kind == "vision" and event.kind == "vision":
                     if event.confidence is None or event.choice not in {step.target,"other"}:
                         raise HTTPException(422,"Vision requires confidence and a supported category.")
-                    if event.confidence < .65:
+                    # The optional cloud adapter still speaks the ball-only protocol.
+                    if step.target != "ball" and event.source == "cloud":
+                        raise HTTPException(422,"This target only supports local camera observations.")
+                    minimum = .8 if step.target != "ball" and event.choice == "other" else .65
+                    if event.confidence < minimum:
                         result,branch="vision_uncertain",step.on_skip
                     elif event.choice == step.target:
                         result,branch="physical_correct",step.on_correct

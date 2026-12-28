@@ -6,6 +6,7 @@ import {
 import {LocalDraftControls} from './local-draft';
 import {ReviewControls} from './review';
 import {TeacherAvatar} from './teacher-avatar';
+import {isVisionTarget,visionTargets} from './vision-targets';
 import {PilotTools} from './pilot-studio';
 import {takeKnowledgeHandoff} from './knowledge-handoff';
 import {Asset, assetLabels} from './toys';
@@ -45,7 +46,7 @@ function describeError(error: unknown) {
 type ApprovedImage = {id:string;name:string};
 type ApprovedAudio = ApprovedImage & {transcript:string};
 const branchFields = ['on_correct','on_other','on_skip'] as const;
-const branchLabels = {on_correct:'答对或识别到球',on_other:'答错或识别到其他物体',on_skip:'跳过或未能识别'};
+const branchLabels = {on_correct:'答对或识别到目标实物',on_other:'答错或识别到其他物体',on_skip:'跳过或未能识别'};
 const feedbackFields = ['feedback_correct','feedback_other','feedback_skip','feedback_completed'] as const;
 const feedbackLabels = {feedback_correct:'答对反馈',feedback_other:'答错反馈',feedback_skip:'跳过反馈',feedback_completed:'完成反馈'};
 function AudioField({value,prompt,approved,onChange}: {value?:string|null;prompt?:string|null;approved:ApprovedAudio[];onChange:(id:string|null)=>void}) {
@@ -274,7 +275,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
   }
 
   const Root = embedded ? 'section' : 'main';
-  const workflowNames: Record<WorkflowKind,string>={demo:'示范',picture:'选图',letter:'字母',speaking:'跟读',vision:'摄像头找球',listening:'听音选图',reading:'原书带读',comprehension:'理解检查',exercise:'课后练习'};
+  const workflowNames: Record<WorkflowKind,string>={demo:'示范',picture:'选图',letter:'字母',speaking:'跟读',vision:'摄像头找物',listening:'听音选图',reading:'原书带读',comprehension:'理解检查',exercise:'课后练习'};
   const outline = draft?.workflow?.map(step=>({id:step.id,label:workflowNames[step.kind],activity:step})) ??
     (draft ? (draft.order ?? (draft.flow==='picture' ? pictureStages : (draft.flow==='full' ? ['demo','vision','picture','transfer'] as Stage[] : ['vision','picture'] as Stage[])))
       .flatMap(stage=>{const activity=draft.activities[stage];return activity?[{id:stage,label:stageLabels[stage],activity}]:[];}) : []);
@@ -350,9 +351,9 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
                 const step:WorkflowStep = kind==='picture' ? {...picture,id,kind} :
                   kind==='listening' ? {id,kind,prompt:'Show me red.',audio_asset_id:'show-me-red-v1',options:[{id:'red',label:'红色',asset_id:'red-circle'},{id:'blue',label:'蓝色',asset_id:'blue-circle'}],correct_option_id:'red'} :
                   kind==='letter' ? {id,kind,prompt:'Which letter is B?',options:[{id:'b',label:'B',asset_id:'soccer-ball'},{id:'c',label:'C',asset_id:'car'}],correct_option_id:'b'} :
-                  {id,kind,...(kind==='vision'?{target:'ball' as const}:{}),prompt:kind==='speaking'?'Say the word aloud.':picture.prompt,asset_id:kind==='demo'?correct?.asset_id:null,options:[]};
+                  {id,kind,...(kind==='vision'?{target:'ball' as const}:{}),prompt:kind==='speaking'?'Say the word aloud.':kind==='vision'?visionTargets.ball.prompt:picture.prompt,asset_id:kind==='demo'?correct?.asset_id:null,options:[]};
                 edit({...draft,workflow:[...draft.workflow,step]});
-              }}>添加{kind==='demo'?'示范':kind==='picture'?'选图':kind==='letter'?'字母':kind==='vision'?'摄像头找球':kind==='listening'?'听音选图':'跟读'}</button>)}
+              }}>添加{kind==='demo'?'示范':kind==='picture'?'选图':kind==='letter'?'字母':kind==='vision'?'摄像头找物':kind==='listening'?'听音选图':'跟读'}</button>)}
             </div>}
           </section>}
           {draft.flow==='picture' && !draft.workflow && <>
@@ -379,7 +380,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
         <p>演练不写入正式数据，也不会打开摄像头。</p>
         {room.feedback && <p role="status">{room.feedback}</p>}
         {room.activity?.kind === 'vision' && <div className="actions">
-          <button disabled={busy} onClick={()=>rehearse("vision","ball",.9)}>模拟找到球</button>
+          <button disabled={busy||!room.activity.target} onClick={()=>rehearse("vision",room.activity?.target??'ball',.9)}>模拟找到{room.activity.target?visionTargets[room.activity.target].label:'目标'}</button>
           <button disabled={busy} onClick={()=>rehearse("vision","other",.9)}>模拟其他物体</button>
           <button disabled={busy} onClick={()=>rehearse("camera_unavailable")}>模拟摄像头不可用</button>
         </div>}
@@ -468,7 +469,12 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
                     {Object.entries(clips).map(([id,prompt])=><option value={id} key={id}>{prompt}</option>)}</select></label> :
                     <AudioField value={step.audio_asset_id} prompt={step.prompt} approved={approvedAudio} onChange={id=>revise({audio_asset_id:id})}/>}
                   {step.kind==='demo' && <AssetField caption="步骤示范素材" value={step.asset_id??''} approved={approvedImages} onChange={id=>revise({asset_id:id||null})}/>}
-                  {step.kind==='vision' && <p>检测目标：球。权限不给、超时或置信度不足不计为答错。</p>}
+                  {step.kind==='vision' && <><label>检测目标<select value={step.target??'ball'} onChange={e=>{
+                    const target=e.target.value;
+                    if(isVisionTarget(target))revise({target,prompt:visionTargets[target].prompt,audio_asset_id:null});
+                  }}>
+                    {Object.entries(visionTargets).map(([id,option])=><option key={id} value={id}>{option.label}</option>)}
+                  </select></label><small>仅支持列表中的本地识别类别。权限不给、超时或置信度不足不计为答错。非球目标不会调用球类云端识别。</small></>}
                   {step.options.map(option=><fieldset key={option.id}>
                     <label>选项名称<input value={option.label} maxLength={160} onChange={ev=>revise({options:step.options.map(o=>o.id===option.id?{...o,label:ev.target.value}:o)})}/></label>
                     {step.kind!=='letter' && <AssetField caption="步骤选项素材" value={option.asset_id} approved={approvedImages} onChange={id=>{if(id)revise({options:step.options.map(o=>o.id===option.id?{...o,asset_id:id}:o)});}}/>}

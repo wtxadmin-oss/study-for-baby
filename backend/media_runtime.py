@@ -60,23 +60,35 @@ def process(message):
     return {"status":"observed","observation":result.model_dump()}
 
 
+def ball_cloud_activity(room):
+    # Legacy camera steps omit kind/target; authored steps must explicitly
+    # match the only target understood by the configured cloud classifier.
+    activity = room.get("activity") or {}
+    return (room.get("phase") == "vision" or
+            (room.get("phase") == activity.get("id") and
+             activity.get("kind") == "vision" and activity.get("target") == "ball"))
+
+
 def install_media(app, database, cookie_name, guardian_media_allowed=None):
-    async def owns(sid, request):
+    async def current_room(sid, request):
         try:
-            await asyncio.to_thread(database.restore,sid,request.cookies.get(cookie_name(sid)),
-                                    require_browser_token=True)
+            return await asyncio.to_thread(database.restore,sid,request.cookies.get(cookie_name(sid)),
+                                           require_browser_token=True)
         except HTTPException:
-            return False
-        return True
+            return None
 
     async def permitted(sid, request, kind):
         # A browser checkbox is a per-use acknowledgement, not identity or guardian authorization.
+        if kind == "vision":
+            room = await current_room(sid, request)
+            if not room or not ball_cloud_activity(room):
+                return False
         return bool(guardian_media_allowed and await asyncio.to_thread(
             guardian_media_allowed,sid,request,kind))
 
     @app.get("/api/classrooms/{sid}/media")
     async def capabilities(sid: UUID, request: Request):
-        if not await owns(sid,request):
+        if not await current_room(sid,request):
             raise HTTPException(404,"Classroom unavailable")
         return {kind: bool(provider(kind)) and await permitted(sid,request,kind) for kind in MIMES}
 
@@ -84,7 +96,7 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
     async def live(socket: WebSocket, sid: UUID):
         scheme = "https" if socket.url.scheme == "wss" else "http"
         expected = os.getenv("STUDY_PUBLIC_ORIGIN") or f"{scheme}://{socket.url.netloc}"
-        if socket.headers.get("origin") != expected or not await owns(sid,socket):
+        if socket.headers.get("origin") != expected or not await current_room(sid,socket):
             await socket.close(code=1008)
             return
         if not any([await permitted(sid,socket,kind) for kind in MIMES]):

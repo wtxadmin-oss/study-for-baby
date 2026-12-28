@@ -1,0 +1,367 @@
+"""Recovery contract tests. Optional real-PostgreSQL acceptance uses disposable DBs only."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import wave
+from uuid import uuid4
+
+import pytest
+
+repo = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(repo / "scripts"))
+from recovery_bundle import (DUMP, MANIFEST, ROOTS, Postgres, RecoveryError,
+                             copy_inventory, fingerprint, inventory, restore,
+                             safe_relative, snapshot, verify)
+
+REVISION = "3a1d46d982a095be4a8dbfcffe96111af6be7010"
+
+
+def assets_at(path):
+    path.mkdir()
+    for folder in ROOTS:
+        (path / folder).mkdir()
+    return path
+
+
+@pytest.mark.parametrize("name", ["../objects/file", "objects/../file", "objects/x/../../file", "objects//x", "objects\\x", "/objects/x", "objects/C:/file", "other/x", "objects"])
+def test_untrusted_paths_rejected(name):
+    with pytest.raises(RecoveryError):
+        safe_relative(name)
+
+
+def make_bundle(tmp_path):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    assets = assets_at(bundle / "assets")
+    (assets / "objects" / "sample").write_bytes(b"content")
+    (bundle / DUMP).write_bytes(b"synthetic test of manifest only")
+    doc = {"schema": 1, "created_at": "2026-12-28T07:00:00+00:00", "revision": REVISION,
+           "roots": list(ROOTS), "dump": fingerprint(bundle / DUMP), "files": inventory(assets)}
+    (bundle / MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+    return bundle, assets, doc
+
+
+def test_complete_inventory_and_tamper(tmp_path):
+    bundle, assets, doc = make_bundle(tmp_path)
+    assert verify(bundle) == doc
+    item = assets / "objects" / "sample"
+    item.write_bytes(b"changed")  # same length as the original; hash must fail.
+    with pytest.raises(RecoveryError, match="hash mismatch"):
+        verify(bundle)
+    item.write_bytes(b"content")
+    (assets / "family-media" / "extra").write_bytes(b"unexpected")
+    with pytest.raises(RecoveryError, match="hash mismatch"):
+        verify(bundle)
+    (assets / "family-media" / "extra").unlink()
+    (bundle / DUMP).write_bytes(b"tampered")
+    with pytest.raises(RecoveryError, match="dump hash"):
+        verify(bundle)
+
+
+def test_manifest_traversal_and_incomplete(tmp_path):
+    bundle, _, doc = make_bundle(tmp_path)
+    doc["files"]["objects/../outside"] = {"sha256": "a" * 64, "size": 0}
+    (bundle / MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(RecoveryError, match="Invalid relative asset path"):
+        verify(bundle)
+    (bundle / MANIFEST).unlink()
+    with pytest.raises(RecoveryError, match="Incomplete"):
+        verify(bundle)
+
+
+def test_linked_assets_and_collision_refused(tmp_path):
+    assets = assets_at(tmp_path / "assets")
+    target = tmp_path / "private"
+    target.write_bytes(b"never include this")
+    link = assets / "objects" / "link"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("Symlink creation unavailable")
+    with pytest.raises(RecoveryError, match="regular files"):
+        inventory(assets)
+    link.unlink()
+    (assets / "objects" / "A").write_bytes(b"A")
+    (assets / "objects" / "a").write_bytes(b"a")
+    if len(list((assets / "objects").iterdir())) == 2:
+        with pytest.raises(RecoveryError, match="Case-conflicting"):
+            inventory(assets)
+
+
+def test_exclusive_asset_copy(tmp_path):
+    source = assets_at(tmp_path / "assets")
+    (source / "narration" / "clip").write_bytes(b"fixture")
+    target = tmp_path / "target"
+    target.mkdir()
+    expected = inventory(source)
+    copy_inventory(source, target, expected)
+    assert inventory(target) == expected
+    with pytest.raises(FileExistsError):
+        copy_inventory(source, target, expected)
+    assert inventory(target) == expected
+
+
+def test_local_database_name_and_restore_guards(tmp_path):
+    with pytest.raises(RecoveryError):
+        Postgres(tmp_path, 15432, "company", "user")
+    with pytest.raises(RecoveryError):
+        Postgres(tmp_path, 15432, "study_for_baby", "user", restore=True)
+    with pytest.raises(RecoveryError):
+        Postgres(tmp_path, 15432, "sfb_restore_", "user", restore=True)
+    pg = Postgres(tmp_path, 15432, "sfb_fixture", "test")
+    assert pg.connection[:2] == ["-h", "127.0.0.1"]
+    assets = assets_at(tmp_path / "assets")
+    with pytest.raises(RecoveryError, match="Confirm application writes stopped"):
+        snapshot(assets, tmp_path / "bundle", pg, REVISION, quiesced=False)
+    with pytest.raises(RecoveryError, match="overlap"):
+        snapshot(assets, assets / "bundle", pg, REVISION, quiesced=True)
+
+
+def test_real_full_lesson_recovery(tmp_path, monkeypatch):
+    """Explicit synthetic PG source + pristine restore target; no network providers."""
+    if os.getenv("SFB_DISPOSABLE_RECOVERY") != "1":
+        pytest.skip("Explicit disposable recovery environment required")
+    sys.path.insert(0, str(repo / "backend"))
+    import psycopg
+    from fastapi.testclient import TestClient
+    from pypdf import PdfWriter
+    import ai_draft
+    import open_reading
+    from authoring_queue import AuthoringQueue
+    from family_authoring import prepare_family
+    from family_narration import _path
+    from main import create_app
+    from store import PostgreSQL
+
+    port = int(os.environ["SFB_RECOVERY_TEST_PORT"])
+    pg_bin = Path(os.environ["SFB_RECOVERY_TEST_PG_BIN"])
+    user = os.environ["SFB_RECOVERY_TEST_USER"]
+    suffix = uuid4().hex[:10]
+    source_db, target_db = f"sfb_source_{suffix}", f"sfb_restore_{suffix}"
+    admin = f"host=127.0.0.1 port={port} user={user} dbname=postgres"
+    from psycopg import sql
+    with psycopg.connect(admin, autocommit=True) as con:
+        for name in (source_db, target_db):
+            con.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    source_dsn = f"host=127.0.0.1 port={port} user={user} dbname={source_db}"
+    target_dsn = f"host=127.0.0.1 port={port} user={user} dbname={target_db}"
+    source_pg = Postgres(pg_bin, port, source_db, user)
+    target_pg = Postgres(pg_bin, port, target_db, user, restore=True)
+    source = assets_at(tmp_path / "original")
+    dest = tmp_path / "restored"
+    bundle = tmp_path / "bundle"
+
+    def configure_storage(root):
+        for env, folder in {"STUDY_KNOWLEDGE_STORAGE": "objects", "STUDY_FAMILY_MEDIA_STORAGE": "family-media",
+                            "STUDY_READING_STORAGE": "open-readers", "STUDY_TTS_STORAGE": "narration",
+                            "STUDY_MATERIAL_STORAGE": "materials"}.items():
+            monkeypatch.setenv(env, str(root / folder))
+
+    configure_storage(source)
+    monkeypatch.setenv("STUDY_EDITOR_KEY", "synthetic-recovery-test-key-not-a-secret")
+    monkeypatch.delenv("STUDY_VOLCENGINE_SPEECH_API_KEY", raising=False)
+    monkeypatch.setattr(ai_draft, "_configuration", lambda: None)
+    # Fixture pages are synthetic blank PDFs; content extraction is deliberately
+    # stubbed for curriculum generation only. Actual PDFium rendering and file
+    # lookup are exercised both before and after restoring, with distinct bytes.
+    pdf = PdfWriter()
+    for n in range(10):
+        pdf.add_blank_page(width=130 + n, height=200 + n)
+    book_path = source / "open-readers" / "i-like-to-read.pdf"
+    pdf.write(book_path)
+    fixture = {n: "Read together." for n in open_reading.PAGES}
+    fixture.update({4: "My sister is asleep.", 6: "My mother and grandmother are busy.", 9: "I can read to myself!"})
+    monkeypatch.setattr(open_reading, "read_pages", lambda _: fixture)
+    def offline(*args, **kwargs):
+        raise AssertionError("Network not allowed in restore acceptance")
+    monkeypatch.setattr(open_reading, "build_opener", offline)
+    raw = io.BytesIO()
+    with wave.open(raw, "wb") as output:
+        output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        output.writeframes(b"\x00" * 160)
+    upload_bytes = raw.getvalue()
+
+    db = PostgreSQL(source_dsn)
+    db.migrate()
+    def guardian(database):
+        c = TestClient(create_app(database))
+        request = c.post("/api/studio/families", headers={"X-Editor-Key": os.environ["STUDY_EDITOR_KEY"]})
+        assert request.status_code == 200, request.text
+        assert c.post("/api/family/login", json={"key": request.json()["key"]}).status_code == 200
+        return c
+    owner, other = guardian(db), guardian(db)
+    teacher_headers = {"X-Editor-Key": os.environ["STUDY_EDITOR_KEY"]}
+    object_bytes = b"Synthetic teacher knowledge fixture."
+    knowledge = owner.post("/api/studio/knowledge/documents", headers=teacher_headers,
+                           files={"file": ("fixture.txt", object_bytes, "text/plain")})
+    assert knowledge.status_code == 202, knowledge.text
+    object_digest = hashlib.sha256(object_bytes).hexdigest()
+    object_path = source / "objects" / object_digest[:2] / object_digest
+    from PIL import Image
+    picture = io.BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(picture, format="PNG")
+    image_bytes = picture.getvalue()
+    material = owner.post("/api/studio/materials", headers=teacher_headers,
+                          files={"file": ("fixture.png", image_bytes, "image/png")})
+    assert material.status_code == 201, material.text
+    material_id = material.json()["id"]
+    assert owner.post(f"/api/studio/materials/{material_id}/review", headers=teacher_headers,
+                      json={"status": "approved"}).status_code == 200
+    family = "/api/family"
+    upload = owner.post(family + "/library/media", files={"file": ("fixture.wav", upload_bytes, "audio/wav")})
+    assert upload.status_code == 201, upload.text
+    media = family + "/library/media/" + upload.json()["id"] + "/content"
+    from test_private_reading import pdf_bytes
+    private_pdf = pdf_bytes(["Private synthetic first page.", "The book is on the table."])
+    def private_upload(client):
+        res = client.post(family + "/library/readers", data={"title": "Private fixture", "rights": "true"},
+                          files={"file": ("private.pdf", private_pdf, "application/pdf")})
+        assert res.status_code == 201, res.text
+        return res.json()
+    private = private_upload(owner)
+    private_copy = private_upload(other)
+    assert private_copy["sha256"] == private["sha256"] and private_copy["id"] != private["id"]
+    private_page_url = family + "/library/readers/" + private["id"] + "/page/1"
+    private_page_bytes = owner.get(private_page_url).content
+    assert private_page_bytes.startswith(b"\x89PNG") and other.get(private_page_url).status_code == 404
+    with db.transaction() as connection:
+        owner_id = connection.execute("SELECT family_id FROM family_readers WHERE id=%s", (private["id"],)).fetchone()["family_id"]
+        other_id = connection.execute("SELECT family_id FROM family_readers WHERE id=%s", (private_copy["id"],)).fetchone()["family_id"]
+    private_path = source / "open-readers" / "private" / owner_id.hex / (private["sha256"] + ".pdf")
+    other_private_path = source / "open-readers" / "private" / other_id.hex / (private["sha256"] + ".pdf")
+    private_job_id = str(uuid4())
+    brief = {"request_id": private_job_id, "reader_id": private["id"], "title": "Private full unit", "objective": "Location words",
+             "first_page": 1, "last_page": 2, "confirm_reviewed": True,
+             "understanding": {"page": 1, "question": "Which page?", "correct": "First", "alternate": "Last", "evidence": "Private synthetic first page"},
+             "homework": {"page": 2, "question": "Where is the book?", "correct": "On the table", "alternate": "On the chair", "evidence": "book is on the table"}}
+    assert owner.post(family + "/reader-authoring-jobs", json=brief).status_code == 202
+    queue = AuthoringQueue(db)
+    private_job = queue.claim(allow_model=False)
+    queue.succeed(private_job, prepare_family(private_job["request"]), [])
+    private_course = owner.post(family + "/authoring-jobs/" + private_job_id + "/approve")
+    assert private_course.status_code == 200, private_course.text
+    search = owner.post(family + "/library/discover", json={"query": "I like to read!"}).json()
+    book = owner.post(family + "/library/textbooks", json={"receipt": search["candidates"][0]["receipt"]}).json()
+    job_id = str(uuid4())
+    job_path = family + "/authoring-jobs"
+    assert owner.post(job_path, json={"request_id": job_id, "book_id": book["id"], "topic_index": 0,
+                                    "target": "full-reading", "mode": "template"}).status_code == 202
+    queue = AuthoringQueue(db)
+    job = queue.claim(allow_model=False)
+    result = prepare_family(job["request"])
+    result["draft"]["workflow"][1]["asset_id"] = material_id
+    queue.succeed(job, result, [])
+    approved = owner.post(job_path + "/" + job_id + "/approve")
+    assert approved.status_code == 200, approved.text
+    child = owner.post(family + "/learners", json={"label": "Synthetic recovery", "consent": True}).json()
+    private_room = owner.post(family + "/learners/" + child["id"] + "/classrooms", json={"course_id": private_course.json()["course_id"]}).json()
+    private_room_page = "/api/classrooms/" + private_room["session_id"] + "/reader-page/1"
+    assert owner.get(private_room_page).content == private_page_bytes
+    assert other.get(private_room_page).status_code == 404
+    room = owner.post(family + "/learners/" + child["id"] + "/classrooms", json={"course_id": approved.json()["course_id"]}).json()
+    sid = room["session_id"]
+    class_url = "/api/classrooms/" + sid
+    event_id = str(uuid4())
+    event = {"event_id": event_id, "step_id": "S04", "activity_id": room["phase"], "kind": "continue"}
+    response = owner.post(class_url + "/events", json=event)
+    assert response.status_code == 200, response.text
+    next_room = response.json()
+    page_url = class_url + "/reader-page/3"
+    clip_url = class_url + "/narration/" + next_room["activity"]["id"]
+    material_url = class_url + "/materials/" + material_id
+    cached = _path(next_room["activity"]["prompt"])
+    # A real bundled speech MP3, reused only as an offline recoverable fixture.
+    clip_bytes = (repo / "frontend" / "public" / "audio" / "this-is-red-v1.mp3").read_bytes()
+    cached.write_bytes(clip_bytes)
+    page = owner.get(page_url)
+    assert page.status_code == 200 and page.content.startswith(b"\x89PNG")
+    assert owner.get(clip_url).content == clip_bytes
+    assert owner.get(media).content == upload_bytes
+    assert owner.get(material_url).content == image_bytes
+    assert other.get(page_url).status_code == other.get(media).status_code == 404
+    before_hash = hashlib.sha256(page.content).hexdigest()
+    owner_cookies, other_cookies = dict(owner.cookies), dict(other.cookies)
+    owner.close(); other.close()
+
+    # Refuse an active source connection rather than silently dumping writes.
+    with psycopg.connect(source_dsn):
+        with pytest.raises(RecoveryError, match="Database is in use"):
+            snapshot(source, bundle, source_pg, REVISION, quiesced=True)
+    # Fail closed if a persisted reference is already missing before backup.
+    object_path.unlink()
+    with pytest.raises(RecoveryError, match="knowledge object"):
+        snapshot(source, bundle, source_pg, REVISION, quiesced=True)
+    assert not bundle.exists()
+    object_path.write_bytes(object_bytes)
+    # Both families have the exact same PDF bytes, but a copy in the published
+    # owner's directory does not satisfy the other's unpublished library row.
+    other_private_path.unlink()
+    with pytest.raises(RecoveryError, match="family-owned reader file"):
+        snapshot(source, bundle, source_pg, REVISION, quiesced=True)
+    other_private_path.write_bytes(private_pdf)
+    # A published lesson pins its owner even if the library row were removed.
+    # This is synthetic DB manipulation only, testing the separate pin check.
+    with db.transaction() as connection:
+        row = connection.execute("DELETE FROM family_readers WHERE id=%s RETURNING *", (private["id"],)).fetchone()
+    private_path.unlink()
+    with pytest.raises(RecoveryError, match="pinned original-reader"):
+        snapshot(source, bundle, source_pg, REVISION, quiesced=True)
+    private_path.write_bytes(private_pdf)
+    with db.transaction() as connection:
+        connection.execute("INSERT INTO family_readers(id,family_id,title,sha256,size,page_count,created_at) VALUES (%(id)s,%(family_id)s,%(title)s,%(sha256)s,%(size)s,%(page_count)s,%(created_at)s)", row)
+    manifest = snapshot(source, bundle, source_pg, REVISION, quiesced=True)
+    assert manifest["revision"] == REVISION
+    assert verify(bundle) == manifest
+    assert {key.split("/")[0] for key in manifest["files"]} == set(ROOTS)
+    with pytest.raises(FileExistsError):
+        snapshot(source, bundle, source_pg, REVISION, quiesced=True)
+
+    # Negative control: database-only recovery remembers the page and evidence,
+    # but cannot supply cached narration/media without the separately stored bytes.
+    target_pg.check_target()
+    target_pg.run("pg_restore", ["--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", str(bundle / DUMP)])
+    empty = assets_at(tmp_path / "empty-assets")
+    configure_storage(empty)
+    with TestClient(create_app(PostgreSQL(target_dsn))) as negative:
+        negative.cookies.update(owner_cookies)
+        assert negative.get(class_url).json() == next_room
+        assert negative.get(clip_url).status_code == negative.get(media).status_code == 404
+        assert negative.get(material_url).status_code == 503
+        assert negative.get(page_url).status_code == 409
+        assert negative.get(private_page_url).status_code == 409
+        assert negative.get(private_room_page).status_code == 409
+    with pytest.raises(RecoveryError, match="existing objects"):
+        restore(bundle, dest, target_pg, quiesced=True)
+    assert not dest.exists()
+    # Drop only our explicitly named, disposable database and recreate pristine.
+    with psycopg.connect(admin, autocommit=True) as con:
+        con.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target_db)))
+        con.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_db)))
+    assert restore(bundle, dest, target_pg, quiesced=True) == manifest
+    configure_storage(dest)
+    # The source directory stays untouched; remove its availability from the
+    # app by switching every storage-root env to restored copies.
+    with TestClient(create_app(PostgreSQL(target_dsn))) as recovered:
+        recovered.cookies.update(owner_cookies)
+        assert recovered.get(class_url).json() == next_room
+        assert hashlib.sha256(recovered.get(page_url).content).hexdigest() == before_hash
+        assert recovered.get(clip_url).content == clip_bytes
+        assert recovered.get(media).content == upload_bytes
+        assert recovered.get(material_url).content == image_bytes
+        assert recovered.get(private_page_url).content == private_page_bytes
+        assert recovered.get(private_room_page).content == private_page_bytes
+        assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
+        same = recovered.post(class_url + "/events", json=event)
+        assert same.status_code == 200 and same.json() == next_room
+        assert len([e for e in same.json()["evidence"] if e["result"] == "reading_viewed"]) == 1
+        recovered.cookies.clear(); recovered.cookies.update(other_cookies)
+        assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
+        assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
+    with pytest.raises(RecoveryError, match="existing objects"):
+        restore(bundle, tmp_path / "second-target", target_pg, quiesced=True)

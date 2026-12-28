@@ -1,0 +1,105 @@
+import {useEffect,useState} from 'react';
+import {familyRequest} from './family-api';
+
+type Reader={id:string;title:string;page_count:number;sha256:string};
+type Question={page:number;question:string;correct:string;alternate:string;evidence:string};
+const emptyQuestion=(page:number):Question=>({page,question:'',correct:'',alternate:'',evidence:''});
+const root='family/library/readers';
+
+function ReviewQuestion({label,value,change,max,disabled}:{label:string;value:Question;change:(value:Question)=>void;max:number;disabled:boolean}){
+  return <fieldset className="sfb-form" disabled={disabled}><legend>{label}（家长审核的补充题）</legend>
+    <label>依据原书页<input type="number" min={1} max={max} value={value.page} required onChange={e=>change({...value,page:Number(e.target.value)})}/></label>
+    <label>英语问题<input maxLength={160} required value={value.question} onChange={e=>change({...value,question:e.target.value})}/></label>
+    <label>正确选项<input maxLength={160} required value={value.correct} onChange={e=>change({...value,correct:e.target.value})}/></label>
+    <label>其他选项<input maxLength={160} required value={value.alternate} onChange={e=>change({...value,alternate:e.target.value})}/></label>
+    <label>原书证据（复制该页的短语，最多 160 字符）<textarea maxLength={160} required value={value.evidence} onChange={e=>change({...value,evidence:e.target.value})}/></label>
+  </fieldset>;
+}
+export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
+  const [readers,setReaders]=useState<Reader[]>([]),[selected,setSelected]=useState('');
+  const [file,setFile]=useState<File|null>(null),[title,setTitle]=useState(''),[rights,setRights]=useState(false);
+  const [unit,setUnit]=useState(''),[objective,setObjective]=useState(''),[first,setFirst]=useState(1),[last,setLast]=useState(1);
+  const [understanding,setUnderstanding]=useState<Question>(emptyQuestion(1)),[homework,setHomework]=useState<Question>(emptyQuestion(1));
+  const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [suggestionAvailable,setSuggestionAvailable]=useState(false),[sharing,setSharing]=useState(false);
+  const [suggestionNotice,setSuggestionNotice]=useState('');
+  const [preview,setPreview]=useState(1),[excerpt,setExcerpt]=useState('');
+  const reader=readers.find(x=>x.id===selected);
+  async function load(){const value=await familyRequest<{items:Reader[]}>(root);setReaders(value.items);setSelected(old=>value.items.some(x=>x.id===old)?old:value.items[0]?.id||'');}
+  useEffect(()=>{void load().catch(()=>setError('暂时无法读取原书列表。'));
+    void familyRequest<{available:boolean}>(root+'/suggestion-capability').then(r=>setSuggestionAvailable(r.available)).catch(()=>setSuggestionAvailable(false));
+  },[]);
+  useEffect(()=>{if(reader){
+    setFirst(1);setLast(reader.page_count);setPreview(1);setUnit(reader.title);setReviewed(false);
+    setUnderstanding(emptyQuestion(1));setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionNotice('');
+  }},[reader?.id]);
+  useEffect(()=>{setSharing(false);setReviewed(false);setSuggestionNotice('');},[first,last]);
+  useEffect(()=>{setExcerpt('');if(!reader)return;let live=true;
+    void familyRequest<{text:string}>(root+'/'+reader.id+'/text/'+preview).then(r=>{if(live)setExcerpt(r.text);})
+      .catch(()=>{if(live)setExcerpt('当前页无可用提取文字或内容过长；无法为该页准备本地共读。');});
+    return()=>{live=false};
+  },[reader?.id,preview]);
+  async function run(fn:()=>Promise<void>){if(busy)return;setBusy(true);setError('');
+    try{await fn();}catch(e){const code=e instanceof Error?e.message:'';
+      setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和两道不同的题目。扫描件或超长页面暂不支持共读。':
+               code==='413'?'PDF 最大 8 MB。':code==='429'?'已达家庭资料或课程数量限制。':
+               code==='409'?'原书版本文件缺失或损坏，请恢复相同原件。':
+               code==='503'?'本地私有原书 AI 建议未启用，可继续手动准备。':
+               code==='502'?'AI 的题目未通过原页证据验证。请手动核对并填写。':'操作未完成，请重试。');
+    }finally{setBusy(false);}
+  }
+  return <section className="sfb-private-reader" aria-label="私有原书完整单元">
+    <span className="sfb-kicker">01 · 原书</span><h3>使用自己有权使用的原书 PDF</h3><p>上传后选择完整单元的真实页码。默认原页与文字只在本家庭使用。只有主动授权下方的 AI 建议，才发送选定单元的有限文字；私有原书与孩子档案不上传。理解题与课后练习需家长核对，并非出版社原配习题。</p>
+    <form className="sfb-form" onSubmit={e=>{e.preventDefault();if(!file)return;void run(async()=>{
+      const body=new FormData();body.append('file',file);body.append('title',title);body.append('rights',String(rights));
+      const r=await fetch('/api/'+root,{method:'POST',body,cache:'no-store'});
+      if(!r.ok)throw new Error(String(r.status));
+      const uploaded:Reader=await r.json();await load();setSelected(uploaded.id);setFile(null);setTitle('');setRights(false);
+    })}}>
+      <label>教材名<input value={title} required maxLength={100} onChange={e=>setTitle(e.target.value)}/></label>
+      <label>原书 PDF（最多 8 MB / 40 页）<input type="file" accept="application/pdf,.pdf" required onChange={e=>setFile(e.target.files?.[0]||null)}/></label>
+      <label className="sfb-check"><input type="checkbox" checked={rights} required onChange={e=>setRights(e.target.checked)}/>我有权为本家庭使用此文件。</label>
+      <button disabled={busy||!file||!rights}>上传授权原书</button>
+    </form>
+    {!!readers.length&&<label>选择已上传原书<select disabled={busy} value={selected} onChange={e=>setSelected(e.target.value)}>{readers.map(x=><option key={x.id} value={x.id}>{x.title} · {x.page_count} 页</option>)}</select></label>}
+    {reader&&<>
+      <details><summary>核对原页与提取文字</summary>
+        <label>预览页码<input type="number" min={1} max={reader.page_count} value={preview} onChange={e=>setPreview(Math.max(1,Math.min(reader.page_count,Number(e.target.value)||1)))}/></label>
+        <img src={'/api/'+root+'/'+reader.id+'/page/'+preview} alt={'原书第 '+preview+' 页'} style={{maxWidth:'100%',maxHeight:'60vh',objectFit:'contain'}}/>
+        <p>{excerpt}</p>
+      </details>
+      <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
+        await familyRequest('family/reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),reader_id:reader.id,title:unit,
+          objective,first_page:first,last_page:last,understanding,homework,confirm_reviewed:reviewed});
+        setReviewed(false);await onQueued();
+      })}}>
+        <span className="sfb-kicker">02 · 定义单元</span>
+        <label>完整单元名称<input required maxLength={100} value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setReviewed(false);}}/></label>
+        <label>本单元学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
+        <label>完整单元首页（PDF 实际页码）<input type="number" required min={1} max={reader.page_count} value={first} disabled={busy} onChange={e=>setFirst(Number(e.target.value))}/></label>
+        <label>完整单元末页（包括所有正文）<input type="number" required min={first} max={reader.page_count} value={last} disabled={busy} onChange={e=>setLast(Number(e.target.value))}/></label>
+        <fieldset className="sfb-form"><legend>AI 建议（可选）</legend>
+          <p>为当前完整单元建议学习目标、理解检查和独立补充练习。每次最多 16 页及 6000 字符；超出范围请手动填写，不截断完整单元。</p>
+          {suggestionAvailable?<>
+            <label className="sfb-check"><input type="checkbox" checked={sharing} disabled={busy} onChange={e=>setSharing(e.target.checked)}/>我有权发送这次所选原页的教育文字给本机已配置的模型，确认不含孩子姓名、档案或其他隐私。</label>
+            <button type="button" className="secondary" disabled={busy||!sharing||first>last||last-first+1>16} onClick={()=>void run(async()=>{
+              setSharing(false);setReviewed(false);setSuggestionNotice('');
+              const data=await familyRequest<{suggestion:{objective:string;understanding:Question;homework:Question};source_sha256:string;first_page:number;last_page:number;requires_review:boolean}>(
+                root+'/'+reader.id+'/suggestions','POST',{first_page:first,last_page:last,consent:true});
+              if(data.source_sha256!==reader.sha256||data.first_page!==first||data.last_page!==last||!data.requires_review)throw new Error('409');
+              setObjective(data.suggestion.objective);setUnderstanding(data.suggestion.understanding);setHomework(data.suggestion.homework);
+              setSuggestionNotice('建议已填入表单，还未创建课程。请逐条对照原页，修改或确认题目与答案后再提交。');
+            })}>AI 建议，核对后提交</button>
+          </>:<small>本地模型 AI 建议不可用；以下学习目标与题目可完整手工准备。</small>}
+          {suggestionNotice&&<p role="status">{suggestionNotice}</p>}
+        </fieldset>
+        <span className="sfb-kicker">03 · 核对理解与练习</span>
+        <ReviewQuestion label="共读中的理解检查" value={understanding} change={value=>{setUnderstanding(value);setReviewed(false);}} max={reader.page_count} disabled={busy}/>
+        <ReviewQuestion label="整单元读完后的练习" value={homework} change={value=>{setHomework(value);setReviewed(false);}} max={reader.page_count} disabled={busy}/>
+        <label className="sfb-check"><input type="checkbox" required checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我已核对完整单元、页码及题目答案。</label>
+        <button disabled={busy||!reviewed}>准备完整原书课堂</button>
+      </form>
+    </>}
+    {error&&<p className="sfb-alert" role="status">{error}</p>}
+  </section>;
+}

@@ -1,5 +1,5 @@
 import './classroom-layout.css';
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
 import type {ObjectDetector} from '@mediapipe/tasks-vision';
 import {ApiError, getStudioSession, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
@@ -8,10 +8,12 @@ import {Family,FamilyProvision} from './family';
 import {Analytics} from './analytics';
 import {AdminHome} from './admin-home';
 import {TeacherAvatar} from './teacher-avatar';
+import {activeCue,cueLabel,takeFamilyGreeting,teacherAudio,type AudioCue} from './teacher-audio';
 import {ReviewDesk,TeacherReviewList} from './review';
 import {Materials} from './materials';
 import {TeacherShell} from './teacher-shell';
 import {SpeechPanel,VisionAssist} from './media-runtime';
+import {classifyVisionFrame, isVisionTarget, visionTargets} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
 import {isListeningChoice} from './room-view';
@@ -45,7 +47,6 @@ function readInvitation(): {pending: PendingInvitation|null; invalid: boolean} {
     return {pending:decodeInvitation(stored?.token,stored?.courseId),invalid:false};
   } catch { return {pending:null,invalid:false}; }
 }
-const initialInvitation = readInvitation();
 const modelURL = import.meta.env.VITE_DETECTOR_MODEL_URL ??
   import.meta.env.BASE_URL + 'vendor/ball-detector.tflite';
 const wasmURL = import.meta.env.VITE_VISION_WASM_URL ??
@@ -107,17 +108,18 @@ function Takeaways({room}: {room: Classroom}) {
   </section>;
 }
 
-function App() {
-  const [room, setRoom] = useState<Classroom|null>(null);
-  const [status, setStatus] = useState(initialInvitation.invalid ? '邀请链接不完整，请向老师索取新的链接。' : '');
-  const [invitation,setInvitation] = useState(initialInvitation.pending);
+function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(learning?:boolean)=>void}) {
+  const [initialInvitation]=useState(()=>initialRoom?{pending:null,invalid:false}:readInvitation());
+  const [room, setRoom] = useState<Classroom|null>(initialRoom);
+  const [status, setStatus] = useState(!initialRoom&&initialInvitation.invalid ? '邀请链接不完整，请向老师索取新的链接。' : '');
+  const [invitation,setInvitation] = useState(initialRoom?null:initialInvitation.pending);
   const [pilot,setPilot] = useState<boolean|null>(null);
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
   const [catalogError, setCatalogError] = useState(false);
-  const [restoreId, setRestoreId] = useState<string|null>(()=>initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
-  const [restoring, setRestoring] = useState(true);
+  const [restoreId, setRestoreId] = useState<string|null>(()=>initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
+  const [restoring, setRestoring] = useState(!initialRoom);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream|null>(null);
   const detector = useRef<ObjectDetector|null>(null);
@@ -144,7 +146,9 @@ function App() {
   }
   useEffect(() => {
     let alive = true;
-    const id = initialInvitation.pending ? null : sessionStorage.getItem(sessionKey);
+    // A same-document family handoff already authenticated the room and
+    // carries its full snapshot. Refresh/Forward still restore from the API.
+    const id = initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey);
     if (!id) setRestoring(false);
     else restore(id).then(r => {if (alive) {setRoom(r);setRestoreId(null);}}).catch(error => {
       if (alive) {
@@ -155,7 +159,7 @@ function App() {
     void getStudioSession().then(async settings=>{
       if (!alive) return;
       setPilot(settings.pilot);
-      if (!settings.pilot && !initialInvitation.pending) setCourses(await listCourses());
+      if (!settings.pilot && (initialRoom||!initialInvitation.pending)) setCourses(await listCourses());
     }).catch(()=>{if (alive) setCatalogError(true);});
     const pause = () => {
       if (!stream.current && !cameraRequested.current) return;
@@ -237,86 +241,93 @@ function App() {
   const full = room?.course.flow === 'full';
   const displayedPrompt = room ? roomPrompt(room) : null;
   const pictureOnly = room?.course.flow === 'picture';
-  const caption = (pictureOnly || room?.course.customized) && room?.result && /^(picture|transfer)_/.test(room.result) ? ({picture_correct:'答对了！',picture_other:'选了另一张图片。',transfer_correct:'换一张图也认出来了！',transfer_other:'这次选了另一张图。'} as Record<string,string>)[room.result] : room?.result && captions[room.result];
+  const workflowResult = room?.evidence?.some(e=>e.stage.startsWith('w-'));
+  const caption = workflowResult && room?.result === 'physical_correct' ? '识别到目标实物！本次观察已记录。' :
+    workflowResult && room?.result === 'timeout' ? '这次没有识别到目标，未验证实物。' : (pictureOnly || room?.course.customized) && room?.result && /^(picture|transfer)_/.test(room.result) ? ({picture_correct:'答对了！',picture_other:'选了另一张图片。',transfer_correct:'换一张图也认出来了！',transfer_other:'这次选了另一张图。'} as Record<string,string>)[room.result] : room?.result && captions[room.result];
 
-  const playback = useRef<HTMLAudioElement|null>(null);
-  const [audioPlaying,setAudioPlaying]=useState(false);
-  function stopPlayback() {
-    setAudioPlaying(false);
-    const clip = playback.current;
-    playback.current = null;
-    if (clip) {clip.onplay = null;clip.onended = null;clip.onerror = null;clip.pause();}
-    window.speechSynthesis?.cancel();
+  const cue=useSyncExternalStore(teacherAudio.subscribe,teacherAudio.snapshot);
+  const audioOperation=useRef(0);
+  const [initialGreeting]=useState(()=>initialRoom?takeFamilyGreeting():null);
+  const greeting=useRef(initialGreeting);
+  function stopPlayback(next:AudioCue='idle') {
+    audioOperation.current++;
+    teacherAudio.stop(next);
   }
   useEffect(()=>{
-    const pauseHidden = () => {if (document.hidden) stopPlayback();};
+    const pauseHidden = () => {
+      if(document.hidden&&activeCue(teacherAudio.snapshot()))stopPlayback('paused');
+    };
+    const pausePage = () => {
+      if(activeCue(teacherAudio.snapshot()))stopPlayback('paused');
+    };
     document.addEventListener('visibilitychange',pauseHidden);
-    window.addEventListener('pagehide',stopPlayback);
+    window.addEventListener('pagehide',pausePage);
     return ()=>{document.removeEventListener('visibilitychange',pauseHidden);
-      window.removeEventListener('pagehide',stopPlayback);stopPlayback();};
+      window.removeEventListener('pagehide',pausePage);stopPlayback();};
   },[room?.session_id,room?.phase]);
 
   function playListening() {
     if (!room || !isListening(room) || sending.current) return;
     stopPlayback();setStatus('');
-    const asset = room.activity?.audio_asset_id;
-    const failed = '题目音频暂时无法播放。可以重播或跳过听音题。';
-    if (!asset || !/^[a-z0-9-]+$/.test(asset)) {setStatus(failed);return;}
-    const clip = new Audio(import.meta.env.BASE_URL + 'audio/' + asset + '.mp3');
-    playback.current = clip;
-    clip.onplay=()=>{if(playback.current===clip)setAudioPlaying(true);};
-    const onError = () => {
-      if (playback.current === clip) {stopPlayback();setStatus(failed);}
-    };
-    clip.onerror = onError;
-    clip.onended = () => {
-      if (playback.current !== clip) return;
-      stopPlayback();
-      if (!isListeningChoice(room)) void record('audio_played');
-    };
-    void clip.play().catch(onError);
+    const operation=audioOperation.current;
+    const asset=room.activity?.audio_asset_id;
+    if(!asset||!/^[-a-z0-9]+$/.test(asset)){
+      teacherAudio.stop('failed');return;
+    }
+    // Only this exact scored clip may unlock the options, on its real end.
+    // A greeting, fallback, failed/blocked playback or skip never earns it.
+    void teacherAudio.play(classroomAudioUrl(room,asset)).then(outcome=>{
+      if (operation!==audioOperation.current) return;
+      if(outcome==='finished'&&!isListeningChoice(room))void record('audio_played');
+    });
   }
 
-  function speak() {
-    const asset = room?.activity?.audio_asset_id;
-    if (room?.course.course_id.startsWith('family-')&&room.activity?.id&&displayedPrompt) {
-      stopPlayback();
-      const clip=new Audio('/api/classrooms/'+encodeURIComponent(room.session_id)+'/narration/'+encodeURIComponent(room.activity.id));
-      playback.current=clip;
-      clip.onplay=()=>{if(playback.current===clip)setAudioPlaying(true);};
-      clip.onended=()=>{if(playback.current===clip)stopPlayback();};
-      const fallback=()=>{if(playback.current===clip){stopPlayback();speakLocal();}};
-      clip.onerror=fallback;
-      void clip.play().catch(fallback);
-      return;
-    }
-    if (room && asset && /^[a-z0-9-]+$/i.test(asset)) {
-      window.speechSynthesis?.cancel();
-      stopPlayback();
-      const clip = new Audio(classroomAudioUrl(room, asset));
-      playback.current = clip;
-    clip.onplay=()=>{if(playback.current===clip)setAudioPlaying(true);};
-      clip.onended=()=>{if(playback.current===clip)stopPlayback();};
-      void clip.play().catch(()=>{if (playback.current === clip) {stopPlayback();setStatus('英语音频暂时无法播放，请看屏幕上的提示。');}});
-      return;
-    }
-    speakLocal();
-  }
-  function speakLocal() {
-    const voice = window.speechSynthesis?.getVoices().find(v=>v.localService && v.lang.startsWith('en'));
-    if (!voice || !displayedPrompt) {setStatus('本机暂未提供英语语音，仍可看屏幕上的英语提示。'); return;}
-    const line = new SpeechSynthesisUtterance(displayedPrompt);
-    line.voice = voice; line.rate = .82;
-    line.onstart=()=>setAudioPlaying(true);line.onend=()=>setAudioPlaying(false);line.onerror=()=>setAudioPlaying(false);
-    window.speechSynthesis.cancel(); window.speechSynthesis.speak(line);
+  function speak(){
+    if(!room||!displayedPrompt)return;
+    stopPlayback();const operation=audioOperation.current;
+    const asset=room.activity?.audio_asset_id;
+    const familyCourse=room.course.course_id.startsWith('family-');
+    // Private uploaded original reader text must never go to a provider.
+    // The immutable rendered page is still the source of truth.
+    const privateText=room.activity?.reader_id==='family-pdf'&&'reader_text' in room.activity
+      &&typeof room.activity.reader_text==='string'?room.activity.reader_text:null;
+    if(room.activity?.reader_id==='family-pdf'){void teacherAudio.local(privateText||displayedPrompt);return;}
+    const url=familyCourse&&room.activity?.id?
+      '/api/classrooms/'+encodeURIComponent(room.session_id)+'/narration/'+encodeURIComponent(room.activity.id):
+      asset&&/^[a-z0-9-]+$/i.test(asset)?classroomAudioUrl(room,asset):null;
+    if(!url){void teacherAudio.local(displayedPrompt);return;}
+    // An unavailable asset may have a local-device speech fallback. A policy
+    // rejection requires a fresh tap: don't pretend it played.
+    void teacherAudio.play(url).then(outcome=>{
+      if(operation===audioOperation.current&&outcome==='failed'&&familyCourse)
+        void teacherAudio.local(displayedPrompt);
+    });
   }
   useEffect(()=>{
-    if(room?.course.course_id.startsWith('family-')&&room.phase!=='done'&&displayedPrompt&&!document.hidden) speak();
+    let live=true;
+    const pending=greeting.current;greeting.current=null;
+    const operation=audioOperation.current;
+    const auto=()=>{
+      if(live&&operation===audioOperation.current&&room&&(pending||room.course.course_id.startsWith('family-'))&&
+        room.phase!=='done'&&displayedPrompt&&!document.hidden)speak();
+    };
+    if(pending){
+      // While the parent-created room arrives, Momo finishes the same
+      // element's short greeting. If the next clip is refused, show replay.
+      if(room?.phase==='done'||!room){stopPlayback();return;}
+      void pending.then(auto);
+    }else auto();
+    return()=>{live=false;};
   },[room?.session_id,room?.phase]);
 
   async function enableCamera() {
     if (!room || cameraRequested.current || pending.current) return;
     cameraRequested.current = true;
+    const target = room.activity?.kind==='vision' ? room.activity.target : 'ball';
+    if (!isVisionTarget(target)) {
+      setStatus('当前识别目标不受支持，将跳过识别。');
+      await record('camera_unavailable'); return;
+    }
     const token = ++generation.current;
     setCamera(true); setStatus('正在请求摄像头和加载本地识别模型…');
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -344,14 +355,13 @@ function App() {
       });
       if (token !== generation.current) {model.close(); return;}
       detector.current = model;
-      setStatus('把球举到镜头前。也可以随时切到图片。');
+      setStatus('把'+visionTargets[target].label+'举到镜头前。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以随时切到图片。'));
       const deadline = performance.now() + 1000 * room.course.timeout_seconds;
-      let streak = 0, lastFrame = -1, priorChoice = '', weakBall = 0;
-      const otherLabels = new Set(['book','cup','bottle','teddy bear']);
+      let streak = 0, lastFrame = -1, priorChoice = '', weakTarget = 0;
       const sample = () => {
         if (token !== generation.current) return;
         if (performance.now() >= deadline) {
-          if (room.course.customized && weakBall > 0) void record('vision','ball',weakBall);
+          if (room.course.customized && weakTarget > 0) void record('vision',target,weakTarget,'local');
           else void record('timeout');
           return;
         }
@@ -359,14 +369,11 @@ function App() {
           if (v.readyState >= 2 && v.currentTime !== lastFrame) {
             lastFrame = v.currentTime;
             const categories = model.detectForVideo(v, performance.now()).detections.flatMap(x=>x.categories);
-            const ball = Math.max(0,...categories.filter(c=>c.categoryName === 'sports ball').map(c=>c.score));
-            const other = room.course.customized
-              ? Math.max(0,...categories.filter(c=>otherLabels.has(c.categoryName)).map(c=>c.score)) : 0;
-            if (ball > 0 && ball < .65) weakBall = Math.max(weakBall,ball);
-            const choice = ball >= .65 ? 'ball' : !ball && other >= .8 ? 'other' : '';
+            const {choice,confidence,weak}=classifyVisionFrame(categories,target,Boolean(room.course.customized));
+            weakTarget = Math.max(weakTarget,weak);
             streak = !choice ? 0 : choice === priorChoice ? streak + 1 : 1;
-            priorChoice = choice;
-            if (streak >= 3 && choice) {void record('vision',choice,choice === 'ball' ? ball : other);return;}
+            priorChoice = choice ?? '';
+            if (streak >= 3 && choice) {void record('vision',choice,confidence,'local');return;}
           }
           timer.current = setTimeout(sample,180);
         } catch {void record('camera_unavailable');}
@@ -376,7 +383,7 @@ function App() {
   }
 
   return <main className="classroom-page">
-    <header><span className="class-brand">STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family">家长端</a></nav></header>
+    <header><span className="class-brand">STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family" onClick={e=>{e.preventDefault();onFamily();}}>家长端</a></nav></header>
     <section className="card class-surface">
       <div className="class-banner"><div><span className="class-kicker">{room ? (room.phase==='done' ? '课堂回顾' : '英语练习') : '英语小课堂'}</span>
       <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>{!room && <p>听一听、看一看，选一节课开始吧。</p>}</div>
@@ -393,10 +400,10 @@ function App() {
         <div className="class-course-grid">{courses?.map(course=><button className="class-course" key={course.course_id} onClick={()=>begin(course.course_id)}
           disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
       </> : <>
-        <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'} audioPlaying={audioPlaying}/><div className="class-question"><span className="class-lesson-label">{room.phase==='done' ? '我们做完啦' : '轮到你啦'}</span>
+        <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'||isListeningChoice(room)} cue={cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(cue,room.phase==='done'?'我们做完啦':isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
-          <button className="secondary" onClick={speak}>播放英语</button>
+          <button className="secondary" onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
         </>}
         {!displayedPrompt && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
@@ -425,18 +432,20 @@ function App() {
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}
         <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
-        {(room.phase==='vision'||room.activity?.kind==='vision') && camera && <VisionAssist key={room.session_id} sessionId={room.session_id} video={video} onObservation={(label,confidence)=>record('vision',label==='ball'?'ball':'other',confidence,'cloud')}/>}
+        {(room.phase==='vision'||(room.activity?.kind==='vision'&&room.activity.target==='ball')) && camera &&
+          <VisionAssist key={room.session_id+':'+room.phase} sessionId={room.session_id} video={video}
+            onObservation={(label,confidence)=>record('vision',label==='ball'?'ball':'other',confidence,'cloud')}/>}
         {(room.phase === 'vision' || room.activity?.kind === 'vision') && !pending.current && <div className="actions">
           <button onClick={enableCamera} disabled={busy || camera}>打开摄像头</button>
           {camera && <button className="secondary" onClick={()=>{stopCamera();setCamera(false);setStatus('摄像头已停止。');}}>停止摄像头</button>}
-          <button className="secondary" disabled={busy} onClick={()=>record('camera_unavailable')}>用图片继续</button>
+          <button className="secondary" disabled={busy} onClick={()=>record('camera_unavailable')}>{room.activity?.kind==='vision'?'跳过识别，继续':'用图片继续'}</button>
         </div>}
         {(room.phase === 'picture' || room.phase === 'transfer') && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record(room.phase === 'transfer' ? 'transfer' : 'picture',id)}/>}
         {room.feedback&&<p className="status" role="status">{room.feedback}</p>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
-        {room.phase === 'done' && room.course.course_id.startsWith('family-')&&<a className="secondary" href="?mode=family&tab=learning">回家长端查看学习记录</a>}
+        {room.phase === 'done' && room.course.course_id.startsWith('family-')&&<a className="secondary" href="?mode=family&tab=learning" onClick={e=>{e.preventDefault();onFamily(true);}}>回家长端查看学习记录</a>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
@@ -447,15 +456,33 @@ function App() {
   </main>;
 }
 
-const teacherMode=pageMode && ['admin','studio','knowledge','materials','reviews','analytics','family-admin'].includes(pageMode);
 function Root(){
-  if (pageMode==='family') return <Family/>;
-  if (pageMode==='review') return <ReviewDesk/>;
-  if (!teacherMode) return <App/>;
-  const content=pageMode==='studio' ? <Studio embedded/> : pageMode==='knowledge' ? <KnowledgeCenter embedded/> :
-    pageMode==='analytics' ? <Analytics embedded/> : pageMode==='materials' ? <Materials editorKey=""/> :
-    pageMode==='reviews' ? <TeacherReviewList editorKey=""/> :
-    pageMode==='family-admin' ? <FamilyProvision editorKey=""/> : <AdminHome/>;
-  return <TeacherShell mode={pageMode!}>{content}</TeacherShell>;
+  const [view,setView]=useState<{mode:string|null;initialRoom:Classroom|null}>({mode:pageMode,initialRoom:null});
+  useEffect(()=>{
+    const read=()=>setView({mode:new URLSearchParams(window.location.search).get('mode'),initialRoom:null});
+    window.addEventListener('popstate',read);
+    return()=>window.removeEventListener('popstate',read);
+  },[]);
+  const mode=view.mode;
+  const teacherMode=mode&&['admin','studio','knowledge','materials','reviews','analytics','family-admin'].includes(mode);
+  function enterRoom(room:Classroom){
+    // Do not reload the document: both the initial click and later clips use
+    // the same media element. Keep Back/Forward and refresh semantics intact.
+    sessionStorage.removeItem(invitationKey);
+    history.pushState(null,'',location.pathname);
+    setView({mode:null,initialRoom:room});
+  }
+  function openFamily(learning=false){
+    history.pushState(null,'',location.pathname+'?mode=family'+(learning?'&tab=learning':''));
+    setView({mode:'family',initialRoom:null});
+  }
+  if(mode==='family')return <Family onClassroom={enterRoom}/>;
+  if(mode==='review')return <ReviewDesk/>;
+  if(!teacherMode)return <App initialRoom={view.initialRoom} onFamily={openFamily}/>;
+  const content=mode==='studio' ? <Studio embedded/> : mode==='knowledge' ? <KnowledgeCenter embedded/> :
+    mode==='analytics' ? <Analytics embedded/> : mode==='materials' ? <Materials editorKey=""/> :
+    mode==='reviews' ? <TeacherReviewList editorKey=""/> :
+    mode==='family-admin' ? <FamilyProvision editorKey=""/> : <AdminHome/>;
+  return <TeacherShell mode={mode!}>{content}</TeacherShell>;
 }
 createRoot(document.getElementById('root')!).render(<Root/>);

@@ -13,6 +13,8 @@ from fastapi import HTTPException,Request as ApiRequest,Response
 from pydantic import BaseModel,ConfigDict,Field
 from pypdf import PdfReader
 
+from reader_storage import root_path,write_revision,read_revision,MAX_BYTES
+
 import ai_draft
 from knowledge_web import _request
 
@@ -26,10 +28,7 @@ PDFIUM_LOCK=RLock()
 
 
 def reader_file() -> tuple[Path,str]:
-    setting=os.getenv("STUDY_READING_STORAGE")
-    root=Path(setting or (r"E:\study-for-baby-knowledge\open-readers" if os.name=="nt" else "")).resolve()
-    if (not setting and os.name!="nt") or (os.name=="nt" and root.drive.lower()!="e:"):
-        raise HTTPException(503,"Configure private reader storage.")
+    root=root_path()
     path=root/"i-like-to-read.pdf"
     if not path.is_file():
         # Fixed authorized publisher source only; no URL from user or model.
@@ -47,7 +46,22 @@ def reader_file() -> tuple[Path,str]:
     if not 1<=path.stat().st_size<=8*1024*1024:
         raise ValueError("Original reader file size has changed.")
     data=path.read_bytes()
-    return path,sha256(data).hexdigest()
+    return write_revision(data)
+
+
+def pinned_reader_file(digest:str):
+    """Never substitute or refetch a newer edition when a room pins older bytes."""
+    from reader_storage import revision_path
+    path=revision_path(digest)
+    if path.exists():
+        return read_revision(digest)[0]
+    # Migrate legacy fixed-filename cache only if the digest matches.
+    legacy=root_path()/"i-like-to-read.pdf"
+    if legacy.is_file() and 1<=legacy.stat().st_size<=MAX_BYTES:
+        data=legacy.read_bytes()
+        if sha256(data).hexdigest()==digest:
+            return write_revision(data)[0]
+    raise HTTPException(409,"Original reader revision is unavailable; restore the exact source file.")
 
 
 def read_pages(path:Path) -> dict[int,str]:
@@ -133,10 +147,9 @@ def compile_reader(pages:dict[int,str],plan:ReaderPlan,digest:str):
 
 
 def prepare_open_reader(request:dict) -> dict:
-    path,digest=reader_file()
     source=request["source"]
-    if source.get("reader_sha")!=digest:
-        raise ValueError("Original reader revision changed.")
+    digest=source["reader_sha"]
+    path=pinned_reader_file(digest)
     pages=read_pages(path)
     if request.get("mode")=="template":
         plan=ReaderPlan(title="I like to read!",guides=[Guide(page=i,hint="Look at the picture and read together.") for i in PAGES])
@@ -180,9 +193,14 @@ def install_open_reader(app,database,cookie_name):
     def reader_page(sid:UUID,page:int,request:ApiRequest):
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
         activity=room.get("activity") or {}
-        if activity.get("reader_id")!=READER_ID or activity.get("reader_page")!=page or page not in PAGES:
+        if activity.get("reader_page")!=page or activity.get("kind")!="reading":
             raise HTTPException(404,"Page not in the current reading activity.")
-        path,digest=reader_file()
-        if activity.get("reader_sha")!=digest:
-            raise HTTPException(409,"Original reader revision mismatch.")
-        return Response(render_page(path,page),media_type="image/png")
+        digest=activity.get("reader_sha")
+        if activity.get("reader_id")==READER_ID and page in PAGES:
+            path=pinned_reader_file(digest)
+        elif activity.get("reader_id")=="family-pdf":
+            from private_reading import authorized_room_revision
+            path=authorized_room_revision(database,room,digest,page)
+        else:
+            raise HTTPException(404,"Page not in the current reading activity.")
+        return Response(render_page(path,page),media_type="image/png",headers={"Cache-Control":"private, no-store"})

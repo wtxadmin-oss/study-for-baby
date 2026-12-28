@@ -55,6 +55,26 @@ OPEN_BOOK=Textbook(title="I like to read! · 开放绘本",edition="open reader"
     source_url=BOOK_URL,summary="完整原创绘本，CC BY 3.0，可用于原页共读。"+ATTRIBUTION)
 COLUMNS="id,title,edition,level,source_url,summary,source_kind,study_topics,created_at"
 
+# Exact publisher-issued references; do not copy or fetch the textbook pages.
+# The 2026-12-28 interactive check of both demo launches displayed Login.
+POWER_UP_SECOND_L1 = "https://shop.cambridge.org/english/product/2700248230"
+POWER_UP_DIGITAL_INDEX = "https://www.cambridge.es/en/catalogue/primary/courses/powerup2ed/digital"
+
+
+def with_publisher_resources(book: dict) -> dict:
+    resources = []
+    if (book.get("source_url"), book.get("edition"), book.get("level")) == (POWER_UP_SECOND_L1, "second", "1"):
+        for role, label, isbn, component_url, launch in (
+            ("pupil_book", "学生用书 · Unit 1", "9781009810029", POWER_UP_SECOND_L1,
+             "https://www.blinklearning.com/v/1766063524/themes/tmpux/launch.php#responsive/book/6921232/638498196"),
+            ("activity_book", "配套练习册 · Unit 1", "9781009810081", "https://shop.cambridge.org/english/product/2700248231",
+             "https://www.blinklearning.com/v/1766063524/themes/tmpux/launch.php#responsive/book/6921236/638498412"),
+        ):
+            resources.append({"role":role,"label":label,"unit":1,"isbn":isbn,"publisher_index_url":POWER_UP_DIGITAL_INDEX,
+                              "component_url":component_url,"demo_url":launch,"access":"login_required","checked_on":"2026-12-28"})
+    return {**book, "publisher_resources":resources}
+
+
 
 def tokenize(receipt: str) -> str:
     return sha256(receipt.encode()).hexdigest()
@@ -131,14 +151,16 @@ def discover(raw: str) -> tuple[list[Textbook],str]:
     query,pu,edition,level=textbook_query(raw)
     if re.search(r"(?i)i\s+like\s+to\s+read|开放绘本",query):
         return [OPEN_BOOK],"open-reader"
+    fallback=[item for item in CATALOG if (not edition or item.edition==edition) and (not level or item.level==level)] if pu else []
     if knowledge_web.web_available():
         try:
             found=web_candidates(query,pu,edition,level)
         except knowledge_web.KnowledgeWebError:
             found=[]
         if found:
-            return found,"web"
-    fallback=[item for item in CATALOG if (not edition or item.edition==edition) and (not level or item.level==level)] if pu else []
+            # Keep exact curated editions before less precise live search results.
+            seen={item.source_url for item in fallback}
+            return (fallback+[item for item in found if item.source_url not in seen])[:8],"web"
     if textbook_bibliography.available():
         try:
             title=("Power Up"+(" Level "+level if level else "")) if pu else query
@@ -174,7 +196,7 @@ def install_family_library(router: APIRouter,database,guardian) -> None:
         with database.transaction() as db:
             rows=db.execute(f"""SELECT {COLUMNS} FROM family_textbooks WHERE family_id=%s
                                 ORDER BY created_at DESC,id LIMIT 100""",(fid,)).fetchall()
-        return {"textbooks":[with_objectives(row) for row in rows],"search_available":knowledge_web.web_available() or textbook_bibliography.available()}
+        return {"textbooks":[with_publisher_resources(with_objectives(row)) for row in rows],"search_available":knowledge_web.web_available() or textbook_bibliography.available()}
 
     @router.post("/library/discover")
     def discover_books(body: Discovery,fid: UUID=Depends(guardian)):
@@ -188,7 +210,7 @@ def install_family_library(router: APIRouter,database,guardian) -> None:
                 db.execute("""INSERT INTO family_textbook_candidates(token_hash,family_id,candidate,expires_at)
                            VALUES (%s,%s,%s,now()+interval '30 minutes')""",
                            (tokenize(receipt),fid,Jsonb(candidate)))
-                candidates.append({**candidate,"receipt":receipt})
+                candidates.append({**with_publisher_resources(candidate),"receipt":receipt})
         return {"candidates":candidates,"method":method}
 
     @router.post("/library/textbooks")
@@ -206,7 +228,7 @@ def install_family_library(router: APIRouter,database,guardian) -> None:
                 ON CONFLICT(family_id,source_url) DO UPDATE SET source_url=EXCLUDED.source_url RETURNING {COLUMNS}""",
                 (uuid4(),fid,item.title,item.edition,item.level,item.source_url,item.summary,item.source_kind,
                  item.study_topics)).fetchone()
-            return with_objectives(saved)
+            return with_publisher_resources(with_objectives(saved))
 
     @router.delete("/library/textbooks/{book_id}")
     def delete_book(book_id: UUID,fid: UUID=Depends(guardian)):

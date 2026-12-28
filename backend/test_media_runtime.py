@@ -70,3 +70,32 @@ def test_teacher_dialogue_never_uses_unapproved_text(monkeypatch):
         result=client.post(path,headers=headers,json=data)
         assert result.json()=={"feedback":dialogue.FEEDBACK["repeat"]}
         assert sent==[data["text"]]
+
+
+@pytest.mark.parametrize("target",["book","cup","bottle","teddy-bear"])
+def test_cloud_ball_adapter_rejects_nonball_even_with_guardian_consent(monkeypatch,target):
+    app=FastAPI()
+    sid=uuid4()
+    class DB:
+        def restore(self,*a,**kw):
+            return {"phase":"w-camera","activity":{"id":"w-camera","kind":"vision","target":target}}
+    calls=[]
+    monkeypatch.setattr(media,"provider",lambda kind:("https://example.org","test") if kind=="vision" else None)
+    monkeypatch.setattr(media,"_request",lambda *a,**k:calls.append(a))
+    media.install_media(app,DB(),lambda _: "classroom",lambda *_:True)
+    path=f"/api/classrooms/{sid}/media"
+    with TestClient(app) as client:
+        assert client.get(path).json()["vision"] is False
+        # The socket can be allowed by speech consent, but must reject a vision
+        # payload on this phase without ever reaching the provider.
+        with client.websocket_connect(path+"/live",headers={"Origin":"http://testserver"}) as ws:
+            ws.send_json({"kind":"vision","consent":True,"mime":"image/jpeg","payload":"dGVzdA=="})
+            assert ws.receive_json()=={"status":"unverified"}
+    assert calls==[]
+
+
+def test_ball_cloud_activity_keeps_legacy_and_authored_ball():
+    assert media.ball_cloud_activity({"phase":"vision","activity":{"id":"vision"}})
+    assert media.ball_cloud_activity({"phase":"w-camera","activity":{"id":"w-camera","kind":"vision","target":"ball"}})
+    assert not media.ball_cloud_activity({"phase":"w-camera","activity":{"id":"w-old","kind":"vision","target":"ball"}})
+    assert not media.ball_cloud_activity({"phase":"picture"})

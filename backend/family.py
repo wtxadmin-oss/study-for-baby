@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from analytics import classify
 
 COOKIE = "sfb_guardian"
+REVIEW_PAGE_SIZE = 20
 
 
 def competency_memory(rows):
@@ -187,11 +188,36 @@ def install_family(app, database, require_editor, pilot):
             raise HTTPException(404,"Review not found.")
         return open_room(learner_id,row["course_id"],response,fid,review_id)
 
-    @router.get("/learners/{learner_id}/progress")
-    def progress(learner_id:UUID,fid:UUID=Depends(guardian)):
+    @router.post("/learners/{learner_id}/reviews/{review_id}/resume")
+    def resume_review(learner_id:UUID,review_id:UUID,response:Response,fid:UUID=Depends(guardian)):
+        """Renew only the existing unfinished retake, never create another room."""
+        from main import classroom_path,cookie_name
+        token=secrets.token_urlsafe(32)
         with database.transaction() as db:
             owned(db,fid,learner_id)
-            db.execute("""INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at)
+            # Lock via UPDATE: if another request completes the room first, its
+            # new phase is checked before any token/expiry is changed.
+            row=db.execute("""UPDATE classrooms retake SET browser_token_hash=%s,
+                    expires_at=GREATEST(retake.expires_at,now()+interval '24 hours')
+                FROM learner_reviews r JOIN classrooms original ON original.session_id=r.session_id
+                WHERE r.id=%s AND r.learner_id=%s AND retake.session_id=r.retake_session_id
+                    AND retake.learner_id=r.learner_id AND original.learner_id=r.learner_id
+                    AND retake.course_id=original.course_id AND retake.version=original.version
+                    AND retake.phase<>'done' RETURNING retake.session_id""",
+                    (digest(token),review_id,learner_id)).fetchone()
+            if not row:
+                if not db.execute("SELECT 1 FROM learner_reviews WHERE id=%s AND learner_id=%s",
+                                  (review_id,learner_id)).fetchone():
+                    raise HTTPException(404,"Review not found.")
+                raise HTTPException(409,"Only unfinished, started reviews can be continued.")
+            sid=row["session_id"]
+            room=database._snapshot(db,sid,token,require_browser_token=True)
+        response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
+                            httponly=True,samesite="lax",secure=pilot)
+        return room
+
+    def ensure_reviews(db,learner_id):
+        db.execute("""INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at)
                 SELECT gen_random_uuid(),c.learner_id,c.session_id,d.delay,
                     coalesce((SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=c.session_id), c.started_at)
                     + make_interval(days=>d.delay)
@@ -199,18 +225,53 @@ def install_family(app, database, require_editor, pilot):
                 WHERE c.learner_id=%s AND c.phase='done' AND NOT EXISTS
                     (SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
                 ON CONFLICT(session_id,delay_days) DO NOTHING""",(learner_id,))
+
+    def review_page(db,learner_id,completed=False,after=None):
+        # Separate unresolved work from history, so completed rows cannot
+        # consume the actionable page. Due dates plus UUIDs make a stable
+        # keyset cursor even when one of those rows completes between requests.
+        params=[learner_id]
+        where="retake.phase='done'" if completed else "retake.phase IS DISTINCT FROM 'done'"
+        direction="DESC" if completed else "ASC"
+        if after is not None:
+            cursor=db.execute("SELECT due_at,id FROM learner_reviews WHERE id=%s AND learner_id=%s",
+                              (after,learner_id)).fetchone()
+            if not cursor:
+                raise HTTPException(404,"Review pagination cursor not found.")
+            operator="<" if completed else ">"
+            where+=f" AND (r.due_at,r.id) {operator} (%s,%s)"
+            params.extend((cursor["due_at"],cursor["id"]))
+        params.append(REVIEW_PAGE_SIZE+1)
+        rows=db.execute(f"""SELECT r.id,c.course_id,c.version,r.delay_days,r.due_at,
+                r.due_at<=now() AS due,CASE WHEN retake.phase='done' THEN 'completed'
+                WHEN r.retake_session_id IS NOT NULL THEN 'started' ELSE 'pending' END AS status
+                FROM learner_reviews r JOIN classrooms c ON c.session_id=r.session_id
+                LEFT JOIN classrooms retake ON retake.session_id=r.retake_session_id
+                WHERE r.learner_id=%s AND {where}
+                ORDER BY r.due_at {direction},r.id {direction} LIMIT %s""",params).fetchall()
+        page=rows[:REVIEW_PAGE_SIZE]
+        return {"reviews":page,"next":page[-1]["id"] if len(rows)>REVIEW_PAGE_SIZE else None}
+
+    @router.get("/learners/{learner_id}/reviews")
+    def reviews(learner_id:UUID,completed:bool=False,after:UUID|None=None,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            ensure_reviews(db,learner_id)
+            return review_page(db,learner_id,completed,after)
+
+    @router.get("/learners/{learner_id}/progress")
+    def progress(learner_id:UUID,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            ensure_reviews(db,learner_id)
             results=db.execute("""SELECT c.course_id,c.version,e.stage,e.result,
                 r.delay_days AS review_days,count(*) AS count FROM classroom_events e
                 JOIN classrooms c USING(session_id) LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
                 WHERE c.learner_id=%s AND e.stage IS NOT NULL
                 GROUP BY c.course_id,c.version,e.stage,e.result,r.delay_days
                 ORDER BY c.course_id,c.version,r.delay_days,e.stage,e.result""",(learner_id,)).fetchall()
-            reviews=db.execute("""SELECT r.id,c.course_id,c.version,r.delay_days,r.due_at,
-                r.due_at<=now() AS due,CASE WHEN retake.phase='done' THEN 'completed'
-                WHEN r.retake_session_id IS NOT NULL THEN 'started' ELSE 'pending' END AS status
-                FROM learner_reviews r JOIN classrooms c USING(session_id)
-                LEFT JOIN classrooms retake ON retake.session_id=r.retake_session_id WHERE r.learner_id=%s
-                ORDER BY r.due_at LIMIT 100""",(learner_id,)).fetchall()
+            active=review_page(db,learner_id)
+            history=review_page(db,learner_id,completed=True)
             memory=db.execute("""SELECT e.competency_id,k.term,c.course_id,r.delay_days AS review_days,
                 e.result,count(*) AS count,max(e.created_at) AS latest
                 FROM classroom_events e JOIN classrooms c USING(session_id)
@@ -218,7 +279,9 @@ def install_family(app, database, require_editor, pilot):
                 LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
                 WHERE c.learner_id=%s GROUP BY e.competency_id,k.term,c.course_id,r.delay_days,e.result""",
                 (learner_id,)).fetchall()
-            return {"evidence":results,"reviews":reviews,"competencies":competency_memory(memory)}
+            return {"evidence":results,"reviews":active["reviews"],"reviews_next":active["next"],
+                    "completed_reviews":history["reviews"],"completed_reviews_next":history["next"],
+                    "competencies":competency_memory(memory)}
 
     @router.delete("/learners/{learner_id}")
     def delete(learner_id:UUID,body:Delete,fid:UUID=Depends(guardian)):

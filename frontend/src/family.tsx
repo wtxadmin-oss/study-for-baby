@@ -1,6 +1,8 @@
 import './family-layout.css';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
+import type {Classroom} from './api';
+import {beginFamilyGreeting,cancelFamilyGreeting} from './teacher-audio';
 import {FamilyMedia,TextbookShelf} from './family-library';
 
 const familyTabs={textbooks:'我的教材',media:'我的素材',learning:'学习记录'} as const;
@@ -11,8 +13,10 @@ type Catalog={course_id:string;title:string;version:number};
 type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;resumable:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
+type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;due:boolean;status:"pending"|"started"|"completed"};
+type ReviewPage={reviews:Review[];next:string|null};
 type Progress={competencies:Competency[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
-  reviews:{id:string;course_id:string;version:number;delay_days:number;due_at:string;due:boolean;status:"pending"|"started"|"completed"}[]};
+  reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null};
 
 export function FamilyProvision({editorKey}:{editorKey?:string}) {
   const [key,setKey]=useState('');
@@ -29,7 +33,7 @@ export function FamilyProvision({editorKey}:{editorKey?:string}) {
   </section>;
 }
 
-export function Family() {
+export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
   const [key,setKey]=useState('');
   const [learners,setLearners]=useState<Learner[]|null>(null);
   const [selected,setSelected]=useState('');
@@ -38,6 +42,8 @@ export function Family() {
   const [courses,setCourses]=useState<Catalog[]>([]);
   const [course,setCourse]=useState('');
   const [progress,setProgress]=useState<{id:string;data:Progress}|null>(null);
+  const [progressLoading,setProgressLoading]=useState(false);
+  const [progressVersion,setProgressVersion]=useState(0);
   const [status,setStatus]=useState('');
   const [busy,setBusy]=useState(false);
   const [adding,setAdding]=useState(false);
@@ -61,16 +67,59 @@ export function Family() {
     }).catch(()=>{if(live)setRecent(null);});
     return()=>{live=false;};
   },[selected,activeTab]);
+  useEffect(()=>{
+    if(!selected||activeTab!=='learning')return;
+    let live=true;
+    setProgressLoading(true);
+    void familyRequest<Progress>('family/learners/'+selected+'/progress').then(result=>{
+      if(live)setProgress({id:selected,data:result});
+    }).catch(()=>{if(live){setProgress(null);setStatus('无法加载学习记录，请重试。');}})
+      .finally(()=>{if(live)setProgressLoading(false);});
+    return()=>{live=false;};
+  },[selected,activeTab,progressVersion]);
   async function run(fn:()=>Promise<void>){
     if(busy)return;
     setBusy(true);setStatus('');
     try{await fn();}catch{setStatus('没有完成这次操作。请检查网络或重新登录。');}finally{setBusy(false);}
   }
+  const opening=useRef<object|null>(null);
+  useEffect(()=>()=>{if(opening.current){opening.current=null;cancelFamilyGreeting();}},[]);
   async function open(path:string,body?:unknown){
-    const room=await familyRequest<{session_id:string}>(path,'POST',body);
-    sessionStorage.setItem('study-for-baby-s04',room.session_id);location.assign('?');
+    if(opening.current)return;
+    const token={};opening.current=token;
+    // Start the reusable audio element before the first await, while the actual
+    // parent gesture is still active. Navigation stays in the same document.
+    beginFamilyGreeting();
+    const hide=()=>{if(document.hidden)cancelFamilyGreeting();};
+    document.addEventListener('visibilitychange',hide);
+    const leave=()=>{if(opening.current===token){opening.current=null;cancelFamilyGreeting();}};
+    window.addEventListener('pagehide',leave);
+    try {
+      const room=await familyRequest<Classroom>(path,'POST',body);
+      if(opening.current!==token)return;
+      opening.current=null;
+      sessionStorage.setItem('study-for-baby-s04',room.session_id);onClassroom(room);
+    } catch(error){if(opening.current===token){opening.current=null;cancelFamilyGreeting();throw error;}}
+    finally{document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',leave);}
   }
   const path=learner?'family/learners/'+learner.id:'';
+  async function moreReviews(completed:boolean,cursor:string){
+    const page=await familyRequest<ReviewPage>(path+'/reviews?completed='+completed+'&after='+encodeURIComponent(cursor));
+    const listKey=completed?'completed_reviews':'reviews';
+    const nextKey=completed?'completed_reviews_next':'reviews_next';
+    setProgress(current=>{
+      if(current?.id!==selected||current.data[nextKey]!==cursor)return current;
+      const existing=new Set(current.data[listKey].map(r=>r.id));
+      return {id:current.id,data:{...current.data,[listKey]:[...current.data[listKey],...page.reviews.filter(r=>!existing.has(r.id))],[nextKey]:page.next}};
+    });
+  }
+  const reviewRows=(rows:Review[])=><ul className="sfb-review-list">{rows.map(r=><li key={r.id}><div>
+    <strong>{r.course_id} · V{r.version}</strong>
+    <div>第 {r.delay_days} 天 · {r.status==='completed'?'已完成':r.status==='started'?'已开始':r.due?'现在可复习':new Date(r.due_at).toLocaleString()}</div>
+    </div>
+    {r.status==='started'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id+'/resume'))}>继续复习</button>}
+    {r.due&&r.status==='pending'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id))}>开始复习</button>}
+  </li>)}</ul>;
   return <main className="sfb-family">
     <header className="sfb-family-head"><div><span>STUDY FOR BABY</span><h1>家长管理端</h1><p>查看学习记录，安排下一次练习。</p></div>
       <nav><a href="?">儿童课堂</a>{learners!==null&&<button className="secondary" disabled={busy} onClick={()=>void run(async()=>{
@@ -108,6 +157,18 @@ export function Family() {
       </aside>
       <div className="sfb-workspace">
         {!learner?<section className="sfb-panel"><h2>开始第一节课</h2><p>先添加或选择学习档案，再把课堂记录归入该档案。</p></section>:<>
+          <section className="sfb-panel"><div className="sfb-section-head"><div><span className="sfb-kicker">当前学习档案 · {learner.label}</span><h2>学习与复习</h2><p>未验证不等于答错；单次表现不能判定掌握。</p></div>
+            <button className="secondary" disabled={busy||progressLoading} onClick={()=>{setStatus('');setProgressVersion(v=>v+1);}}>查看学习记录</button></div>
+            {!data?<p role="status">{progressLoading?'正在加载学习记录…':'点击查看学习记录重试。'}</p>:<>
+              <h3>复习任务</h3>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程后会生成第 1 和第 7 天复习。'}</p>}
+              {reviewRows(data.reviews)}
+              {data.reviews_next&&<button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>moreReviews(false,data.reviews_next!))}>加载更多未完成复习</button>}
+              {!!data.completed_reviews.length&&<details key={learner.id}><summary>已完成复习记录</summary>
+                {reviewRows(data.completed_reviews)}
+                {data.completed_reviews_next&&<button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>moreReviews(true,data.completed_reviews_next!))}>加载更多历史记录</button>}
+              </details>}
+            </>}
+          </section>
           <section className="sfb-panel"><span className="sfb-kicker">当前学习档案</span><h2>{learner.label}</h2>
             <div className="sfb-actions"><label>选择课程<select value={course} onChange={e=>setCourse(e.target.value)}>
               {!courses.length&&<option value="">暂无可用课程</option>}
@@ -120,12 +181,7 @@ export function Family() {
               {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
             </article>):<p>还没有课堂记录。</p>}
           </section>
-          <section className="sfb-panel"><div className="sfb-section-head"><div><h2>学习与复习</h2><p>未验证不等于答错；单次表现不能判定掌握。</p></div>
-            <button className="secondary" disabled={busy} onClick={()=>void run(async()=>{setProgress({id:learner.id,data:await familyRequest<Progress>(path+'/progress')});})}>查看学习记录</button></div>
-            {!data?<p>打开记录后，即可查看复习任务和能力证据。</p>:<>
-              <h3>复习任务</h3>{!data.reviews.length&&<p>完成课程后会生成第 1 和第 7 天复习。</p>}
-              <ul className="sfb-review-list">{data.reviews.map(r=><li key={r.id}><div><strong>{r.course_id} · V{r.version}</strong><div>第 {r.delay_days} 天 · {r.status==='completed'?'已完成':r.status==='started'?'已开始':r.due?'现在可复习':new Date(r.due_at).toLocaleString()}</div></div>
-                {r.due&&r.status==='pending'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id))}>开始复习</button>}</li>)}</ul>
+          {data&&<section className="sfb-panel">
               <h3>跨课程能力记录</h3>{!data.competencies.length&&<p>当前没有绑定能力点的证据。</p>}
               {data.competencies.map(x=><article className="sfb-result" key={x.competency_id+':'+x.review_days}><strong>{x.term}</strong>
                 <p>{x.review_days?'第 '+x.review_days+' 天复习':'常规课堂'} · {x.courses.join('、')} · 最近记录 {new Date(x.latest).toLocaleString()}</p>
@@ -137,8 +193,7 @@ export function Family() {
                 }[x.advisory]}</small>}
               </article>)}
               {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result}：{e.count} 次</p>)}</details>}
-            </>}
-          </section>
+          </section>}
           <details className="sfb-panel" key={learner.id}><summary>档案设置与隐私</summary>
             <p>云端语音和视觉补充默认关闭，需要单独授权。不影响本地课堂。</p>
             <label className="sfb-check"><input type="checkbox" checked={learner.media_consent} disabled={busy} onChange={e=>{

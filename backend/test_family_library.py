@@ -28,8 +28,8 @@ def test_catalog_and_web_modes(monkeypatch):
         {"title":"Power Up Level 1","url":"https://www.cambridge.org/example#fragment"},
     ])
     found,method=discover("Power Up")
-    assert method=="web" and [x.source_url for x in found]==["https://www.cambridge.org/example"]
-    assert found[0].study_topics==[]
+    assert method=="web" and found[-1].source_url=="https://www.cambridge.org/example"
+    assert len(found)==4 and found[-1].study_topics==[]
     assert safe_url("https://x.internal/example") is None
 
 
@@ -74,3 +74,21 @@ def test_live_bibliography_does_not_claim_unverified_edition(monkeypatch):
     assert found[-1].edition=="未核实" and found[-1].study_topics==[]
     found,method=discover("Power Up original Level 1")
     assert method=="catalog" and len(found)==1
+
+
+def test_exact_second_edition_official_pair(database,monkeypatch):
+    monkeypatch.setattr(knowledge_web,"web_available",lambda:False)
+    monkeypatch.setattr(textbook_bibliography,"available",lambda:False)
+    a=guardian_client(database)
+    root="/api/family/library"
+    result=a.post(root+"/discover",json={"query":"Power Up 第二版 Level 1 Unit 1"}).json()
+    candidate=result["candidates"][0]
+    pair=candidate["publisher_resources"]
+    assert [(r["role"],r["isbn"],r["access"]) for r in pair]==[
+        ("pupil_book","9781009810029","login_required"),("activity_book","9781009810081","login_required")]
+    assert pair[0]["demo_url"]!=pair[1]["demo_url"] and candidate["study_topics"]==[]
+    saved=a.post(root+"/textbooks",json={"receipt":candidate["receipt"]}).json()
+    assert saved["publisher_resources"]==pair
+    assert a.get(root).json()["textbooks"][0]["publisher_resources"]==pair
+    original=a.post(root+"/discover",json={"query":"Power Up 初版 Level 1 Unit 1"}).json()["candidates"][0]
+    assert original["publisher_resources"]==[]
