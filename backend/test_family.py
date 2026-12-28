@@ -203,7 +203,7 @@ def test_review_history_cannot_starve_due_tasks_and_both_lists_page(database):
     assert progress["reviews"][0]["id"]==current["id"] and progress["reviews"][0]["due"]
     assert progress["reviews_next"] is None
     assert len(progress["completed_reviews"])==REVIEW_PAGE_SIZE
-    assert all(r["status"]=="completed" for r in progress["completed_reviews"])
+    assert all(r["status"]=="completed" and r["completed_at"] is None for r in progress["completed_reviews"])
     assert b.get(path+"/reviews").status_code==404
     assert b.get(root+other+"/reviews",params={"completed":True,"after":progress["completed_reviews_next"]}).status_code==404
     history=progress["completed_reviews"]
@@ -261,3 +261,45 @@ def test_competency_memory_groups_versions_by_stable_id_and_retake():
     assert original["courses"]==["my-colors","my-toys"]
     assert (original["correct"],original["incorrect"],original["unverified"],original["valid"])==(1,2,5,3)
     assert (retake["correct"],retake["valid"],retake["advisory"])==(1,1,None)
+
+
+def test_overdue_review_slots_are_not_actual_attempt_days(database):
+    from datetime import datetime, timedelta, timezone
+    a,learner=guardian_learner(database)
+    b,other=guardian_learner(database)
+    root="/api/family/learners/"
+    path=root+learner
+    original=finish_original(a,path)
+    # Replay the same original and both review slots on day eight. Timestamps
+    # are synthetic; tasks still use their original 1/7 planned schedule.
+    second=datetime.now(timezone.utc).replace(microsecond=0)-timedelta(minutes=1)
+    first=second-timedelta(minutes=5)
+    origin=first-timedelta(days=8)
+    with database.transaction() as db:
+        db.execute("UPDATE classroom_events SET created_at=%s WHERE session_id=%s",
+                   (origin,original["session_id"]))
+    before=a.get(path+"/progress").json()["reviews"]
+    assert [row["delay_days"] for row in before]==[1,7]
+    assert all(row["due"] and row["started_at"] is None and row["completed_at"] is None for row in before)
+    for row,actual in zip(before,(first,second)):
+        assert datetime.fromisoformat(row["due_at"])==origin+timedelta(days=row["delay_days"])
+        retake=a.post(path+"/reviews/"+row["id"]).json()
+        assert retake["course"]["version"]==original["course"]["version"]
+        sid=retake["session_id"]
+        assert event(a,sid,"camera_unavailable").json()["phase"]=="picture"
+        assert event(a,sid,"picture",choice="ball").json()["phase"]=="done"
+        with database.transaction() as db:
+            db.execute("UPDATE classrooms SET started_at=%s WHERE session_id=%s",(actual-timedelta(minutes=2),sid))
+            db.execute("UPDATE classroom_events SET created_at=%s WHERE session_id=%s",(actual,sid))
+    progress=a.get(path+"/progress").json()
+    assert progress["reviews"]==[]
+    history=sorted(progress["completed_reviews"],key=lambda row:row["delay_days"])
+    assert [row["id"] for row in history]==[row["id"] for row in before]
+    for row,actual in zip(history,(first,second)):
+        assert row["status"]=="completed" and row["version"]==original["course"]["version"]
+        assert datetime.fromisoformat(row["completed_at"])==actual
+        assert datetime.fromisoformat(row["started_at"])==actual-timedelta(minutes=2)
+    assert history==sorted(a.get(path+"/reviews",params={"completed":True}).json()["reviews"],
+                           key=lambda row:row["delay_days"])
+    assert b.get(path+"/progress").status_code==404
+    assert b.get(root+other+"/reviews",params={"completed":True}).json()["reviews"]==[]

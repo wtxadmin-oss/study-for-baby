@@ -243,6 +243,10 @@ def install_family(app, database, require_editor, pilot):
             params.extend((cursor["due_at"],cursor["id"]))
         params.append(REVIEW_PAGE_SIZE+1)
         rows=db.execute(f"""SELECT r.id,c.course_id,c.version,r.delay_days,r.due_at,
+                retake.started_at AS started_at,
+                CASE WHEN retake.phase='done' THEN
+                    (SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=retake.session_id)
+                END AS completed_at,
                 r.due_at<=now() AS due,CASE WHEN retake.phase='done' THEN 'completed'
                 WHEN r.retake_session_id IS NOT NULL THEN 'started' ELSE 'pending' END AS status
                 FROM learner_reviews r JOIN classrooms c ON c.session_id=r.session_id
