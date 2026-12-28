@@ -204,3 +204,17 @@ def install_open_reader(app,database,cookie_name):
         else:
             raise HTTPException(404,"Page not in the current reading activity.")
         return Response(render_page(path,page),media_type="image/png",headers={"Cache-Control":"private, no-store"})
+
+
+    @app.get("/api/classrooms/{sid}/reader-review/{question_id}")
+    def reader_review(sid:UUID,question_id:str,request:ApiRequest):
+        # No page or revision supplied by the browser. The committed result
+        # in the immutable room resolves the sole eligible source.
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        source=room.get("source_review")
+        if not source or source["question_id"]!=question_id:
+            raise HTTPException(404,"Question source is not available for this classroom.")
+        from private_reading import authorized_room_revision
+        page=source["page"]
+        path=authorized_room_revision(database,room,source["reader_sha"],page)
+        return Response(render_page(path,page),media_type="image/png",headers={"Cache-Control":"private, no-store"})

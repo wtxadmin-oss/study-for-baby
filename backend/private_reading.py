@@ -220,6 +220,7 @@ def prepare_private_reader(request:dict):
         if reverse:
             options.reverse()
         return {"id":id,"kind":kind,"prompt":q.question,"options":options,"correct_option_id":"choice-a",
+                "review_source_step":f"w-read-{q.page}",
                 "teacher_action":"listen","teacher_note":("理解检查" if kind=="comprehension" else "补充课后练习")+f" · 原书第 {q.page} 页",
                 "feedback_correct":"That's right!","feedback_other":"Let's look back at the page."}
     workflow=[]

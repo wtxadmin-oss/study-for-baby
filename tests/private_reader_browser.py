@@ -90,7 +90,7 @@ try:
             section.get_by_label('完整单元名称').fill('My classroom reader')
             section.get_by_label('本单元学习目标').fill('Understand objects and locations in the room')
             for name,values in [('共读中的理解检查（家长审核的补充题）',('2','Where is the book?','On the table','Under the chair','book is on the table')),
-                                ('整单元读完后的练习（家长审核的补充题）',('3','What does the child do?','Reads a book','Runs outside','child reads the book'))]:
+                                ('整单元读完后的练习（家长审核的补充题）',('1','What color is the chair?','Blue','Red','blue chair'))]:
                 group=section.get_by_role('group',name=name)
                 for label,value in zip(('依据原书页','英语问题','正确选项','其他选项','原书证据（复制该页的短语，最多 160 字符）'),values):
                     group.get_by_label(label).fill(value)
@@ -147,16 +147,46 @@ try:
             assert page.evaluate('privateSpeechTest.spoken.length')==0
             click('播放英语');expect(page.get_by_role('button',name='再听一次')).to_be_visible()
             assert page.evaluate('privateSpeechTest.spoken')==[{'text':'The book is on the table.','local':True,'lang':'en-GB'}]
-            click('读完这一页，继续');click('选择On the table');original(3)
-            click('读完这一页，继续');click('选择Reads a book')
+            click('读完这一页，继续')
+            expect(page.get_by_role('button',name='和 Momo 回看原书第 2 页')).to_have_count(0)
+            click('选择Under the chair');original(3)
+            committed=ctx.request.get(origin+'/api/classrooms/'+sid).json()
+            assert committed['source_review']['page']==2
+            assert committed['phase']=='w-read-3'
+            # Reload must preserve the committed post-answer opportunity.
+            page.reload();original(3)
+            click('和 Momo 回看原书第 2 页')
+            expect(page.get_by_role('img',name='回看原书第 2 页')).to_be_visible()
+            expect(page.get_by_role('button',name='读完这一页，继续')).to_have_count(0)
+            page.get_by_role('button',name='听 Momo 读这一页').wait_for()
+            expect(page.get_by_role('button',name='听 Momo 读这一页')).to_be_enabled()
+            page.evaluate("privateSpeechTest.voices=[{localService:true,lang:'en-GB'}]")
+            click('听 Momo 读这一页')
+            assert page.evaluate('privateSpeechTest.spoken.at(-1).text')=='The book is on the table.'
+            assert ctx.request.get(origin+'/api/classrooms/'+sid).json()==committed
+            click('返回课堂（不计分）');original(3)
+            click('读完这一页，继续')
+            expect(page.get_by_role('button',name='和 Momo 回看原书第 2 页')).to_have_count(0)
+            click('选择Blue')
             expect(page.get_by_role('link',name='回家长端查看学习记录')).to_be_visible()
             room=ctx.request.get(origin+'/api/classrooms/'+sid).json()
-            assert [e['result'] for e in room['evidence']]==['reading_viewed','reading_viewed','comprehension_correct','reading_viewed','exercise_correct']
+            assert room['source_review']['page']==1
+            original_file.rename(held_file)
+            click('和 Momo 回看原书第 1 页')
+            expect(page.get_by_role('alert').filter(has_text='原书依据暂不可用')).to_be_visible()
+            expect(page.get_by_role('button',name='听 Momo 读这一页')).to_be_disabled()
+            held_file.rename(original_file);click('重试原书回看')
+            expect(page.get_by_role('button',name='听 Momo 读这一页')).to_be_enabled()
+            click('听 Momo 读这一页')
+            assert page.evaluate('privateSpeechTest.spoken.at(-1).text')=='The room has a blue chair.'
+            click('返回课堂（不计分）')
+            assert ctx.request.get(origin+'/api/classrooms/'+sid).json()==room
+            assert [e['result'] for e in room['evidence']]==['reading_viewed','reading_viewed','comprehension_other','reading_viewed','exercise_correct']
             assert browser.new_context().request.get(origin+f'/api/classrooms/{sid}/reader-page/3').status==404
             page.get_by_role('link',name='回家长端查看学习记录').click()
             expect(page.get_by_text('第 1 天',exact=False)).to_be_visible()
             browser.close()
-        print('PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, missing-page gate/recovery, exact local narration with late voice and remote-only rejection, 3 original pages, refresh, 2 distinct checks, evidence, isolation, review')
+        print('PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, missing-page gate/recovery, exact local narration with late voice and remote-only rejection, 3 original pages, refresh, 2 distinct source reviews, evidence, isolation, review')
 finally:
     if server:
         server.should_exit=True;thread.join(10)

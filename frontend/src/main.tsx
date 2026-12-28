@@ -15,7 +15,7 @@ import {TeacherShell} from './teacher-shell';
 import {SpeechPanel,VisionAssist} from './media-runtime';
 import {classifyVisionFrame, isVisionTarget, visionTargets} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
-import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening} from './room-view';
+import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview} from './room-view';
 import {isListeningChoice} from './room-view';
 import {classroomAudioUrl} from './room-view';
 import './style.css';
@@ -122,6 +122,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [openSourceReview,setOpenSourceReview]=useState<string|null>(null);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
   const [catalogError, setCatalogError] = useState(false);
   const [restoreId, setRestoreId] = useState<string|null>(()=>initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
@@ -248,6 +249,9 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     } finally {sending.current = false; setBusy(false);}
   }
 
+  const sourceReview=room?.source_review;
+  const reviewIdentity=sourceReview&&room?room.session_id+':'+room.phase+':'+sourceReview.question_id:null;
+  const reviewing=!!reviewIdentity&&openSourceReview===reviewIdentity;
   const full = room?.course.flow === 'full';
   const displayedPrompt = room ? roomPrompt(room) : null;
   const pictureOnly = room?.course.flow === 'picture';
@@ -430,6 +434,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         <div className="class-course-grid">{courses?.map(course=><button className="class-course" key={course.course_id} onClick={()=>begin(course.course_id)}
           disabled={busy || restoring}>{restoreId ? '开始新课堂：' : ''}{course.title}</button>)}</div>
       </> : <>
+        {reviewing&&sourceReview?<><div className="class-instruction"><TeacherAvatar action="show" cue={cue}/><p role="status">{cueLabel(cue,'一起找答案，不计分。',false)}</p></div>
+          <ReaderSourceReview key={reviewIdentity} room={room} source={sourceReview}
+            onSpeak={()=>{stopPlayback();void teacherAudio.local(sourceReview.reader_text);}}
+            onClose={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(null);}}/></>:<>
         <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'||isListeningChoice(room)} cue={cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(cue,room.phase==='done'?'我们做完啦':isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
@@ -437,6 +445,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         </>}
         {!displayedPrompt && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
+        {sourceReview&&reviewIdentity&&!pending.current&&<div className="class-feedback">
+          <p>{room.feedback||'我们一起看看刚才的原书依据。'}</p>
+          <button disabled={busy} className="secondary" onClick={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(reviewIdentity);}}>和 Momo 回看原书第 {sourceReview.page} 页</button>
+        </div>}
         <StageVisual room={room} onReaderReady={setReadyReaderPage}/>
         {caption && <p className={'class-feedback'+(/uncertain|timeout|unavailable|other/.test(room.result ?? '') ? ' is-uncertain' : '')} role="status">{caption}</p>}
         {isListening(room) && !pending.current && <>
@@ -472,12 +484,13 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         </div>}
         {(room.phase === 'picture' || room.phase === 'transfer') && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record(room.phase === 'transfer' ? 'transfer' : 'picture',id)}/>}
-        {room.feedback&&<p className="status" role="status">{room.feedback}</p>}
+        {room.feedback&&!sourceReview&&<p className="status" role="status">{room.feedback}</p>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
         {room.phase === 'done' && room.course.course_id.startsWith('family-')&&<a className="secondary" href="?mode=family&tab=learning" onClick={e=>{e.preventDefault();onFamily(true);}}>回家长端查看学习记录</a>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
+        </>}
         <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}

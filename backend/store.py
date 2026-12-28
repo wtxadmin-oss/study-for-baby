@@ -14,7 +14,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from curriculum import (TITLE, activity_view, colors_draft, definition, public_course, start_phase,
-                        validate_course_template, workflow_feedback)
+                        validate_course_template, workflow_feedback, committed_source_review)
 from domain import transition
 from assets import validate_material_refs
 
@@ -180,9 +180,11 @@ class PostgreSQL:
                               ORDER BY sequence""", (sid,)).fetchall()
         draft = definition(row)
         concealed=any(step.kind=="listening" and row["phase"] in {step.id,step.id+"-choice"} for step in (draft.workflow or []))
+        source_review=committed_source_review(draft,evidence)
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
                 "feedback": None if concealed else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
-                "course": public_course(row, draft, row["phase"]), "activity": activity_view(draft, row["phase"])}
+                "course": public_course(row, draft, row["phase"]), "activity": activity_view(draft, row["phase"]),
+                **({"source_review":source_review} if source_review else {})}
 
     def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None):
         if not token:

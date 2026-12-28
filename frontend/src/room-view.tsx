@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import type {Classroom} from './api';
+import type {Classroom,SourceReview} from './api';
 import {Asset} from './toys';
 
 export const isListening = (room: Classroom) => room.phase === 'listening' || room.phase === 'listening_choice' || room.activity?.kind === 'listening';
@@ -73,6 +73,29 @@ function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onRea
       <button className="secondary" onClick={retry}>重试加载原书页</button></div>}
     {room.activity?.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}
   </figure>;
+}
+
+export function ReaderSourceReview({room,source,onSpeak,onClose}:{
+  room:Classroom;source:SourceReview;onSpeak:()=>void;onClose:()=>void
+}) {
+  const [state,setState]=useState<'loading'|'ready'|'failed'>('loading');
+  const [attempt,setAttempt]=useState(0);
+  const src='/api/classrooms/'+encodeURIComponent(room.session_id)+'/reader-review/'+encodeURIComponent(source.question_id);
+  return <section aria-label="Momo 原书回看" className="studio-current">
+    <h2>和 Momo 回看原书第 {source.page} 页</h2>
+    <p>这是刚才那道题的原书依据。一起找一找，不会再计分。</p>
+    <figure style={{margin:'12px 0',width:'100%'}}>
+      <img key={attempt} style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
+        src={attempt?src+'?retry='+attempt:src} alt={'回看原书第 '+source.page+' 页'}
+        onLoad={e=>setState(e.currentTarget.naturalWidth>0?'ready':'failed')} onError={()=>setState('failed')}/>
+      {state==='loading'&&<p role="status">正在加载原书依据…</p>}
+      {state==='failed'&&<div role="alert"><p>原书依据暂不可用，请重试或返回课堂。不会记录新成绩。</p>
+        <button className="secondary" onClick={()=>{setState('loading');setAttempt(n=>n+1);}}>重试原书回看</button></div>}
+      {state==='ready'&&<p lang="en">{source.reader_text}</p>}
+    </figure>
+    <div className="actions"><button className="secondary" disabled={state!=='ready'} onClick={onSpeak}>听 Momo 读这一页</button>
+      <button onClick={onClose}>返回课堂（不计分）</button></div>
+  </section>;
 }
 
 export function StageVisual({room,editorKey,onReaderReady}: {room: Classroom;editorKey?:string;onReaderReady?:(url:string|null)=>void}) {

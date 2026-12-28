@@ -73,6 +73,7 @@ class WorkflowStep(Activity):
     reader_page: int | None = Field(default=None,ge=1,le=40)
     reader_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     reader_text: str | None = Field(default=None,min_length=1,max_length=1800)
+    review_source_step: WorkflowID | None = None
     teacher_note: Label | None = None
     target: VisionTarget | None = None
     competency_id: UUID | None = None
@@ -100,6 +101,8 @@ class WorkflowStep(Activity):
                 raise ValueError("Private reading requires verified local page text.")
         elif self.reader_id or self.reader_page or self.reader_sha or self.reader_text:
             raise ValueError("Only reading activities can reference an original page.")
+        if self.review_source_step and self.kind not in {"comprehension","exercise"}:
+            raise ValueError("Only original-reader questions can have a source review.")
         scored = self.kind in {"picture", "letter", "vision", "listening", "comprehension", "exercise"}
         if not scored and (self.on_correct or self.on_other or self.feedback_correct or self.feedback_other):
             raise ValueError("Only scored and recognition steps have correct/other outcomes.")
@@ -153,6 +156,10 @@ class Draft(BaseModel):
                       or not any(step.kind in {"picture", "letter", "listening","comprehension","exercise"} for step in self.workflow)):
                 raise ValueError("Workflow requires picture flow, unique steps and a scored activity.")
             for index,step in enumerate(self.workflow):
+                if step.review_source_step and not any(
+                        earlier.id==step.review_source_step and earlier.kind=="reading"
+                        and earlier.reader_id=="family-pdf" for earlier in self.workflow[:index]):
+                    raise ValueError("Question source must be an earlier private original reading page.")
                 allowed={"done", *ids[index+1:]}
                 if any(target is not None and target not in allowed for target in (step.on_correct,step.on_other,step.on_skip)):
                     raise ValueError("Branch targets must be later activities or done.")
@@ -258,7 +265,8 @@ def activity_view(draft, phase):
             return {"id":phase,"kind":"listening","prompt":None,"options":choices,
                     "audio_asset_id":step.audio_asset_id,"teacher_action":step.teacher_action or "listen"}
         return step.model_dump(mode="json", exclude={"correct_option_id","on_correct","on_other","on_skip",
-            "feedback_correct","feedback_other","feedback_skip","feedback_completed","competency_id"})
+            "feedback_correct","feedback_other","feedback_skip","feedback_completed","competency_id","review_source_step"}
+            | ({"teacher_note"} if step.review_source_step else set()))
     if phase in LISTENING_PHASES:
         activity = draft.activities["listening"]
         choices = [{"id": opt.id, "asset_id": opt.asset_id, "label": f"第 {i} 张图"}
@@ -295,6 +303,23 @@ def workflow_feedback(draft, step_id, result):
     if result.endswith("_other") or result == "other_object":
         return step.feedback_other
     return step.feedback_completed
+
+
+def committed_source_review(draft, evidence):
+    """Resolve only the latest committed question, never an arbitrary page."""
+    if not draft.workflow or not evidence:
+        return None
+    last=evidence[-1]
+    question=next((step for step in draft.workflow if step.id==last["stage"]),None)
+    if (not question or not question.review_source_step
+            or last["result"] not in {f"{question.kind}_correct",f"{question.kind}_other"}):
+        return None
+    source=next((step for step in draft.workflow if step.id==question.review_source_step),None)
+    if (not source or source.reader_id!="family-pdf"
+            or not any(e["stage"]==source.id and e["result"]=="reading_viewed" for e in evidence[:-1])):
+        return None
+    return {"question_id":question.id,"page":source.reader_page,
+            "reader_sha":source.reader_sha,"reader_text":source.reader_text}
 
 
 def referenced_audio_prompts(draft):

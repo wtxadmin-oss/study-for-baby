@@ -76,7 +76,7 @@ def test_family_pdf_complete_unit_and_pinned_page(database,monkeypatch,tmp_path)
     brief={"request_id":str(uuid4()),"reader_id":rid,"title":"Unit 1 · Classroom","objective":"Understand location words",
         "first_page":1,"last_page":3,"confirm_reviewed":True,
         "understanding":{"page":2,"question":"Where is the book?","correct":"On the table","alternate":"Under the chair","evidence":"book is on the table"},
-        "homework":{"page":3,"question":"What does the child do?","correct":"Reads a book","alternate":"Runs outside","evidence":"child reads the book"}}
+        "homework":{"page":1,"question":"What color is the chair?","correct":"Blue","alternate":"Red","evidence":"blue chair"}}
     url=ROOT+"/reader-authoring-jobs"
     assert b.post(url,json=brief).status_code==404
     assert a.post(url,json={**brief,"last_page":4}).status_code==422
@@ -92,6 +92,19 @@ def test_family_pdf_complete_unit_and_pinned_page(database,monkeypatch,tmp_path)
     assert [s["kind"] for s in steps]==["reading","reading","comprehension","reading","exercise"]
     assert steps[0]["reader_text"]=="The room has a blue chair."
     assert prepared["voice_ready"]==0
+    assert [s["review_source_step"] for s in steps if s["kind"] in {"comprehension","exercise"}]==["w-read-2","w-read-1"]
+    # Legacy private releases still validate without source references.
+    from copy import deepcopy
+    from curriculum import Draft, committed_source_review
+    legacy=deepcopy(prepared["draft"])
+    for step in legacy["workflow"]:
+        step.pop("review_source_step",None)
+    assert committed_source_review(Draft.model_validate(legacy),[
+        {"stage":"w-read-2","result":"reading_viewed"},{"stage":"w-understanding","result":"comprehension_other"}]) is None
+    forged=deepcopy(prepared["draft"])
+    forged["workflow"][2]["review_source_step"]="w-read-3"
+    with pytest.raises(ValueError,match="earlier private original"):
+        Draft.model_validate(forged)
     queue.succeed(job,prepared,[])
     approval=a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve")
     assert approval.status_code==200,approval.text
@@ -111,14 +124,60 @@ def test_family_pdf_complete_unit_and_pinned_page(database,monkeypatch,tmp_path)
     # satisfy it. Re-upload of the same source repairs an absent object.
     assert upload(file).status_code==201
     assert a.get(page_url).content==r.content
-    for step in steps:
-        response=a.post(f"/api/classrooms/{sid}/events",json={"event_id":str(uuid4()),"step_id":"S04",
-            "activity_id":room["phase"],"kind":"continue" if step["kind"]=="reading" else "picture",
-            **({} if step["kind"]=="reading" else {"choice":step["correct_option_id"]})})
+    def submit(kind,choice=None,event_id=None):
+        nonlocal room
+        body={"event_id":event_id or str(uuid4()),"step_id":"S04","activity_id":room["phase"],"kind":kind}
+        if choice is not None:body["choice"]=choice
+        response=a.post(f"/api/classrooms/{sid}/events",json=body)
         assert response.status_code==200,response.text
         room=response.json()
-    assert room["phase"]=="done"
-    assert [e["result"] for e in room["evidence"]]==["reading_viewed","reading_viewed","comprehension_correct","reading_viewed","exercise_correct"]
+        return body
+    review_url=f"/api/classrooms/{sid}/reader-review/"
+    assert a.get(review_url+"w-understanding").status_code==404
+    submit("continue")
+    page2=a.get(f"/api/classrooms/{sid}/reader-page/2").content
+    submit("continue")
+    assert room["phase"]=="w-understanding" and "source_review" not in room
+    assert "review_source_step" not in room["activity"] and "teacher_note" not in room["activity"]
+    assert a.get(review_url+"w-understanding").status_code==404
+    body=submit("picture","choice-b")
+    assert room["phase"]=="w-read-3" and room["source_review"]["page"]==2
+    committed=room
+    assert a.get(review_url+"w-understanding").content==page2
+    assert b.get(review_url+"w-understanding").status_code==404
+    assert a.get(review_url+"w-homework").status_code==404
+    assert a.get(f"/api/classrooms/{sid}/reader-page/2").status_code==404
+    # Retry after a lost response and reload return the same committed review.
+    assert a.post(f"/api/classrooms/{sid}/events",json=body).json()==committed
+    assert a.get(f"/api/classrooms/{sid}").json()==committed
+    original.unlink()
+    assert a.get(review_url+"w-understanding").status_code==409
+    # A different source can be separately prepared and published, but cannot
+    # replace the pinned source bytes of this existing classroom.
+    newer=upload(pdf_bytes(["The room has a red chair.","The book is on the shelf.","The child reads a new book."])).json()
+    new_brief={**brief,"request_id":str(uuid4()),"reader_id":newer["id"],
+        "understanding":{**brief["understanding"],"correct":"On the shelf","evidence":"book is on the shelf"},
+        "homework":{**brief["homework"],"correct":"Red","alternate":"Blue","evidence":"red chair"}}
+    assert a.post(url,json=new_brief).status_code==202
+    next_job=queue.claim(allow_model=False)
+    queue.succeed(next_job,prepare_family(next_job["request"]),[])
+    new_release=a.post(ROOT+"/authoring-jobs/"+new_brief["request_id"]+"/approve")
+    assert new_release.status_code==200 and new_release.json()["course_id"]!=room["course"]["course_id"]
+    assert a.get(review_url+"w-understanding").status_code==409
+    assert upload(file).status_code==201
+    assert a.get(review_url+"w-understanding").content==page2
+    assert a.get(f"/api/classrooms/{sid}").json()==committed
+    submit("continue")
+    assert room["phase"]=="w-homework" and "source_review" not in room
+    assert a.get(review_url+"w-understanding").status_code==404
+    assert a.get(review_url+"w-homework").status_code==404
+    submit("picture","choice-a")
+    assert room["phase"]=="done" and room["source_review"]["page"]==1
+    assert a.get(review_url+"w-homework").content==r.content
+    assert a.get(review_url+"w-understanding").status_code==404
+    assert [e["result"] for e in room["evidence"]]==["reading_viewed","reading_viewed","comprehension_other","reading_viewed","exercise_correct"]
+    assert a.get(f"/api/classrooms/{sid}").json()==room
+
 
 def test_private_ai_suggestions_explicit_local_consent_and_review(database,monkeypatch,tmp_path):
     import json
