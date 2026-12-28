@@ -13,6 +13,7 @@
 1. 准备你自己的独立 Linux 宿主/云主机、Docker Compose、域名及 HTTPS 入口。不需要给公司 Windows 安装 Docker。先确认宿主资源和费用，未授权不购买。
 2. 在私有环境配置（不要提交 .env）中设置 `SFB_DB_PASSWORD`、`STUDY_EDITOR_KEY`、`STUDY_REVIEWER_KEY`：分别使用长度至少 32 的随机 URL-safe 值（`python -c 'import secrets; print(secrets.token_urlsafe(32))'`），三个值不同；`STUDY_PUBLIC_ORIGIN` 为实际 HTTPS 域名，无斜杠。注意 postgres 密码进入 URL，因此必须 URL-safe。
 3. 可选的模型、语音和搜索用个人独立应用 API。开发用的 Token Plan **不能**作为公开试点的凭证；默认不配置模型即可用模板、私有原页、离线音频和设备回退验证。任何外部模型调用须先确认许可和额度。
+   - 私有原书 AI 建议默认关闭（`STUDY_HOSTED_PRIVATE_SUGGESTIONS=0`）。有实际个人普通应用 API、明确授权及费用/隐私政策审核后，运营者才可改为 `1`。拒绝 Token Plan 端点、订阅密钥、local prototype 标志；家长每次还需单独确认将选定教育原页文字发送给第三方应用模型。请求最多 16 页、6,000 字符，输出最多 900 token；每家庭滚动 24 小时最多三次尝试，失败亦计入，且只允许一个进行中的请求。建议仅填入可编辑表单，绝不会自动发布。关闭后仍可完整手动备课。此前个人开发 API/数据库不转移到试点。
 4. 从仓库根目录运行 `docker compose -f deploy/compose.pilot.yml config --quiet`（不把含凭证的 config 输出到日志）及 `docker compose -f deploy/compose.pilot.yml up -d --build`。仅迁移全新试点数据库，已有数据先完整备份和恢复演练。
 5. 配置反向代理 HTTPS、登录限流、上传及 WebSocket；先测本地 `/api/health`，再测域名。禁止公开裸 HTTP 或数据库端口。
 

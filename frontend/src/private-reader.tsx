@@ -21,13 +21,15 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
   const [unit,setUnit]=useState(''),[objective,setObjective]=useState(''),[first,setFirst]=useState(1),[last,setLast]=useState(1);
   const [understanding,setUnderstanding]=useState<Question>(emptyQuestion(1)),[homework,setHomework]=useState<Question>(emptyQuestion(1));
   const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const [suggestionAvailable,setSuggestionAvailable]=useState(false),[sharing,setSharing]=useState(false);
+  const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[sharing,setSharing]=useState(false);
+  const [dailySuggestions,setDailySuggestions]=useState(3);
   const [suggestionNotice,setSuggestionNotice]=useState('');
   const [preview,setPreview]=useState(1),[excerpt,setExcerpt]=useState('');
   const reader=readers.find(x=>x.id===selected);
   async function load(){const value=await familyRequest<{items:Reader[]}>(root);setReaders(value.items);setSelected(old=>value.items.some(x=>x.id===old)?old:value.items[0]?.id||'');}
   useEffect(()=>{void load().catch(()=>setError('暂时无法读取原书列表。'));
-    void familyRequest<{available:boolean}>(root+'/suggestion-capability').then(r=>setSuggestionAvailable(r.available)).catch(()=>setSuggestionAvailable(false));
+    void familyRequest<{available:boolean;scope:'local'|'hosted'|null;daily_limit:number}>(root+'/suggestion-capability')
+      .then(r=>{setSuggestionScope(r.available?r.scope:null);setDailySuggestions(r.daily_limit);}).catch(()=>setSuggestionScope(null));
   },[]);
   useEffect(()=>{if(reader){
     setFirst(1);setLast(reader.page_count);setPreview(1);setUnit(reader.title);setReviewed(false);
@@ -42,9 +44,9 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
   async function run(fn:()=>Promise<void>){if(busy)return;setBusy(true);setError('');
     try{await fn();}catch(e){const code=e instanceof Error?e.message:'';
       setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和两道不同的题目。扫描件或超长页面暂不支持共读。':
-               code==='413'?'PDF 最大 8 MB。':code==='429'?'已达家庭资料或课程数量限制。':
+               code==='413'?'PDF 最大 8 MB。':code==='429'?'家庭资料、课程或每日 AI 建议数量已达上限，或有建议请求正在处理。':
                code==='409'?'原书版本文件缺失或损坏，请恢复相同原件。':
-               code==='503'?'本地私有原书 AI 建议未启用，可继续手动准备。':
+               code==='503'?'当前环境的私有原书 AI 建议未启用，可继续手动准备。':
                code==='502'?'AI 的题目未通过原页证据验证。请手动核对并填写。':'操作未完成，请重试。');
     }finally{setBusy(false);}
   }
@@ -79,18 +81,19 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
         <label>完整单元首页（PDF 实际页码）<input type="number" required min={1} max={reader.page_count} value={first} disabled={busy} onChange={e=>setFirst(Number(e.target.value))}/></label>
         <label>完整单元末页（包括所有正文）<input type="number" required min={first} max={reader.page_count} value={last} disabled={busy} onChange={e=>setLast(Number(e.target.value))}/></label>
         <fieldset className="sfb-form"><legend>AI 建议（可选）</legend>
-          <p>为当前完整单元建议学习目标、理解检查和独立补充练习。每次最多 16 页及 6000 字符；超出范围请手动填写，不截断完整单元。</p>
-          {suggestionAvailable?<>
-            <label className="sfb-check"><input type="checkbox" checked={sharing} disabled={busy} onChange={e=>setSharing(e.target.checked)}/>我有权发送这次所选原页的教育文字给本机已配置的模型，确认不含孩子姓名、档案或其他隐私。</label>
+          <p>为当前完整单元建议学习目标、理解检查和独立补充练习。每次最多 16 页及 6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次尝试；超出范围请手动填写，不截断完整单元。</p>
+          {suggestionScope?<>
+            <p>{suggestionScope==='hosted'?'此受邀 HTTPS 试点已由运营者明确开启应用 API，可能产生普通按量费用。仅发送选定原页的教育文字给配置的第三方模型，不发送 PDF 本身或儿童档案。':'仅向本机已配置的个人模型服务发送选定教育文字；本机课程和档案不公开。'}</p>
+            <label className="sfb-check"><input type="checkbox" checked={sharing} disabled={busy} onChange={e=>setSharing(e.target.checked)}/>我有权发送这次所选原页的教育文字给{suggestionScope==='hosted'?'试点运营者配置的第三方应用模型':'本机已配置的模型服务'}，确认所选页面不含孩子姓名、档案或其他隐私。</label>
             <button type="button" className="secondary" disabled={busy||!sharing||first>last||last-first+1>16} onClick={()=>void run(async()=>{
               setSharing(false);setReviewed(false);setSuggestionNotice('');
               const data=await familyRequest<{suggestion:{objective:string;understanding:Question;homework:Question};source_sha256:string;first_page:number;last_page:number;requires_review:boolean}>(
-                root+'/'+reader.id+'/suggestions','POST',{first_page:first,last_page:last,consent:true});
+                root+'/'+reader.id+'/suggestions','POST',{first_page:first,last_page:last,consent:true,scope:suggestionScope});
               if(data.source_sha256!==reader.sha256||data.first_page!==first||data.last_page!==last||!data.requires_review)throw new Error('409');
               setObjective(data.suggestion.objective);setUnderstanding(data.suggestion.understanding);setHomework(data.suggestion.homework);
               setSuggestionNotice('建议已填入表单，还未创建课程。请逐条对照原页，修改或确认题目与答案后再提交。');
             })}>AI 建议，核对后提交</button>
-          </>:<small>本地模型 AI 建议不可用；以下学习目标与题目可完整手工准备。</small>}
+          </>:<small>当前环境未开启适用的私有原书 AI 建议；以下学习目标与题目可完整手工准备。</small>}
           {suggestionNotice&&<p role="status">{suggestionNotice}</p>}
         </fieldset>
         <span className="sfb-kicker">03 · 核对理解与练习</span>

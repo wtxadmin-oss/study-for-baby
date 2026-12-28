@@ -43,6 +43,10 @@ services:
       STUDY_TTS_STORAGE: /data/narration
       STUDY_OPEN_LIBRARY_SEARCH: '1'
       # Optional application API, not a subscription/Token Plan key.
+      # Private PDF excerpt suggestions separately require informed guardian
+      # consent and explicit operator opt-in. Never enable for the local plan.
+      STUDY_HOSTED_PRIVATE_SUGGESTIONS: ${STUDY_HOSTED_PRIVATE_SUGGESTIONS:-0}
+      STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE: ${STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE:-0} # nonzero denies hosted suggestions
       STUDY_DRAFT_MODEL_URL: ${STUDY_DRAFT_MODEL_URL:-}
       STUDY_DRAFT_MODEL_ID: ${STUDY_DRAFT_MODEL_ID:-}
       STUDY_DRAFT_MODEL_KEY: ${STUDY_DRAFT_MODEL_KEY:-}

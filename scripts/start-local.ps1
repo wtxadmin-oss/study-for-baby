@@ -76,6 +76,14 @@ $variables = @{
     PGOPTIONS = $null
     PGSERVICE = $null
 }
+# Use the verified personal E-drive tools only for this app process. Leave
+# inherited PATH unchanged when either executable is absent.
+$ffmpegBin='E:\study-for-baby-tools\ffmpeg-9.1-essentials\verified\ffmpeg-9.1-essentials_build\bin'
+if ((Test-Path -LiteralPath (Join-Path $ffmpegBin 'ffmpeg.exe') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $ffmpegBin 'ffprobe.exe') -PathType Leaf)) {
+    $inheritedPath=[Environment]::GetEnvironmentVariable('PATH','Process')
+    $variables.PATH=if ($inheritedPath) { $ffmpegBin + ';' + $inheritedPath } else { $ffmpegBin }
+}
 # Never inherit search/model credentials from unrelated environments.
 $personalConfig='E:\study-for-baby-knowledge\personal-providers.xml'
 if (Test-Path -LiteralPath $personalConfig -PathType Leaf) {

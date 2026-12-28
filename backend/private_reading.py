@@ -1,10 +1,12 @@
 """A family's authorized local PDF: complete selected unit, reviewed checks, pinned bytes."""
 from uuid import UUID,uuid4
-from typing import Annotated
+from typing import Annotated,Literal
+from urllib.parse import urlsplit
+import ipaddress
 import json
 import os
 
-from fastapi import Depends,File,Form,HTTPException,UploadFile,Response
+from fastapi import Depends,File,Form,HTTPException,UploadFile,Response,Request
 from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,model_validator
 
 from authoring_queue import AuthoringQueue
@@ -69,6 +71,7 @@ class SuggestionRequest(BaseModel):
     first_page:int=Field(ge=1,le=MAX_PAGES)
     last_page:int=Field(ge=1,le=MAX_PAGES)
     consent:StrictBool
+    scope:Literal["local","hosted"]|None=None
 
 class UnitSuggestion(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -89,25 +92,94 @@ class UnitSuggestion(BaseModel):
 MAX_SUGGESTION_PAGES=16
 MAX_SUGGESTION_CHARS=6000
 
-def private_suggestion_available():
-    # Private-source suggestions are for the owner's local prototype only.
-    # Never enable this on a public pilot merely because a model key exists.
-    import ai_draft
-    return (os.getenv("STUDY_PILOT_MODE")!="1" and not os.getenv("STUDY_PUBLIC_ORIGIN")
-            and ai_draft.available())
+MAX_SUGGESTIONS_DAILY=3
 
-def suggest_unit(pages):
-    """One controlled model request. No binary, user identifiers, names or DB records."""
+def _public_https_origin(origin):
+    """Check trusted deployment syntax; do not fetch or DNS-probe the origin."""
+    from knowledge_web import _url
+    try:
+        parsed=_url(origin)
+        host=parsed.hostname
+        if (origin!=f"https://{parsed.netloc}" or parsed.path or parsed.query or parsed.fragment
+                or host.endswith((".localhost",".local",".internal",".lan",".home","."))
+                or host=="localhost"):
+            return False
+        try:
+            return ipaddress.ip_address(host).is_global
+        except ValueError:
+            return not all(part.isdigit() for part in host.split("."))
+    except ValueError:
+        return False
+
+def private_suggestion_config():
+    """Return (scope, provider config) only for an expressly permitted lane."""
     import ai_draft
-    from knowledge_web import _request
-    if not private_suggestion_available():
-        raise HTTPException(503,"Private-source suggestions require an authorized local drafting model.")
-    if len(pages)>MAX_SUGGESTION_PAGES or sum(map(len,pages.values()))>MAX_SUGGESTION_CHARS:
-        # Do not silently truncate and present a partial unit as complete.
-        raise HTTPException(422,"Selected unit exceeds the suggestion limit; review questions manually.")
+    from knowledge_web import _url
     config=ai_draft._configuration()
     if not config:
-        raise HTTPException(503,"Private-source suggestions require an authorized local drafting model.")
+        return None
+    pilot=os.getenv("STUDY_PILOT_MODE")=="1"
+    origin=os.getenv("STUDY_PUBLIC_ORIGIN","")
+    if not pilot:
+        return ("local",config) if not origin else None
+    if os.getenv("STUDY_HOSTED_PRIVATE_SUGGESTIONS")!="1" or not _public_https_origin(origin):
+        return None
+    url,model,key=config
+    try:
+        _url(url)  # transport also verifies each address is public and prevents redirects
+        parsed=urlsplit(url)
+        if (not _public_https_origin(f"https://{parsed.netloc}") or key.lower().startswith("sk-sp-")
+                or "token-plan" in parsed.hostname.lower()
+                or "token-plan" in parsed.path.lower()
+                or os.getenv("STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE","") not in ("","0")
+                or not key.strip() or key!=key.strip() or any(ord(c)<32 for c in key)):
+            return None
+    except (AttributeError,ValueError):
+        return None
+    return "hosted",config
+
+def private_suggestion_available():
+    return private_suggestion_config() is not None
+
+def _check_suggestion_budget(pages):
+    if len(pages)>MAX_SUGGESTION_PAGES or sum(map(len,pages.values()))>MAX_SUGGESTION_CHARS:
+        # Never issue a partial-unit request while labelling it complete.
+        raise HTTPException(422,"Selected unit exceeds the suggestion limit; review questions manually.")
+
+def reserve_suggestion(database,fid):
+    """Per-family persisted rolling budget and one active request, safe across workers."""
+    attempt=uuid4()
+    with database.transaction() as db:
+        # This row lock spans both quota check and reservation, not the model call.
+        if not db.execute("SELECT id FROM families WHERE id=%s FOR UPDATE",(fid,)).fetchone():
+            raise HTTPException(404,"Family not found.")
+        db.execute("DELETE FROM family_reader_suggestion_requests WHERE family_id=%s AND requested_at<now()-interval '7 days'",(fid,))
+        usage=db.execute("""SELECT count(*) AS n,
+            coalesce(bool_or(finished_at IS NULL AND lease_until>now()),false) AS active
+            FROM family_reader_suggestion_requests
+            WHERE family_id=%s AND requested_at>now()-interval '24 hours'""",(fid,)).fetchone()
+        if usage["active"] or usage["n"]>=MAX_SUGGESTIONS_DAILY:
+            raise HTTPException(429,"Family suggestion limit reached or a request is in progress.")
+        db.execute("""INSERT INTO family_reader_suggestion_requests(id,family_id,lease_until)
+            VALUES (%s,%s,now()+interval '5 minutes')""",(attempt,fid))
+    return attempt
+
+def finish_suggestion(database,fid,attempt):
+    # Failed/model-invalid attempts still consume the budget. Never silently retry.
+    with database.transaction() as db:
+        db.execute("""UPDATE family_reader_suggestion_requests SET finished_at=now()
+            WHERE id=%s AND family_id=%s AND finished_at IS NULL""",(attempt,fid))
+
+def suggest_unit(pages,config=None):
+    """One controlled request. No binary, family/learner identifiers or DB records."""
+    import ai_draft
+    from knowledge_web import _request
+    if config is None:
+        configured=private_suggestion_config()
+        if not configured:
+            raise HTTPException(503,"Private-source suggestions require an authorized drafting model.")
+        config=configured[1]
+    _check_suggestion_budget(pages)
     url,model,key=config
     template={"objective":"Short whole-unit learning goal",
         "understanding":{"page":1,"question":"Question about this page?","correct":"Correct answer",
@@ -248,23 +320,37 @@ def install_private_reading(router,database,guardian):
 
     @router.get("/library/readers/suggestion-capability")
     def suggestion_capability(fid:UUID=Depends(guardian)):
-        return {"available":private_suggestion_available(),"max_pages":MAX_SUGGESTION_PAGES,
-                "max_characters":MAX_SUGGESTION_CHARS}
+        configured=private_suggestion_config()
+        return {"available":configured is not None,"scope":configured[0] if configured else None,
+                "max_pages":MAX_SUGGESTION_PAGES,"max_characters":MAX_SUGGESTION_CHARS,
+                "daily_limit":MAX_SUGGESTIONS_DAILY}
 
     @router.post("/library/readers/{reader_id}/suggestions")
-    def suggestions(reader_id:UUID,body:SuggestionRequest,fid:UUID=Depends(guardian)):
+    def suggestions(reader_id:UUID,body:SuggestionRequest,request:Request,fid:UUID=Depends(guardian)):
         # Ownership and explicit consent precede even reading the file.
         row=owned(reader_id,fid)
         if not body.consent:
             raise HTTPException(403,"Explicit consent to send the selected educational page text is required.")
-        if not private_suggestion_available():
+        configured=private_suggestion_config()
+        if not configured:
             raise HTTPException(503,"Private-source suggestions are unavailable here; manually review the unit.")
+        scope,config=configured
+        # Bind consent to the privacy lane shown by the client. Older clients
+        # may omit scope only for the original local prototype.
+        if (body.scope or "local")!=scope or (scope=="hosted"
+                and request.headers.get("origin")!=os.getenv("STUDY_PUBLIC_ORIGIN")):
+            raise HTTPException(403,"Confirm consent for the current suggestion service.")
         if (body.last_page<body.first_page or body.last_page>row["page_count"]
                 or body.last_page-body.first_page+1>MAX_SUGGESTION_PAGES):
             raise HTTPException(422,"Choose the complete bounded unit for suggestions, or review manually.")
         _,data=read_revision(row["sha256"],fid)
         pages=_selected_pages(inspect_pdf(data),body.first_page,body.last_page)
-        result=suggest_unit(pages)
+        _check_suggestion_budget(pages)
+        attempt=reserve_suggestion(database,fid)
+        try:
+            result=suggest_unit(pages,config)
+        finally:
+            finish_suggestion(database,fid,attempt)
         # Never queue, approve, save or publish a course from this route.
         return {"suggestion":result.model_dump(mode="json"),"source_sha256":row["sha256"],
                 "first_page":body.first_page,"last_page":body.last_page,"requires_review":True}
