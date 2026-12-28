@@ -54,6 +54,24 @@ try:
             browser=pw.chromium.launch(executable_path=os.environ['SFB_CHROME'],headless=True,args=['--no-sandbox'])
             ctx=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
             ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith(origin+'/') else route.abort())
+            # Synthetic speech device: never sends lesson text to a vendor.
+            # An empty voice list can become available after a deliberate tap.
+            ctx.add_init_script("""(() => {
+              const state={voices:[],spoken:[],cancelled:0};
+              window.privateSpeechTest=state;
+              class Line {constructor(text){this.text=text;}}
+              const speech=new EventTarget();
+              speech.getVoices=()=>state.voices;
+              speech.cancel=()=>{state.cancelled++;};
+              speech.speak=line=>{
+                state.spoken.push({text:line.text,local:line.voice.localService,lang:line.voice.lang});
+                line.onstart?.();setTimeout(()=>line.onend?.(),25);
+              };
+              Object.defineProperty(window,'speechSynthesis',{value:speech});
+              Object.defineProperty(window,'SpeechSynthesisUtterance',{value:Line});
+            })();""")
+            requests=[]
+            ctx.on('request',lambda request:requests.append(request.url))
             page=ctx.new_page();page.set_default_timeout(20000)
             def click(name):page.get_by_role('button',name=name,exact=True).click()
             key=ctx.request.post(origin+'/api/studio/families',headers={'X-Editor-Key':os.environ['STUDY_EDITOR_KEY']}).json()['key']
@@ -80,6 +98,12 @@ try:
             expect(page.get_by_role('button',name='确认课程')).to_be_visible(timeout=20000);click('确认课程')
             click('创建孩子的学习档案');page.get_by_label('儿童昵称（无需真实姓名）').fill('Synthetic learner')
             page.get_by_role('checkbox').first.check();click('保存新档案');click('我的教材')
+            # Simulate disposable hosting losing the immutable PDF bytes
+            # after publication. Neither text nor an audible greeting counts
+            # as reading the missing original page.
+            files=list(storage.rglob('*.pdf'));assert len(files)==1
+            original_file=files[0];held_file=original_file.with_suffix('.held')
+            original_file.rename(held_file)
             # Track a genuine same-document family handoff rather than navigation.
             page.evaluate('window.__privateReaderMarker = 12345');click('开始上课')
             expect(page.get_by_role('heading',name='My classroom reader')).to_be_visible()
@@ -88,12 +112,42 @@ try:
                 expect(image).to_be_visible();expect(image).to_have_js_property('complete',True)
                 assert image.evaluate('img=>img.naturalWidth>0')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
-            original(1)
+            expect(page.get_by_role('alert').filter(has_text='原书页面暂不可用')).to_be_visible()
+            expect(page.get_by_role('button',name='读完这一页，继续')).to_be_disabled()
             assert page.evaluate('window.__privateReaderMarker')==12345
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             assert sid
+            assert ctx.request.get(origin+'/api/classrooms/'+sid).json()['evidence']==[]
+            # Recover the same bytes and same room; no substitute or new evidence.
+            held_file.rename(original_file);click('重试加载原书页');original(1)
+            expect(page.get_by_role('button',name='读完这一页，继续')).to_be_enabled()
+            expect(page.get_by_role('status').filter(has_text='声音未准备好，仍可看文字')).to_be_visible()
+            assert page.evaluate('privateSpeechTest.spoken.length')==0
+            # A remote English voice and local non-English voice are ineligible.
+            page.evaluate("""privateSpeechTest.voices=[
+              {localService:false,lang:'en-US'},{localService:true,lang:'zh-CN'}]""")
+            click('播放英语')
+            expect(page.get_by_role('status').filter(has_text='声音未准备好，仍可看文字')).to_be_visible()
+            assert page.evaluate('privateSpeechTest.spoken.length')==0
+            # Loading a local English voice must not speak without a fresh gesture.
+            page.evaluate("""privateSpeechTest.voices.push({localService:true,lang:'en-US'});
+                 speechSynthesis.dispatchEvent(new Event('voiceschanged'))""")
+            assert page.evaluate('privateSpeechTest.spoken.length')==0
+            click('播放英语')
+            expect(page.get_by_role('button',name='再听一次')).to_be_visible()
+            assert page.evaluate('privateSpeechTest.spoken')==[{'text':'The room has a blue chair.','local':True,'lang':'en-US'}]
+            assert ctx.request.get(origin+'/api/classrooms/'+sid).json()['evidence']==[]
+            assert not any('/narration/' in url for url in requests)
             click('读完这一页，继续');original(2)
-            page.reload();original(2);click('读完这一页，继续');click('选择On the table');original(3)
+            page.reload();original(2)
+            # No old page narration after reload / late voice availability.
+            expect(page.get_by_role('status').filter(has_text='声音未准备好，仍可看文字')).to_be_visible()
+            page.evaluate("""privateSpeechTest.voices=[{localService:true,lang:'en-GB'}];
+                 speechSynthesis.dispatchEvent(new Event('voiceschanged'))""")
+            assert page.evaluate('privateSpeechTest.spoken.length')==0
+            click('播放英语');expect(page.get_by_role('button',name='再听一次')).to_be_visible()
+            assert page.evaluate('privateSpeechTest.spoken')==[{'text':'The book is on the table.','local':True,'lang':'en-GB'}]
+            click('读完这一页，继续');click('选择On the table');original(3)
             click('读完这一页，继续');click('选择Reads a book')
             expect(page.get_by_role('link',name='回家长端查看学习记录')).to_be_visible()
             room=ctx.request.get(origin+'/api/classrooms/'+sid).json()
@@ -102,7 +156,7 @@ try:
             page.get_by_role('link',name='回家长端查看学习记录').click()
             expect(page.get_by_text('第 1 天',exact=False)).to_be_visible()
             browser.close()
-        print('PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, 3 original pages, refresh, 2 distinct checks, evidence, isolation, review')
+        print('PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, missing-page gate/recovery, exact local narration with late voice and remote-only rejection, 3 original pages, refresh, 2 distinct checks, evidence, isolation, review')
 finally:
     if server:
         server.should_exit=True;thread.join(10)

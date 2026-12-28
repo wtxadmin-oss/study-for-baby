@@ -15,7 +15,7 @@ import {TeacherShell} from './teacher-shell';
 import {SpeechPanel,VisionAssist} from './media-runtime';
 import {classifyVisionFrame, isVisionTarget, visionTargets} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
-import {Choices, StageVisual, roomPrompt, isListening} from './room-view';
+import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening} from './room-view';
 import {isListeningChoice} from './room-view';
 import {classroomAudioUrl} from './room-view';
 import './style.css';
@@ -111,6 +111,9 @@ function Takeaways({room}: {room: Classroom}) {
 function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(learning?:boolean)=>void}) {
   const [initialInvitation]=useState(()=>initialRoom?{pending:null,invalid:false}:readInvitation());
   const [room, setRoom] = useState<Classroom|null>(initialRoom);
+  const [readyReaderPage,setReadyReaderPage]=useState<string|null>(null);
+  const currentReaderPage=room?readerPageIdentity(room):null;
+  const originalPageReady=currentReaderPage!==null&&currentReaderPage===readyReaderPage;
   const [status, setStatus] = useState(!initialRoom&&initialInvitation.invalid ? '邀请链接不完整，请向老师索取新的链接。' : '');
   const [invitation,setInvitation] = useState(initialRoom?null:initialInvitation.pending);
   const [pilot,setPilot] = useState<boolean|null>(null);
@@ -222,6 +225,9 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
 
   async function record(kind: Attempt['kind'], choice?: Attempt['choice'], confidence?: number, source?: 'local'|'cloud') {
     if (!room || sending.current) return;
+    // An unreadable original page must not create a reading_viewed event.
+    // Preserve an already sent event's idempotent retry after a lost response.
+    if(!pending.current&&kind==='continue'&&room.activity?.kind==='reading'&&!originalPageReady)return;
     sending.current = true;
     stopPlayback();
     stopCamera(); setCamera(false); setBusy(true); setStatus('');
@@ -407,7 +413,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         </>}
         {!displayedPrompt && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
-        <StageVisual room={room}/>
+        <StageVisual room={room} onReaderReady={setReadyReaderPage}/>
         {caption && <p className={'class-feedback'+(/uncertain|timeout|unavailable|other/.test(room.result ?? '') ? ' is-uncertain' : '')} role="status">{caption}</p>}
         {isListening(room) && !pending.current && <>
           <p>{!isListeningChoice(room) ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>
@@ -418,7 +424,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
           {isListeningChoice(room) && <Choices room={room} disabled={busy} choose={id=>record('listening',id)}/>}
         </>}
         {room.activity?.kind === 'demo' && room.phase !== 'demo' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
-        {room.activity?.kind === 'reading' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>读完这一页，继续</button>}
+        {room.activity?.kind === 'reading' && !pending.current && <button disabled={busy||!originalPageReady} onClick={()=>record('continue')}>读完这一页，继续</button>}
         {room.activity?.kind === 'exercise'&&<p>课后练习 · 根据故事回答</p>}
         {room.activity?.kind === 'comprehension'&&<p>理解检查 · 想一想刚才读过的内容</p>}
         {(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&

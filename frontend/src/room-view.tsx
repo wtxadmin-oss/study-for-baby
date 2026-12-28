@@ -46,12 +46,38 @@ function LessonImage({room,id,editorKey}: {room:Classroom;id:string;editorKey?:s
   if(!/^asset-[a-f0-9]{64}$/.test(id))return <Asset id={id}/>;
   return src ? <img src={src} alt="" style={{maxWidth:'100%',maxHeight:'14rem',objectFit:'contain'}}/> : <span>素材预览暂不可用</span>;
 }
-export function StageVisual({room,editorKey}: {room: Classroom;editorKey?:string}) {
-  if(room.activity?.kind==='reading'&&room.activity.reader_page){
-    const src='/api/classrooms/'+encodeURIComponent(room.session_id)+'/reader-page/'+room.activity.reader_page;
-    return <figure style={{margin:'12px 0',width:'100%'}}><img style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}} src={src} alt={'原书第 '+room.activity.reader_page+' 页'}/>
-      <figcaption>原书第 {room.activity.reader_page} 页 {room.activity.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>{room.activity.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}</figure>;
-  }
+export function readerPageUrl(room:Classroom) {
+  return room.activity?.kind==='reading'&&room.activity.reader_page
+    ? '/api/classrooms/'+encodeURIComponent(room.session_id)+'/reader-page/'+room.activity.reader_page : null;
+}
+
+export function readerPageIdentity(room:Classroom) {
+  const src=readerPageUrl(room);
+  return src?src+'#'+room.phase:null;
+}
+
+function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onReaderReady?:(identity:string|null)=>void}) {
+  const [state,setState]=useState<'loading'|'ready'|'failed'>('loading');
+  const [attempt,setAttempt]=useState(0);
+  const fail=()=>{setState('failed');onReaderReady?.(null);};
+  const retry=()=>{onReaderReady?.(null);setState('loading');setAttempt(n=>n+1);};
+  const page=room.activity!.reader_page;
+  return <figure style={{margin:'12px 0',width:'100%'}}>
+    <img key={attempt} style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
+      src={attempt?src+'?retry='+attempt:src} alt={'原书第 '+page+' 页'}
+      onLoad={e=>{if(e.currentTarget.naturalWidth>0){setState('ready');onReaderReady?.(readerPageIdentity(room));}else fail();}}
+      onError={fail}/>
+    <figcaption>原书第 {page} 页 {room.activity?.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>
+    {state==='loading'&&<p role="status">正在加载原书页面…</p>}
+    {state==='failed'&&<div role="alert"><p>原书页面暂不可用。请重试，或返回家长端恢复原文件；不会记录为已阅读。</p>
+      <button className="secondary" onClick={retry}>重试加载原书页</button></div>}
+    {room.activity?.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}
+  </figure>;
+}
+
+export function StageVisual({room,editorKey,onReaderReady}: {room: Classroom;editorKey?:string;onReaderReady?:(url:string|null)=>void}) {
+  const src=readerPageUrl(room);
+  if(src)return <OriginalPage key={readerPageIdentity(room)} room={room} src={src} onReaderReady={onReaderReady}/>;
   const asset = isListening(room) ? null : room.activity ? room.activity.asset_id : room.phase === 'demo' ? 'soccer-ball' : null;
   return asset ? <div className="stage-asset"><LessonImage room={room} id={asset} editorKey={editorKey}/></div> : null;
 }
