@@ -34,6 +34,12 @@ function TextbookInfo({book}:{book:Textbook}) {
   const link=publicUrl(book.source_url);
   const edition=book.edition==='original'?'原版':book.edition==='second'?'第二版':book.edition;
   const level=/^\d+$/.test(book.level)?'Level '+book.level:book.level;
+  // Cambridge One entitlement is separate from BlinkLearning demo access.
+  // Apply only to the exact verified second-edition Level 1 pair.
+  const cambridgeOne=book.source_kind==='publisher'&&book.edition==='second'&&book.level==='1'&&
+    book.source_url==='https://shop.cambridge.org/english/product/2700248230'&&
+    book.publisher_resources?.some(resource=>resource.role==='pupil_book'&&resource.isbn==='9781009810029'&&resource.unit===1)&&
+    book.publisher_resources?.some(resource=>resource.role==='activity_book'&&resource.isbn==='9781009810081'&&resource.unit===1);
   return <div className="sfb-book-info">
     <h3>{book.title}</h3><p>{edition} · {level}</p>
     {book.summary&&<p className="sfb-book-summary">{book.summary}</p>}
@@ -42,11 +48,22 @@ function TextbookInfo({book}:{book:Textbook}) {
     </ul></details>:null}
     {!!book.publisher_resources?.length&&<div className="sfb-book-topics">
       <strong>官方 Unit 1 教材与配套练习</strong>
+      {cambridgeOne&&<section className="sfb-publisher-access" aria-label="Cambridge One 教材授权">
+        <a className="sfb-publisher-entry" href="https://www.cambridgeone.org/login" target="_blank" rel="noopener noreferrer">已有授权？在 Cambridge One 查看</a>
+        <p>使用已有的学习者账号，在手机浏览器打开第二版 Level 1，并分别核对 Unit 1。</p>
+        <dl>
+          <div><dt>学生用书 eBook</dt><dd>家庭授权与原页未核实</dd></div>
+          <div><dt>Practice Extra 官方在线练习</dt><dd>家庭授权与 Unit 1 未核实</dd></div>
+          <div><dt>原练习册页面（Activity Book）</dt><dd>未取得原页</dd></div>
+        </dl>
+        <small>在线练习不等于纸质练习册原页。练习册 Digital Pack 提供在线练习和学习资料，不能据此认定已取得电子练习册。<a href="https://cambridgeonehelp.cambridge.org/hc/en-gb/articles/41606489238034-What-is-the-difference-between-the-Student-s-Book-code-and-the-Workbook-code" target="_blank" rel="noopener noreferrer">查看官方授权说明</a></small>
+      </section>}
+      <p><strong>官方样章 · 登录后核对</strong></p>
       <ul>{book.publisher_resources.map(resource=><li key={resource.role}>
         {publicUrl(resource.demo_url)&&<a href={resource.demo_url} target="_blank" rel="noopener noreferrer">{resource.label}</a>}
         <small>ISBN {resource.isbn} · 登录后确认可访问内容</small>
       </li>)}</ul>
-      <small>两项入口来自出版社同一版次，未取得原书或习题正文。打开后不会自动记录为已完成课堂。</small>
+      <small>两个样章入口来自出版社同一版次，未取得原书或习题正文。上述外部链接会另开标签页；已有未完成课堂时可返回继续，打开链接不计作已学习或完成。</small>
       {publicUrl(book.publisher_resources[0].publisher_index_url)&&<p><a href={book.publisher_resources[0].publisher_index_url} target="_blank" rel="noopener noreferrer">官方完整入口与说明</a></p>}
     </div>}
     {link&&<a href={link.href} target="_blank" rel="noopener noreferrer">

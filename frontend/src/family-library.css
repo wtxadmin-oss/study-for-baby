@@ -43,3 +43,10 @@
 .sfb-private-reader textarea{resize:vertical;min-height:3.2rem;max-width:100%}
 .sfb-private-reader img{display:block;margin:.6rem auto}
 .sfb-private-reader .sfb-kicker{display:block;margin:.5rem 0;color:var(--sfb-teal)}
+
+.sfb-publisher-access{margin:.65rem 0;padding:.7rem;border:1px solid #b9ddd3;border-radius:.65rem;background:#f1faf7}
+.sfb-book-info .sfb-publisher-entry{display:inline-flex;align-items:center;min-height:2.75rem;padding:.5rem .7rem;border-radius:.5rem;background:#005f57;color:#fff;font-weight:700;text-decoration:none;box-sizing:border-box}
+.sfb-publisher-access dl{display:grid;gap:.35rem;margin:.55rem 0}
+.sfb-publisher-access dl>div{display:grid;grid-template-columns:minmax(0,1fr);gap:.12rem;padding:.3rem 0;border-bottom:1px solid #d8ebe5}
+.sfb-publisher-access dt{font-weight:650;color:var(--sfb-ink)}
+.sfb-publisher-access dd{margin:0;color:var(--sfb-muted);font-size:.78rem}
