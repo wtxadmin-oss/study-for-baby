@@ -8,3 +8,7 @@
 - 浏览器端分类器输出不等于现场真实物体、学习者主动拿出或长期能力。测试使用合成类别结果和合成课堂证据；实际相机、实际光照条件、移动设备性能和识别准确率尚需真机验证。本地模型若加载失败，应走未验证分支，不应模拟正确结果。
 
 旧 `my-toys` 球流程及分支仍保留，可独立运行。教研演练模拟已选目标，不打开摄像头。教师可以把图片/跟读活动作为替代分支。
+
+Camera permission is user-paced; the **20-second local startup budget** begins only after permission is granted. It covers video playback, SDK import, WASM resolution and detector creation. If startup fails or expires, the stream is stopped, a late detector is closed, and the activity takes its existing unavailable/unverified path (picture fallback or the published workflow's next step). The child's configured response window begins only after the detector is ready. Stop, skip and backgrounding continue to invalidate older async operations; a late permission grant is stopped without recording an attempt. The production-bundle browser test `tests/camera_startup_browser.py` uses synthetic camera streams/SDK promises to verify these races; it is not evidence of real handset camera performance.
+
+For the hosted pilot, check the actual HTTPS asset delivery in addition to `/api/health`: the same-origin `/vendor/ball-detector.tflite` must match the SHA-256 in `frontend/scripts/prepare-vision.mjs`, and both `/vendor/wasm/vision_wasm_{internal,nosimd_internal}.{js,wasm}` variants must be served successfully (WASM with `application/wasm`). A green API health endpoint does not prove these assets are present or that the handset can initialize its detector.

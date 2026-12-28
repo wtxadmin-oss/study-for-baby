@@ -51,13 +51,15 @@ const modelURL = import.meta.env.VITE_DETECTOR_MODEL_URL ??
   import.meta.env.BASE_URL + 'vendor/ball-detector.tflite';
 const wasmURL = import.meta.env.VITE_VISION_WASM_URL ??
   import.meta.env.BASE_URL + 'vendor/wasm';
+// Permission prompts are user-paced. Only the post-grant startup is bounded.
+const cameraStartupMs = 20_000;
 const captions: Record<string,string> = {
   physical_correct:'Yes! A ball! 本次是实物识别。',
   picture_correct:'Yes! A ball! 本次是图片指认。',
   picture_other:'This is the ball. 我们下次再试。',
   other_object:'That looks like something else. 试试看图片。',
   vision_uncertain:'镜头没看清，我们改用图片。',
-  camera_unavailable:'摄像头未启用，我们用图片继续。',
+  camera_unavailable:'摄像头或识别模型暂不可用，我们用图片继续。',
   timeout:'本次未识别到球，我们用图片继续。',
   transfer_correct:'Yes! A ball! 你找到了另一种球。',
   listening_correct:'这次听音选图答对了。继续下一步。',
@@ -119,6 +121,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const [pilot,setPilot] = useState<boolean|null>(null);
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
   const [catalogError, setCatalogError] = useState(false);
   const [restoreId, setRestoreId] = useState<string|null>(()=>initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
@@ -134,6 +137,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const stopCamera = () => {
     generation.current++;
     cameraRequested.current = false;
+    setCameraReady(false);
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
     stream.current?.getTracks().forEach(track => track.stop());
@@ -335,7 +339,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
       await record('camera_unavailable'); return;
     }
     const token = ++generation.current;
-    setCamera(true); setStatus('正在请求摄像头和加载本地识别模型…');
+    setCamera(true); setStatus('请允许使用摄像头，也可以直接用图片继续。');
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       await record('camera_unavailable'); return;
     }
@@ -346,21 +350,41 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
       });
       if (token !== generation.current) {selected.getTracks().forEach(t=>t.stop()); return;}
       stream.current = selected;
+      setStatus('正在加载本地识别模型…');
+      const startupDeadline = performance.now() + cameraStartupMs;
+      const startupExpired = () => {
+        if (token === generation.current) void record('camera_unavailable');
+      };
+      // A stalled video, import, WASM resolver or detector must not keep the
+      // camera open forever. A late grant/model is disposed by its generation.
+      timer.current = setTimeout(startupExpired, cameraStartupMs);
+      const startupCurrent = () => {
+        if (token !== generation.current) return false;
+        if (performance.now() >= startupDeadline) {
+          startupExpired();
+          return false;
+        }
+        return true;
+      };
       const v = video.current;
       if (!v) throw new Error('No video element');
       v.srcObject = selected;
       await v.play();
-      if (token !== generation.current) return;
+      if (!startupCurrent()) return;
       const sdk = await import('@mediapipe/tasks-vision');
-      if (token !== generation.current) return;
+      if (!startupCurrent()) return;
       const files = await sdk.FilesetResolver.forVisionTasks(wasmURL);
-      if (token !== generation.current) return;
+      if (!startupCurrent()) return;
       const model = await sdk.ObjectDetector.createFromOptions(files, {
         baseOptions:{modelAssetPath:modelURL,delegate:'CPU'}, runningMode:'VIDEO',
         maxResults:4,scoreThreshold:.4
       });
-      if (token !== generation.current) {model.close(); return;}
+      if (!startupCurrent()) {model.close(); return;}
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
       detector.current = model;
+      setCameraReady(true);
+      // The child's answer window begins only after the detector is ready.
       setStatus('把'+visionTargets[target].label+'举到镜头前。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以随时切到图片。'));
       const deadline = performance.now() + 1000 * room.course.timeout_seconds;
       let streak = 0, lastFrame = -1, priorChoice = '', weakTarget = 0;
@@ -438,7 +462,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}
         <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
-        {(room.phase==='vision'||(room.activity?.kind==='vision'&&room.activity.target==='ball')) && camera &&
+        {(room.phase==='vision'||(room.activity?.kind==='vision'&&room.activity.target==='ball')) && cameraReady &&
           <VisionAssist key={room.session_id+':'+room.phase} sessionId={room.session_id} video={video}
             onObservation={(label,confidence)=>record('vision',label==='ball'?'ball':'other',confidence,'cloud')}/>}
         {(room.phase === 'vision' || room.activity?.kind === 'vision') && !pending.current && <div className="actions">
