@@ -341,6 +341,26 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     scan_workbook_png=owner.get(scan_workbook_url).content
     assert scan_workbook_png.startswith(b"\x89PNG")
     assert owner.put(scan_review,json={"text":"Later correction of editable transcription.","confirm":True}).status_code==200
+    # Original audio is independently pinned, including playback observation.
+    from test_workbook_audio import make_audio_pair
+    voice_brief=make_audio_pair(owner)
+    voice_brief["workbook_exercises"][0]["audio"]["media_id"]=upload.json()["id"]
+    assert owner.post(family+"/paired-reader-authoring-jobs",json=voice_brief).status_code==202
+    voice_job=queue.claim(allow_model=False)
+    queue.succeed(voice_job,prepare_family(voice_job["request"]),[])
+    voice_course=owner.post(job_path+"/"+voice_brief["request_id"]+"/approve").json()["course_id"]
+    voice_room=owner.post(family+"/learners/"+child["id"]+"/classrooms",json={"course_id":voice_course}).json()
+    voice_url="/api/classrooms/"+voice_room["session_id"]
+    for kind,choice in (("continue",None),("continue",None),("picture","choice-a"),("workbook_audio_played",None)):
+        payload={"event_id":str(uuid4()),"activity_id":voice_room["phase"],"kind":kind}
+        if choice:payload["choice"]=choice
+        r=owner.post(voice_url+"/events",json=payload)
+        assert r.status_code==200,r.text
+        voice_room=r.json()
+    voice_audio_url=voice_url+"/workbook-audio/w-workbook-1"
+    assert voice_room["activity"]["workbook_audio"]["played"] and owner.get(voice_audio_url).content==upload_bytes
+    assert other.get(voice_audio_url).status_code==404
+    voice_path=source/"family-media"/owner_id.hex/upload.json()["id"].replace("-","")
     # A new retake's adaptive focus is an immutable private checkpoint.
     child_path=family+"/learners/"+child["id"]
     scored=owner.post(child_path+"/classrooms",json={"course_id":"my-toys"}).json()
@@ -419,6 +439,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     workbook_path.write_bytes(workbook_pdf)
     with db.transaction() as connection:
         connection.execute("INSERT INTO family_readers(id,family_id,title,sha256,size,page_count,created_at) VALUES (%(id)s,%(family_id)s,%(title)s,%(sha256)s,%(size)s,%(page_count)s,%(created_at)s)",deleted)
+    # Same-size tampering is not detected by library size alone.
+    voice_path.write_bytes(upload_bytes[:-1]+bytes([upload_bytes[-1]^1]))
+    with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    voice_path.write_bytes(upload_bytes)
     manifest = snapshot(source, bundle, source_pg, REVISION, quiesced=True)
     assert manifest["revision"] == REVISION
     assert verify(bundle) == manifest
@@ -441,6 +466,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(private_page_url).status_code == 409
         assert negative.get(private_room_page).status_code == 409
         assert negative.get(workbook_url).status_code==409
+        assert negative.get(voice_audio_url).status_code==409
+        assert not negative.get(voice_url).json()["activity"]["workbook_audio"]["played"]
         assert not negative.get(pair_url).json()["paired_available"]
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, dest, target_pg, quiesced=True)
@@ -469,6 +496,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(retake_url).json()==retake
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.get(voice_url).json()==voice_room
+        assert recovered.get(voice_audio_url).content==upload_bytes
+        voice_attempt=recovered.post(voice_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-workbook-1","kind":"workbook_attempt"}).json()
+        assert voice_attempt["phase"]=="w-workbook-2" and voice_attempt["result"]=="workbook_attempted"
+        assert len([e for e in voice_attempt["evidence"] if e["result"]=="workbook_audio_completed"])==1
         assert recovered.get(scan_room_url).json()==scan_room
         assert recovered.get(scan_workbook_url).content==scan_workbook_png
         attempted=recovered.post(scan_room_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-workbook","kind":"workbook_attempt"}).json()
@@ -483,6 +515,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
+        assert recovered.get(voice_url).status_code==404
         assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
         assert recovered.get(scan_workbook_url).status_code==404
         assert recovered.get(retake_url).status_code==404

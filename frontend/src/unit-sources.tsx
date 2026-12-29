@@ -94,7 +94,9 @@ export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Pr
 }
 
 type ReadingCheck={page:number;question:string;correct:string;alternate:string;evidence:string};
-type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean;scan_region?:WorkbookRegion};
+type AudioRequirement={track_label:string;media_id:string|null};
+type FamilyAudio={id:string;name:string;mime:string;size:number};
+type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean;scan_region?:WorkbookRegion;audio?:AudioRequirement};
 const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,printed_page:null,label:'',hint:'',confirm_reviewed:false});
 
 function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:{readerId:string;readerSha:string;page:number;onSelect:(label:string)=>void;region?:WorkbookRegion;onRegion:(region:WorkbookRegion|undefined)=>void}){
@@ -184,6 +186,10 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [check,setCheck]=useState<ReadingCheck>({page:pupil.first_page,question:'',correct:'',alternate:'',evidence:''});
   const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [audioFiles,setAudioFiles]=useState<FamilyAudio[]>([]);
+  useEffect(()=>{let live=true;void familyRequest<{items:FamilyAudio[]}>('family/library/media')
+    .then(response=>{if(live)setAudioFiles(response.items.filter(file=>file.mime==='audio/wav'||file.mime==='audio/mpeg'));})
+    .catch(()=>{});return()=>{live=false;};},[]);
   const [reviewed,setReviewed]=useState(false);
   function changeCheck(change:Partial<ReadingCheck>){setCheck(v=>({...v,...change}));setReviewed(false);}
   function changeExercise(key:string,change:Partial<Exercise>){setExercises(v=>v.map(x=>x.key===key?{...x,...change,confirm_reviewed:false}:x));setReviewed(false);}
@@ -197,7 +203,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
         objective,understanding:check,...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
       setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
-    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
+    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
   }
   return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
     <h4>准备原书与原练习册课堂</h4>
@@ -219,7 +225,21 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       <WorkbookPagePreview readerId={workbook.reader_id} readerSha={workbook.sha256} page={exercise.page} onSelect={label=>changeExercise(exercise.key,{label})} region={exercise.scan_region} onRegion={scan_region=>changeExercise(exercise.key,{scan_region})}/>
       <label>原题编号与短语（从该页复制）<input required maxLength={160} value={exercise.label} onChange={e=>changeExercise(exercise.key,{label:e.target.value})}/></label>
       <label>Momo 的一条英语提示（家长核对）<textarea required maxLength={160} value={exercise.hint} onChange={e=>changeExercise(exercise.key,{hint:e.target.value})}/></label>
+      <label className="sfb-check"><input type="checkbox" checked={!!exercise.audio}
+        onChange={e=>changeExercise(exercise.key,{audio:e.target.checked?{track_label:'',media_id:null}:undefined})}/>这道原题需要原版音频</label>
+      {exercise.audio&&<div className="sfb-form">
+        <label>原页印刷音轨标识<input required maxLength={80} value={exercise.audio.track_label}
+          onChange={e=>changeExercise(exercise.key,{audio:{...exercise.audio!,track_label:e.target.value}})}/></label>
+        <label>已拥有的对应原音<select value={exercise.audio.media_id??''}
+          onChange={e=>changeExercise(exercise.key,{audio:{...exercise.audio!,media_id:e.target.value||null}})}>
+          <option value="">未提供原音（此题保持未验证）</option>
+          {audioFiles.map(file=><option key={file.id} value={file.id}>{file.name} · {Math.ceil(file.size/1024)} KB · {file.id.slice(0,8)}</option>)}
+        </select></label>
+        {exercise.audio.media_id&&<audio key={exercise.audio.media_id} src={'/api/family/library/media/'+encodeURIComponent(exercise.audio.media_id)+'/content'} controls preload="metadata" style={{width:'100%'}} aria-label="试听已选原音"/>}
+        <small>请核对印刷音轨及对应文件（从「我的素材」上传 WAV/MP3）。不使用 Momo 配音、转写或其他音频代替；缺失时只跳过此题。</small>
+      </div>}
       <label className="sfb-check"><input type="checkbox" required checked={exercise.confirm_reviewed} onChange={e=>confirmExercise(exercise.key,e.target.checked)}/>我核对了练习册实际题号、原文与提示。</label>
+      {exercise.audio&&<small>勾选上面的核对项即确认这道题所需原音及其绑定（或原音尚未提供）。</small>}
       {exercises.length>1&&<button type="button" className="secondary" onClick={()=>removeExercise(exercise.key)}>移除第 {index+1} 题</button>}
     </fieldset>)}
     <button type="button" className="secondary" disabled={busy||exercises.length>=12} onClick={addExercise}>添加下一道原题</button>

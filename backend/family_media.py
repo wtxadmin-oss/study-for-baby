@@ -84,6 +84,34 @@ def install_classroom_media(app,database,cookie_name):
         return FileResponse(path,media_type=row["mime"],content_disposition_type="inline",
                             headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
+    @app.get("/api/classrooms/{sid}/workbook-audio/{step_id}")
+    def workbook_audio(sid:UUID,step_id:str,request:Request):
+        from private_reading import workbook_binding,checked_workbook_audio
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        activity=room.get("activity") or {}
+        if activity.get("kind")!="workbook" or activity.get("id")!=step_id:
+            raise HTTPException(404,"No original audio in the current activity.")
+        with database.transaction() as db:
+            owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
+                JOIN classrooms c USING(course_id,version) JOIN learners l ON l.id=c.learner_id
+                WHERE c.session_id=%s AND c.phase=%s AND l.family_id=f.family_id
+                AND c.expires_at>now() FOR SHARE OF c""",(sid,step_id)).fetchone()
+            if not owner:
+                raise HTTPException(404,"Original audio is not available for this classroom.")
+            source=owner["source_snapshot"]
+            if source.get("reader_owner")!=str(owner["family_id"]) or source.get("source_kind")!="private-reader":
+                raise HTTPException(404,"Original audio is not available for this classroom.")
+            exercise=workbook_binding(source,step_id)
+            if not exercise or not exercise.audio or not exercise.audio.media_id:
+                raise HTTPException(404,"Original audio was not supplied.")
+            if (exercise.label!=activity.get("prompt") or exercise.page!=activity.get("reader_page")
+                    or source["workbook"]["sha256"]!=activity.get("reader_sha")):
+                raise HTTPException(409,"Workbook activity changed.")
+            path,mime=checked_workbook_audio(db,source,step_id,exercise)
+        return FileResponse(path,media_type=mime,content_disposition_type="inline",
+                            headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+
 def valid_mp4(source, size):
     """Validate top-level ISO-BMFF boxes, not just a filename or declared Content-Type."""
     seen = set()

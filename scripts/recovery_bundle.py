@@ -208,6 +208,13 @@ class Postgres:
         """Cross-check durable asset references, not just whatever files exist."""
         raw = self.query("""SELECT json_build_object(
             'media', (SELECT COALESCE(json_agg(json_build_array(family_id,id,size)), '[]'::json) FROM public.family_media),
+            'workbook_audio', (SELECT COALESCE(json_agg(json_build_array(
+                f.family_id,f.source_snapshot->>'reader_owner',pin.value->>'media_id',
+                pin.value->>'sha256',pin.value->'size',pin.value->>'mime',m.id,m.size,m.mime)), '[]'::json)
+                FROM public.family_courses f CROSS JOIN LATERAL jsonb_each(
+                    CASE WHEN jsonb_typeof(f.source_snapshot->'workbook_audio_pins')='object'
+                    THEN f.source_snapshot->'workbook_audio_pins' ELSE '{}'::jsonb END) pin
+                LEFT JOIN public.family_media m ON m.family_id=f.family_id AND m.id::text=pin.value->>'media_id'),
             'objects', (SELECT COALESCE(json_agg(json_build_array(object_key,sha256,size_bytes)), '[]'::json) FROM public.knowledge_documents),
             'materials', (SELECT COALESCE(json_agg(json_build_array(id,size_bytes)), '[]'::json) FROM public.teaching_materials),
             'readers', (SELECT COALESCE(json_agg(json_build_array(activity->>'reader_id',activity->>'reader_sha',
@@ -224,6 +231,16 @@ class Postgres:
             filename = f"family-media/{family.replace('-', '')}/{asset.replace('-', '')}"
             if files.get(filename, {}).get("size") != size:
                 raise RecoveryError("Referenced family media is missing or has a mismatching size.")
+        for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["workbook_audio"]:
+            if owner!=snapshot_owner or not asset or not digest or type(size) is not int or mime not in {"audio/wav","audio/mpeg"}:
+                raise RecoveryError("A pinned workbook audio has no valid source ownership.")
+            # A guardian can intentionally delete an upload; the lesson then
+            # remains unverified. A still-registered upload must match bytes.
+            if registered is None:
+                continue
+            key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
+            if registered_size!=size or registered_mime!=mime or files.get(key)!={"sha256":digest,"size":size}:
+                raise RecoveryError("A pinned workbook audio revision is missing or damaged.")
         for key, digest, size in rows["objects"]:
             if files.get(f"objects/{key[:2]}/{key}") != {"sha256": digest, "size": size}:
                 raise RecoveryError("Referenced immutable knowledge object is missing or damaged.")

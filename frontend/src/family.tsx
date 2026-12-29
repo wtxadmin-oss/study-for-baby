@@ -10,10 +10,10 @@ type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
-type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;resumable:boolean;scored_completion?:boolean};
+type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;resumable:boolean;scored_completion?:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
-type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;workbook_attempted?:number;workbook_unverified?:number;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
+type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
 type ReviewPage={reviews:Review[];next:string|null};
 type NextReview={review_id:string;title:string;course_id:string;version:number;delay_days:number;due_at:string;
   action:"start"|"resume"|"wait";reason:"unfinished"|"recent_missed"|"scheduled_due"|"long_overdue"|"not_due";focus_count:number};
@@ -153,6 +153,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
     {r.status==='completed'&&<div><small>{r.completed_at?'实际完成 '+new Date(r.completed_at).toLocaleString():'实际完成时间未记录'}</small></div>}
     {r.status==='ended_unverified'&&<div><small>{r.ended_at?'实际结束 '+new Date(r.ended_at).toLocaleString():'实际结束时间未记录'} · 不计为已完成复习</small></div>}
     {!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。已有阅读理解证据仍保留。</p>}
+    {!!r.workbook_audio_played&&<p>原音播放结束：{r.workbook_audio_played} 道（观察记录，不代表听懂）。</p>}
     {r.status==='started'&&r.started_at&&<div><small>实际开始 {new Date(r.started_at).toLocaleString()}</small></div>}
     </div>
     {r.status==='started'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id+'/resume'))}>继续复习</button>}
@@ -240,6 +241,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
             {recent?.id!==selected||recent.refresh!==progressVersion?<p>最近课堂尚未加载。可点击“查看学习记录”重新加载。</p>:recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
               <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
               {!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。</p>}
+              {!!r.workbook_audio_played&&<p>原音播放结束：{r.workbook_audio_played} 道（观察记录，不代表听懂）。</p>}
               {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
             </article>):<p>还没有课堂记录。</p>}
           </section>
@@ -266,7 +268,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
                   vary_examples:'试不同场景复测；不能据此认定已经掌握。',
                 }[x.advisory]}</small>}
               </article>)}
-              {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result}：{e.count} 次</p>)}</details>}
+              {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result==="workbook_audio_completed"?"原音播放结束（未验证听懂）":e.result}：{e.count} 次</p>)}</details>}
           </section>}
           <details className="sfb-panel" key={learner.id}><summary>档案设置与隐私</summary>
             <p>录音分别授权；不影响不录音的课堂。离线录音需先在个人电脑安装并启用本机语音模型，不发送给外部语音服务。</p>

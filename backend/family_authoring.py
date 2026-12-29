@@ -293,6 +293,11 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                 expected=prepare_private_reader(job["request"])
                 if Draft.model_validate(expected["draft"])!=draft:
                     raise HTTPException(409,"Private reader draft no longer matches the reviewed source.")
+                if source.get("workbook_audio_pins"):
+                    from private_reading import workbook_bindings,checked_workbook_audio
+                    for step_id,exercise in workbook_bindings(source):
+                        if exercise.audio and exercise.audio.media_id:
+                            checked_workbook_audio(db,source,step_id,exercise)
             elif any(step.kind=="workbook" for step in draft.workflow or []):
                 raise HTTPException(409,"Workbook source binding is unavailable.")
             step=draft.workflow[0] if draft.workflow and draft.workflow[0].kind=="media" else None

@@ -71,7 +71,7 @@ const captions: Record<string,string> = {
 function Takeaways({room}: {room: Classroom}) {
   const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
   if(workflowEvidence.length){
-    const description:Record<string,string>={workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    const description:Record<string,string>={workbook_audio_completed:'原练习册原音已播放结束（观察记录，未验证听懂）',workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
     return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       {room.caption_course&&workflowEvidence.some(e=>e.result==='media_unavailable'||e.result==='caption_unverified')&&
@@ -236,7 +236,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     if (!room || sending.current) return;
     // An unreadable original page must not create a reading_viewed event.
     // Preserve an already sent event's idempotent retry after a lost response.
-    if(!pending.current&&((kind==='continue'&&room.activity?.kind==='reading')||(kind==='workbook_attempt'&&room.activity?.kind==='workbook'))&&!originalPageReady)return;
+    if(!pending.current&&((kind==='continue'&&room.activity?.kind==='reading')||((kind==='workbook_attempt'||kind==='workbook_audio_played')&&room.activity?.kind==='workbook'))&&!originalPageReady)return;
     sending.current = true;
     stopPlayback();
     stopCamera(); setCamera(false); setBusy(true); setStatus('');
@@ -272,6 +272,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const practiceOperation=useRef<number|null>(null);
   const micActive=useRef(false);
   const [micBusy,setMicBusy]=useState(false);
+  const [workbookAudioPlaying,setWorkbookAudioPlaying]=useState(false);
   function captureChanged(active:boolean){
     micActive.current=active;
     if(active)stopPlayback();
@@ -291,6 +292,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   function stopPlayback(next:AudioCue='idle') {
     audioOperation.current++;
     practiceOperation.current=null;
+    setWorkbookAudioPlaying(false);
     teacherAudio.stop(next);
   }
   useEffect(()=>{
@@ -305,6 +307,21 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     return ()=>{document.removeEventListener('visibilitychange',pauseHidden);
       window.removeEventListener('pagehide',pausePage);stopPlayback();};
   },[room?.session_id,room?.phase]);
+
+  function playWorkbookAudio(){
+    if(!room||room.activity?.kind!=='workbook'||!room.activity.workbook_audio?.available||
+      !originalPageReady||sending.current||document.hidden)return;
+    stopPlayback();setStatus('');setWorkbookAudioPlaying(true);
+    const operation=audioOperation.current;
+    const url='/api/classrooms/'+encodeURIComponent(room.session_id)+'/workbook-audio/'+encodeURIComponent(room.activity.id);
+    void teacherAudio.play(url).then(outcome=>{
+      if(operation!==audioOperation.current)return;
+      setWorkbookAudioPlaying(false);
+      if(outcome==='finished'&&!document.hidden){
+        if(!room.activity?.workbook_audio?.played)void record('workbook_audio_played');
+      }else if(outcome==='failed'||outcome==='blocked')setStatus('原音未完整播放，可重新播放或跳过（未验证）。');
+    });
+  }
 
   function playListening() {
     if (!room || !isListening(room) || sending.current || micActive.current || document.hidden) return;
@@ -474,10 +491,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         <div className="actions"><button className="secondary" onClick={()=>readPractice(room.caption_review!.text)}>听 Momo 读这一段</button>
           <button onClick={()=>{stopPlayback();setOpenTimedReview(null);}}>返回课堂（不计分）</button></div>
         </section>:<>
-        <div className="class-instruction"><TeacherAvatar action={room.caption_source_missing?"show":room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy?'idle':cue,micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':room.caption_source_missing?(room.timed_source_kind==='transcript'?'本次转写未验证':'本次字幕未验证'):isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
+        <div className="class-instruction"><TeacherAvatar action={room.caption_source_missing?"show":room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={workbookAudioPlaying||micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy||workbookAudioPlaying?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy||workbookAudioPlaying?'idle':cue,workbookAudioPlaying?'正在播放原练习册音频':micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':room.caption_source_missing?(room.timed_source_kind==='transcript'?'本次转写未验证':'本次字幕未验证'):isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && !room.caption_source_missing && room.activity?.kind!=='media' && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
-          <button className="secondary" disabled={micBusy||busy} onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
+          <button className="secondary" disabled={workbookAudioPlaying||micBusy||busy} onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
         </>}
         {!displayedPrompt && !room.caption_source_missing && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
@@ -503,12 +520,22 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {room.activity?.kind==='workbook'&&!pending.current&&<section className="studio-current" aria-label="原练习册陪伴">
           {room.workbook_progress&&<strong>原练习册第 {room.workbook_progress.index} / {room.workbook_progress.total} 题</strong>}
           <p>找到原练习册上的这道题，在书上或纸上做。Momo 陪着你；本次不自动评分。</p>
+          {room.activity.workbook_audio&&<section aria-label="原练习册听音">
+            <strong>原音 · {room.activity.workbook_audio.track_label}</strong>
+            {room.activity.workbook_audio.available?<>
+              <p>{room.activity.workbook_audio.played?'原音已完整播放（不代表听懂），可重听或报告已尝试。':'先完整播放对应原音，再报告尝试。'}</p>
+              <button type="button" disabled={busy||!originalPageReady} onClick={workbookAudioPlaying?()=>stopPlayback('paused'):playWorkbookAudio}>
+                {workbookAudioPlaying?'停止原音':room.activity.workbook_audio.played?'重听原音':'播放原音'}
+              </button>
+            </>:<p role="status">对应原音未提供或固定文件不可用。本题只能跳过（未验证）。</p>}
+          </section>}
+
           {originalPageReady&&room.activity.workbook_hint&&<details key={room.session_id+':'+room.phase}><summary>需要 Momo 的提示？</summary>
             <p lang="en">{room.activity.workbook_hint}</p>
-            <button className="secondary" disabled={busy} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
+            <button className="secondary" disabled={busy||workbookAudioPlaying} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
           </details>}
           <div className="actions">
-            <button disabled={busy||!originalPageReady} onClick={()=>record('workbook_attempt')}>我尝试了（未评分）</button>
+            <button disabled={busy||workbookAudioPlaying||!originalPageReady||!!room.activity.workbook_audio&&(!room.activity.workbook_audio.available||!room.activity.workbook_audio.played)} onClick={()=>record('workbook_attempt')}>我尝试了（未评分）</button>
             <button className="secondary" disabled={busy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
           </div>
         </section>}

@@ -244,6 +244,17 @@ class PostgreSQL:
                 activity_binding=workbook_binding(source,activity["id"])
                 if activity_binding and activity_binding.scan_region:
                     activity["workbook_region"]=activity_binding.scan_region.model_dump()
+                if activity_binding and activity_binding.audio:
+                    from private_reading import checked_workbook_audio
+                    available=False
+                    try:
+                        checked_workbook_audio(db,source,activity["id"],activity_binding)
+                        available=True
+                    except (HTTPException,KeyError,ValueError,TypeError):
+                        pass
+                    activity["workbook_audio"]={"track_label":activity_binding.audio.track_label,
+                        "available":available,"played":available and any(e["stage"]==activity["id"] and
+                            e["result"]=="workbook_audio_completed" for e in evidence)}
             workbook_progress={"total":len(workbook_steps),
                 "index":workbook_steps.index(row["phase"])+1 if row["phase"] in workbook_steps else None,
                 "attempted":sum(e["stage"] in workbook_steps and e["result"]=="workbook_attempted" for e in evidence),
@@ -377,19 +388,34 @@ class PostgreSQL:
             caption_source_missing=bool(row["phase"] in caption_checks and not db.execute(
                 "SELECT 1 FROM classroom_events WHERE session_id=%s AND stage='w-original-media' AND result='media_viewed' LIMIT 1",
                 (sid,)).fetchone())
+            step=next((item for item in (draft.workflow or []) if row["phase"] in {item.id,item.id+"-choice"}),None)
+            exercise=None
+            if step and step.kind=="workbook" and source and source.get("workbook"):
+                from private_reading import workbook_binding
+                exercise=workbook_binding(source,step.id)
+            audio_required=bool(exercise and exercise.audio)
             phase, result = transition(draft,row["phase"],event,allow_legacy=row["definition"] is None,
-                caption_media_required=caption_media_required,caption_source_missing=caption_source_missing)
+                caption_media_required=caption_media_required,caption_source_missing=caption_source_missing,
+                workbook_audio_required=audio_required)
             if caption_media_required and result=="media_viewed" and not self._caption_source_available(db,source):
                 phase,result="done","media_unavailable"
-            step=next((item for item in (draft.workflow or []) if row["phase"] in {item.id,item.id+"-choice"}),None)
-            if step and step.kind=="workbook" and result=="workbook_attempted":
-                # Self-report is never a score; even that report cannot claim
-                # access to a missing or corrupt original at commit time.
-                from private_reading import checked_workbook_step
+            if step and step.kind=="workbook" and result in {"workbook_attempted","workbook_audio_completed"}:
+                from private_reading import checked_workbook_step,checked_workbook_audio
                 try:
                     checked_workbook_step(source,step)
+                    if audio_required:
+                        checked_workbook_audio(db,source,step.id,exercise)
                 except (HTTPException,KeyError,ValueError,TypeError):
+                    if result=="workbook_audio_completed":
+                        raise HTTPException(409,"Original exercise source is unavailable.")
                     result="workbook_unavailable"
+                if audio_required and result in {"workbook_attempted","workbook_audio_completed"}:
+                    played=db.execute("""SELECT 1 FROM classroom_events WHERE session_id=%s AND stage=%s
+                        AND result='workbook_audio_completed' LIMIT 1""",(sid,step.id)).fetchone()
+                    if result=="workbook_attempted" and not played:
+                        raise HTTPException(409,"Original audio must play before reporting an attempt.")
+                    if result=="workbook_audio_completed" and played:
+                        return self._snapshot(db,sid,token)
             ref=getattr(step,"competency_id",None) if step else None
             db.execute("INSERT INTO classroom_events (session_id,event_id,input,result,stage,competency_id) VALUES (%s,%s,%s,%s,%s,%s)",
                        (sid, event.event_id, Jsonb(payload), result, row["phase"],ref))

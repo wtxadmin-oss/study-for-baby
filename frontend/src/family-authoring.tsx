@@ -9,7 +9,8 @@ const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:
 export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
-type Source={transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
+type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:string|null}};
+type Source={workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -120,6 +121,14 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
               <p>模型原稿：<span lang="en">{review.original.text}</span></p>
               <p>课堂使用：<span lang="en">{review.reviewed.text}</span></p>
             </div>)}</section>}
+          {job.result.source.workbook&&(job.result.source.workbook.exercises??[job.result.source.workbook]).some(exercise=>exercise.audio)&&<section aria-label="原练习册音频来源">
+            {(job.result.source.workbook.exercises??[job.result.source.workbook]).map((exercise,i)=>{
+              if(!exercise.audio)return null;
+              const step=job.result!.source.workbook!.exercises?'w-workbook-'+(i+1):'w-workbook';
+              const pin=job.result!.source.workbook_audio_pins?.[step];
+              return <p key={step}>{exercise.label} · {exercise.audio.track_label} · {pin?'原音固定 SHA-256 '+pin.sha256.slice(0,12):'原音未提供（未验证）'}</p>;
+            })}
+          </section>}
           {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看教材书目</a>}
           {job.result.source.curriculum_reference&&<p><a href={job.result.source.curriculum_reference.url} target="_blank" rel="noopener noreferrer">核对教学目标来源</a> · {job.result.source.curriculum_reference.note}</p>}</details>}
       </div>

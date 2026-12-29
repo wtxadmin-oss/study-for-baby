@@ -65,6 +65,13 @@ class ScanRegion(BaseModel):
         return self
 
 
+class WorkbookAudio(BaseModel):
+    """Explicit dependency, not a claim of verified publisher provenance."""
+    model_config=ConfigDict(extra="forbid")
+    track_label:Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=80)]
+    media_id:UUID|None=None
+
+
 class WorkbookExercise(BaseModel):
     model_config=ConfigDict(extra="forbid")
     page:int=Field(ge=1,le=MAX_PAGES)
@@ -73,6 +80,7 @@ class WorkbookExercise(BaseModel):
     hint:Short
     confirm_reviewed:StrictBool
     scan_region:ScanRegion|None=None
+    audio:WorkbookAudio|None=None
 
     @model_validator(mode="after")
     def review(self):
@@ -103,7 +111,7 @@ class PairedUnitBrief(BaseModel):
 
 def workbook_dump(exercise):
     # Preserve old request/source representation when the native lane is used.
-    return exercise.model_dump(mode="json",exclude={"scan_region"} if exercise.scan_region is None else None)
+    return exercise.model_dump(mode="json",exclude={key for key in ("scan_region","audio") if getattr(exercise,key) is None})
 
 
 def workbook_bindings(source):
@@ -119,13 +127,21 @@ def workbook_bindings(source):
                 for i,item in enumerate(items,1)]
     # Preserve already-published single-exercise source snapshots and IDs.
     item={key:component[key] for key in ("page","printed_page","label","hint","confirm_reviewed")}
-    if "scan_region" in component:
-        item["scan_region"]=component["scan_region"]
+    for key in ("scan_region","audio"):
+        if key in component:
+            item[key]=component[key]
     return [("w-workbook",WorkbookExercise.model_validate(item))]
 
 
 def workbook_binding(source,step_id):
     return next((exercise for key,exercise in workbook_bindings(source) if key==step_id),None)
+
+
+def _check_track_label(exercise,text):
+    if exercise.audio:
+        from family_caption import contains_phrase
+        if not contains_phrase(text," ".join(exercise.audio.track_label.split())):
+            raise HTTPException(422,"The printed audio locator must appear on the selected original page.")
 
 
 def _workbook_label_location(component,reader,exercise,*,unique=False):
@@ -141,6 +157,7 @@ def _workbook_label_location(component,reader,exercise,*,unique=False):
         if not exercise.scan_region or not scan:
             raise HTTPException(422,"Review the scanned exercise text and select its visible region.")
         text=reviewed_text(scan).casefold()
+        _check_track_label(exercise,text)
         index=text.find(phrase)
         if index<0 or text.find(phrase,index+1)>=0:
             raise HTTPException(422,"Select a unique reviewed exercise label on the scanned page.")
@@ -150,6 +167,7 @@ def _workbook_label_location(component,reader,exercise,*,unique=False):
     if exercise.scan_region:
         raise HTTPException(422,"Use original text location for native PDF exercise pages.")
     text=page_text(reader,exercise.page).casefold()
+    _check_track_label(exercise,text)
     index=text.find(phrase)
     if index<0 or (unique and text.find(phrase,index+1)>=0):
         raise HTTPException(422,"Exercise label must identify its selected original workbook activity.")
@@ -172,7 +190,64 @@ def checked_workbook_exercises(source,brief):
                 (location is None or previous_end is None or location[0]<previous_end)):
             raise HTTPException(422,"Select distinct activities in original page order; one per scanned page.")
         previous_page,previous_end=exercise.page,location[1] if location else None
+    validate_workbook_audio_pins(source,bindings)
     return bindings
+
+
+def validate_workbook_audio_pins(source,bindings):
+    pins=source.get("workbook_audio_pins",{})
+    required={step:exercise.audio for step,exercise in bindings if exercise.audio and exercise.audio.media_id}
+    if not isinstance(pins,dict) or pins.keys()!=required.keys():
+        raise HTTPException(422,"Original audio bindings do not match the reviewed exercises.")
+    for step,audio in required.items():
+        pin=pins[step]
+        if (pin.get("media_id")!=str(audio.media_id) or pin.get("track_label")!=audio.track_label
+                or pin.get("mime") not in {"audio/wav","audio/mpeg"}
+                or not isinstance(pin.get("sha256"),str) or len(pin["sha256"])!=64
+                or type(pin.get("size")) is not int or pin["size"]<=0):
+            raise HTTPException(422,"Invalid original audio binding.")
+
+
+def pin_workbook_audio(db,fid,source):
+    from family_media import checked_media
+    from family_media_analysis import analyze
+    pins={}
+    for step,exercise in workbook_bindings(source):
+        audio=exercise.audio
+        if not audio or audio.media_id is None:
+            continue
+        row=db.execute("SELECT id,mime,size FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                       (audio.media_id,fid)).fetchone()
+        if not row:
+            raise HTTPException(404,"Original audio not found in this family.")
+        if row["mime"] not in {"audio/wav","audio/mpeg"}:
+            raise HTTPException(422,"Choose a separately owned original audio track.")
+        path,digest=checked_media(fid,row)
+        meta=analyze(path,row["mime"])
+        if meta["has_video"] or len(meta["audio_tracks"])!=1:
+            raise HTTPException(422,"Choose an original file containing exactly one audio track.")
+        checked_media(fid,row,digest)
+        pins[step]={"media_id":str(audio.media_id),"track_label":audio.track_label,
+                    "sha256":digest,"mime":row["mime"],"size":row["size"]}
+    if pins:
+        source["workbook_audio_pins"]=pins
+
+
+def checked_workbook_audio(db,source,step_id,exercise):
+    from family_media import checked_media
+    if not exercise or not exercise.audio or not exercise.audio.media_id:
+        raise HTTPException(409,"Original exercise audio not provided.")
+    owner=UUID(source["reader_owner"])
+    pin=source.get("workbook_audio_pins",{}).get(step_id)
+    if (not pin or pin["media_id"]!=str(exercise.audio.media_id)
+            or pin["track_label"]!=exercise.audio.track_label):
+        raise HTTPException(409,"Original exercise audio binding is unavailable.")
+    row=db.execute("SELECT id,mime,size FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                   (exercise.audio.media_id,owner)).fetchone()
+    if not row or row["mime"]!=pin["mime"] or row["mime"] not in {"audio/wav","audio/mpeg"} or row["size"]!=pin["size"]:
+        raise HTTPException(409,"Original exercise audio unavailable.")
+    path,_=checked_media(owner,row,pin["sha256"])
+    return path,row["mime"]
 
 
 def checked_workbook_step(source,step):
@@ -183,6 +258,7 @@ def checked_workbook_step(source,step):
         raise HTTPException(409,"Workbook activity source binding does not match.")
     _,data=read_revision(component["sha256"],UUID(source["reader_owner"]))
     _workbook_label_location(component,inspect_pdf(data),exercise,unique="exercises" in component)
+    return exercise
 
 
 def _selected_pages(reader,first,last,scan_texts=None):
@@ -393,7 +469,7 @@ def prepare_private_reader(request:dict):
             workflow.append({"id":step_id,"kind":"workbook","reader_id":"family-workbook",
                 "reader_sha":source["workbook"]["sha256"],"reader_page":exercise.page,"printed_page":exercise.printed_page,
                 "prompt":exercise.label,"workbook_hint":exercise.hint,"teacher_action":"show",
-                "teacher_note":"Find this activity in your workbook and try it on paper."})
+                "teacher_note":"Listen to the original track, then try this workbook activity." if exercise.audio else "Find this activity in your workbook and try it on paper."})
     else:
         workflow.append(question("w-homework","exercise",brief.homework,True))
     opts=[{"id":"one","label":"A","asset_id":"school-book"},{"id":"two","label":"B","asset_id":"open-book"}]
@@ -618,6 +694,9 @@ def install_private_reading(router,database,guardian):
             workbook["first_page"],workbook["last_page"]).items() if page in selected_pages}
         if workbook_scans:
             source["workbook"]["scan_texts"]=workbook_scans
+        # Bind owned bytes, never a URL or a client-supplied digest.
+        with database.transaction() as db:
+            pin_workbook_audio(db,fid,source)
         unit=brief.model_dump(mode="json",exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})
         if brief.workbook is not None:
             unit["workbook"]=workbook_dump(brief.workbook)
