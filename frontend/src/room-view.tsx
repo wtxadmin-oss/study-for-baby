@@ -120,6 +120,8 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
   const [mediaTime,setMediaTime]=useState(0);
   const cues=room.caption_teaching??[];
   const transcript=room.timed_source_kind==="transcript";
+  const clip=room.transcript_window;
+  const clipStart=(clip?.start_ms??0)/1000,clipEnd=(clip?.end_ms??0)/1000;
   const source='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-media?retry='+attempt;
   const kind=room.activity?.media_kind;
   useEffect(()=>{
@@ -138,11 +140,36 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
   const playing=()=>{
     onStopPlayback();
     if(document.hidden){player.current?.pause();return;}
+    const media=player.current;
+    if(clip&&media&&(media.currentTime<clipStart||media.currentTime>=clipEnd))media.currentTime=clipStart;
     setState('ready');
   };
-  const ended=()=>{if(!document.hidden&&player.current?.ended)setState('complete');};
-  const loaded=()=>setState(old=>old==='loading'?'ready':old);
-  const position=()=>setMediaTime((player.current?.currentTime??0)*1000);
+  const ended=()=>{
+    const media=player.current;
+    if(!document.hidden&&media?.ended&&(!clip||media.currentTime>=clipEnd-.05))setState('complete');
+  };
+  const loaded=()=>{
+    const media=player.current;
+    if(clip&&media){
+      if(!Number.isFinite(media.duration)||media.duration<clipEnd-.05){fail();return;}
+      media.currentTime=clipStart;setMediaTime(clipStart*1000);
+    }
+    setState(old=>old==='loading'?'ready':old);
+  };
+  const position=()=>{
+    const media=player.current;
+    if(!media)return;
+    if(clip){
+      if(media.currentTime<clipStart-.05){media.currentTime=clipStart;return;}
+      if(media.currentTime>=clipEnd){
+        const played=!media.paused&&!media.seeking&&!document.hidden;
+        media.pause();
+        if(media.currentTime>clipEnd+.005)media.currentTime=clipEnd;
+        if(played)setState('complete');
+      }
+    }
+    setMediaTime(media.currentTime*1000);
+  };
   const seek=(cue:CaptionReview)=>{
     const media=player.current;
     if(!media||media.readyState<1||document.hidden)return;
@@ -161,6 +188,7 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
   return <section aria-label="原素材共学" className="studio-current">
     <h2>和 Momo 看原素材</h2>
     <p>先看或听家长选好的内容，之后再做对应的补充练习。素材不会发给模型。</p>
+    {clip&&<p role="status">本课只学习原素材 {clipStart.toFixed(3)}–{clipEnd.toFixed(3)} 秒选段，未转写其余内容。</p>}
     {kind==='video'?<video key={attempt} ref={node=>{player.current=node;}} {...props} playsInline/>:
       kind==='audio'?<audio key={attempt} ref={node=>{player.current=node;}} {...props}/>:
       kind==='image'?<img key={attempt} src={source} alt="家庭原素材" style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}
@@ -176,10 +204,10 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
       </article>)}
     </section>}
     {state==='loading'&&<p role="status">正在加载原素材…</p>}
-    {state==='ready'&&<p>播放到结束后再继续。</p>}
+    {state==='ready'&&<p>{clip?'播放到选段结束后再继续。':'播放到结束后再继续。'}</p>}
     {state==='failed'&&<div role="alert">原素材暂不可用，可重试或跳过，不会记录为已观看。{room.caption_course&&(transcript?' 本次语音转写理解题将保持未验证。':' 本次字幕理解题将保持未验证。')}
       <button type="button" className="secondary" onClick={()=>{onStopPlayback();setMediaTime(0);setState('loading');setAttempt(n=>n+1);}}>重试加载原素材</button></div>}
-    {state==='complete'&&<p role="status">原素材已显示或播放到结束。还不能判断是否理解。</p>}
+    {state==='complete'&&<p role="status">{clip?'所选原素材片段已播放到结束。':'原素材已显示或播放到结束。'}还不能判断是否理解。</p>}
     <div className="actions"><button disabled={busy||state!=='complete'} onClick={()=>{player.current?.pause();onContinue();}}>看完了，继续练习</button>
       <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>{room.caption_course?(transcript?'结束本次课堂（转写未验证）':'结束本次课堂（字幕未验证）'):'跳过原素材（未验证）'}</button></div>
   </section>;

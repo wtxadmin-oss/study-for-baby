@@ -1,4 +1,4 @@
-"""Opt-in offline Whisper CPU transcription for short owned family media.
+"""Opt-in offline Whisper CPU transcription for bounded time windows in owned family media.
 
 No external inference, no automatic publication. Timestamps are approximate;
 a guardian must listen to and review the chosen spans. Full draft text is
@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from authoring_queue import AuthoringQueue
 from family_caption import CaptionBrief, MAX_CHARS, MAX_CUES, Question, _canonical, reviewed_checks, suggest
-from family_media_analysis import _acquire, _input, _probe, _run, SLOT
+from family_media_analysis import _acquire, _input, _probe, _run, SLOT, MAX_SECONDS
 
 MAX_ASR_SECONDS=90
 RATE=16000
@@ -105,11 +105,16 @@ def parse_whisper(raw:bytes,duration_ms:int,offset_ms:int=0):
         raise HTTPException(422,"Local ASR output is invalid or exceeds the complete-track limit.") from exc
 
 
-def decode_audio(path,mime,index):
+def decode_audio(path,mime,index,window=None):
     meta=_probe(path,mime)
     track=next((t for t in meta["audio_tracks"] if t["index"]==index),None)
-    if track is None or meta["duration_seconds"]>MAX_ASR_SECONDS:
-        raise HTTPException(422,"Choose one audio track in a video or audio file of at most 90 seconds.")
+    total=math.floor(meta["duration_seconds"]*1000)
+    if track is None:
+        raise HTTPException(422,"Choose an existing audio track.")
+    if window is not None:
+        return decode_window(path,mime,track,meta,total,window)
+    if meta["duration_seconds"]>MAX_ASR_SECONDS:
+        raise HTTPException(422,"Choose an explicit time window of at most 90 seconds in longer media.")
     # Audio-only WAV/MP3 sometimes omit timestamps. For video, require
     # a known stream offset (or reject rather than report a misleading cue).
     try:
@@ -135,11 +140,37 @@ def decode_audio(path,mime,index):
     return track,pcm,duration_ms,offset,round(meta["duration_seconds"]*1000)
 
 
-def transcribe(path,mime,index,config):
+def decode_window(path,mime,track,meta,total,window):
+    start,end=window
+    if not 0<=start<end<=total or not 100<=end-start<=MAX_ASR_SECONDS*1000:
+        raise HTTPException(422,"Choose a time window within the source, between 0.1 and 90 seconds.")
+    # Preserve the source's normalized presentation timeline, including a
+    # delayed selected audio stream. Trim BEFORE resetting PTS; then pad
+    # missing leading samples relative to this window only, never to t=0
+    # of a potentially hour-long source. No unselected speech enters Whisper.
+    try:
+        origin=float(meta["format_start"] or 0)
+        if not math.isfinite(origin) or (meta["has_video"] and meta["format_start"] is None):
+            raise ValueError()
+    except (TypeError,ValueError,OverflowError) as exc:
+        raise HTTPException(422,"Source timeline is unavailable.") from exc
+    first,last,length=(f"{x/1000:.3f}" for x in (start,end,end-start))
+    pcm=_run("ffmpeg",["-v","error","-nostdin","-max_alloc","67108864","-copyts","-start_at_zero",
+        "-ss",first,*_input(path,mime),"-map",f"0:{track['index']}","-map_metadata","-1","-map_chapters","-1",
+        "-vn","-sn","-dn","-threads","1","-af",
+        f"atrim=start={first}:end={last},asetpts=PTS-{first}/TB,aresample=16000:async=1:first_pts=0",
+        "-t",length,"-ac","1","-ar",str(RATE),"-c:a","pcm_s16le","-f","s16le","pipe:1"],max_output=MAX_PCM)
+    duration_ms=len(pcm)*1000//(RATE*2)
+    if len(pcm)%2 or len(pcm)>(end-start)*RATE*2//1000 or duration_ms<100:
+        raise HTTPException(422,"No compatible audio for the selected source window.")
+    return track,pcm,duration_ms,start,total
+
+
+def transcribe(path,mime,index,config,window=None):
     _acquire()
     try:
         executable=verified_path(config[0]);model=verified_path(config[1])
-        track,pcm,duration,offset,total=decode_audio(path,mime,index)
+        track,pcm,duration,offset,total=decode_audio(path,mime,index,window)
         engine={"name":"whisper.cpp","executable_sha":config[0][1],"model_sha":config[1][1],"language":"en","segmentation":"max64-word"}
         if not any(pcm):  # exact zero samples, not an ASR claim about speech
             cues=[]
@@ -172,6 +203,9 @@ def transcribe(path,mime,index,config):
         # Report only model-draft coverage; no claims about other audio or visuals.
         payload={"track":track,"engine":engine,"cues":cues,"duration_ms":total,"audio_ms":duration,"offset_ms":offset,
                  "transcript_status":status,"coverage_kind":"local_ASR_draft"}
+        if window is not None:
+            payload["selected_window"]={"start_ms":window[0],"end_ms":window[1]}
+            payload["coverage_kind"]="local_ASR_selected_window_draft"
         payload["track_sha"]=_canonical(payload)
         return payload
     finally:
@@ -208,6 +242,16 @@ class TranscribeRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     confirm:Literal[True]
     track:int=Field(ge=0,le=7)
+    start_ms:int|None=Field(default=None,ge=0,le=MAX_SECONDS*1000,strict=True)
+    end_ms:int|None=Field(default=None,ge=0,le=MAX_SECONDS*1000,strict=True)
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.start_ms is None and self.end_ms is None:
+            return self
+        if self.start_ms is None or self.end_ms is None or not 100<=self.end_ms-self.start_ms<=MAX_ASR_SECONDS*1000:
+            raise ValueError("Provide both window bounds, between 0.1 and 90 seconds.")
+        return self
 
 
 class TranscriptBrief(BaseModel):
@@ -239,7 +283,7 @@ def install_family_transcripts(router,database,guardian):
 
     @router.get("/library/transcription-capability")
     def capability(fid:UUID=Depends(guardian)):
-        return {"available":configuration() is not None,"max_seconds":MAX_ASR_SECONDS,"language":"en"}
+        return {"available":configuration() is not None,"max_seconds":MAX_ASR_SECONDS,"language":"en","selected_windows":True}
 
     @router.post("/library/media/{asset_id}/transcriptions")
     def transcription(asset_id:UUID,body:TranscribeRequest,response:Response,fid:UUID=Depends(guardian)):
@@ -249,7 +293,8 @@ def install_family_transcripts(router,database,guardian):
             if not config:
                 raise HTTPException(503,"Local speech transcription is not enabled.")
             path,digest=checked_media(fid,row)
-            draft=transcribe(path,row["mime"],body.track,config)
+            window=(body.start_ms,body.end_ms) if body.start_ms is not None else None
+            draft=transcribe(path,row["mime"],body.track,config,window)
             checked_media(fid,row,digest)
         receipt=None
         if draft["transcript_status"]=="draft":
@@ -280,6 +325,10 @@ def install_family_transcripts(router,database,guardian):
                 transcript_track_sha=draft["track_sha"],transcript_engine=draft["engine"],transcript_checks=checks,
                 duration_ms=draft["duration_ms"],topic="Reviewed local speech transcript practice",
                 summary="Two selected guardian-reviewed ASR drafts; approximate timestamps; no visual interpretation.")
+            if "selected_window" in draft:
+                source["transcript_window"]=draft["selected_window"]
+                source["topic"]="Reviewed selected source segment"
+                source["summary"]="Selected time window only; two guardian-reviewed ASR drafts; approximate timestamps."
             source["sha256"]=_canonical({k:v for k,v in source.items() if k!="sha256"})
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,
             "target":"transcript-reading","source":source,"mode":"template"},fid)

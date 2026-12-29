@@ -31,7 +31,7 @@ def forbidden(*args,**kwargs):
 family_narration.prepare_narration=forbidden
 from store import PostgreSQL
 from main import create_app
-from test_family_transcript import synthetic_speech
+from test_family_transcript import synthetic_speech,long_speech
 from family_transcript import configuration
 assert configuration()
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
@@ -43,7 +43,8 @@ server=thread=None
 try:
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
-        speech=synthetic_speech(tmp)
+        selected=os.getenv("SFB_LONG_ASR_BROWSER")=="1"
+        speech=long_speech(tmp) if selected else synthetic_speech(tmp)
         storage=tmp/"media";storage.mkdir()
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(storage)
         db=PostgreSQL(dsn,schema);db.migrate()
@@ -79,7 +80,13 @@ try:
             panel=page.get_by_role("region",name="按本地转写编课")
             panel.get_by_role("button",name="检查本地转写能力与音轨").click()
             panel.get_by_label("选择原音轨").select_option("0")
-            panel.get_by_role("button",name="本地转写完整短音频").click()
+            if selected:
+                panel.get_by_label("开始时间（秒）").fill("95")
+                panel.get_by_label("结束时间（秒）").fill("103")
+                expect(panel.get_by_text("所选 8.000 秒",exact=False)).to_be_visible()
+                panel.get_by_role("button",name="本地转写所选原音片段").click()
+            else:
+                panel.get_by_role("button",name="本地转写完整短音频").click()
             expect(panel.get_by_text("离线模型生成 2 段候选转写",exact=False)).to_be_visible(timeout=120000)
             first=panel.get_by_role("group",name="理解检查（审核转写依据）")
             second=panel.get_by_role("group",name="课后补充练习（不同转写依据）")
@@ -92,7 +99,7 @@ try:
             audio=panel.locator("audio")
             page.wait_for_function("document.querySelector('audio[aria-label=核对原音频]').readyState>=1")
             second.get_by_role("button",name="定位原音频段").click()
-            assert audio.evaluate("el=>el.paused&&el.currentTime>4")
+            assert audio.evaluate("el=>el.paused&&el.currentTime>"+str(99 if selected else 4))
             prepare=panel.get_by_role("button",name="准备转写共学课堂")
             expect(prepare).to_be_disabled()
             panel.get_by_label("我有权使用该素材，已听原音核对两段转写、时间和答案；文字不准确的片段不用于编课。").check()
@@ -109,8 +116,17 @@ try:
             page.wait_for_function("asrSpeech.spoken.includes('the book is on the table')")
             audio=page.locator("audio[aria-label=家庭原素材]")
             assert audio.evaluate("el=>el.paused")
-            audio.evaluate("el=>{el.currentTime=0;el.playbackRate=4;return el.play()}")
-            expect(page.get_by_role("button",name="看完了，继续练习")).to_be_enabled(timeout=12000);click("看完了，继续练习")
+            if selected:
+                expect(page.get_by_text("本课只学习原素材 95.000–103.000 秒选段",exact=False)).to_be_visible()
+                assert audio.evaluate("el=>el.currentTime>=95")
+                expect(page.get_by_role("button",name="看完了，继续练习")).to_be_disabled()
+                audio.evaluate("el=>{el.currentTime=95;el.playbackRate=4;return el.play()}")
+            else:
+                audio.evaluate("el=>{el.currentTime=0;el.playbackRate=4;return el.play()}")
+            expect(page.get_by_role("button",name="看完了，继续练习")).to_be_enabled(timeout=12000)
+            if selected:
+                assert audio.evaluate("el=>el.paused&&el.currentTime>=102.9&&el.currentTime<=103.05&&!el.ended")
+            click("看完了，继续练习")
             expect(teaching).to_have_count(0)
             expect(page.get_by_role("button",name="选择table")).to_be_visible()
             click("选择table")

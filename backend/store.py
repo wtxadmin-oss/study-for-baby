@@ -281,6 +281,7 @@ class PostgreSQL:
                 **({"caption_review":caption_review} if caption_review else {}),
                 **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
+                **({"transcript_window":source["transcript_window"]} if caption_teaching and source.get("transcript_window") else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
 
     def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None):

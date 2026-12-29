@@ -196,7 +196,7 @@ def prepare_caption(request):
         workflow.append({"id":step,"kind":kind,"prompt":question.question,"options":choices,
             "correct_option_id":"choice-a","teacher_action":"listen",
             "feedback_correct":"That's right!","feedback_other":"Let's review the text again."})
-    draft=Draft.model_validate({"title":"语音转写共学 · 原素材 + 补充练习" if transcript else "字幕共学 · 原素材 + 补充练习","flow":"picture","timeout_seconds":8,
+    draft=Draft.model_validate({"title":("语音转写共学 · 原素材选段 + 补充练习" if source.get("transcript_window") else "语音转写共学 · 原素材 + 补充练习") if transcript else "字幕共学 · 原素材 + 补充练习","flow":"picture","timeout_seconds":8,
         "activities":{"demo":{"prompt":"Let's learn together.","asset_id":"school-book"},
             "picture":{"prompt":"Read together.","options":opts,"correct_option_id":"one"},
             "transfer":{"prompt":"Read together.","options":opts[::-1],"correct_option_id":"one"}},

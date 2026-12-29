@@ -39,6 +39,51 @@ def synthetic_speech(tmp_path):
     return source
 
 
+def long_speech(tmp_path):
+    """Synthetic original at 95 s with outside-window nonzero samples."""
+    short=synthetic_speech(tmp_path)
+    outpath=tmp_path/"long-speech.wav"
+    with wave.open(str(short),"rb") as source, wave.open(str(outpath),"wb") as out:
+        out.setparams((1,2,16000,0,"NONE","not compressed"))
+        out.writeframes(b"\x01\x20"*16000*95)
+        out.writeframes(source.readframes(source.getnframes()))
+        # silence before the clip's requested end, then another nonzero region
+        out.writeframes(b"\0"*16000*2*2)
+        out.writeframes(b"\x01\x20"*16000*8)
+    return outpath
+
+
+def test_selected_window_exact_pcm_and_delayed_audio(tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg required.")
+    source=tmp_path/"long.wav"
+    with wave.open(str(source),"wb") as out:
+        out.setparams((1,2,16000,0,"NONE","not compressed"))
+        out.writeframes(b"\x01\x20"*16000*100+b"\x00\x40"*16000*4+b"\x02\x10"*16000*6)
+    track,pcm,duration,offset,total=asr.decode_audio(source,"audio/wav",0,(100000,104000))
+    assert (duration,offset,total)==(4000,100000,110000)
+    assert pcm==b"\x00\x40"*16000*4
+    for window in [None,(0,91000),(100000,111000),(5,5),(109990,110000)]:
+        with pytest.raises(HTTPException) as fail:
+            asr.decode_audio(source,"audio/wav",0,window)
+        assert fail.value.status_code==422
+    # Actual WebM audio begins 100 seconds after its video. No shift to
+    # zero and no padding from the beginning of the hour-long source.
+    video=tmp_path/"late.webm"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=c=blue:s=160x120:r=5:d=110",
+        "-itsoffset","100","-f","lavfi","-i","sine=frequency=500:duration=5:sample_rate=16000",
+        "-c:v","libvpx","-c:a","libopus","-threads","1","-shortest",str(video)],check=True,timeout=20)
+    _,pcm,duration,offset,total=asr.decode_audio(video,"video/webm",1,(99000,105000))
+    assert offset==99000 and duration==6000 and total>=105000
+    assert not any(pcm[:16000*2*9//10]) and any(pcm[32000:64000])
+    # Strict request shape, including half-specified, fractional, and boolean boundaries.
+    from pydantic import ValidationError
+    for bounds in [{"start_ms":100},{"end_ms":100},{"start_ms":1.5,"end_ms":200},
+                   {"start_ms":True,"end_ms":200},{"start_ms":100,"end_ms":90200}]:
+        with pytest.raises(ValidationError):
+            asr.TranscribeRequest(confirm=True,track=0,**bounds)
+
+
 def test_transcript_parser_and_receipt(monkeypatch):
     raw=json.dumps({"transcription":[
         {"offsets":{"from":0,"to":2000},"text":" The book is on the table "},
@@ -164,3 +209,48 @@ def test_real_offline_transcript_family_course(database,monkeypatch,tmp_path):
     result=a.post("/api/classrooms/"+skipped["session_id"]+"/events",json={"event_id":str(uuid4()),"activity_id":skipped["phase"],"kind":"media_skip"}).json()
     assert result["phase"]=="done" and result["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
     assert not a.get(f"/api/family/learners/{learner}/progress").json()["competencies"]
+
+
+@pytest.mark.skipif(os.getenv("SFB_REAL_LOCAL_ASR")!="1",reason="Explicit verified local ASR dependency required")
+def test_long_selected_window_family_course(database,monkeypatch,tmp_path):
+    assert asr.configuration()
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(tmp_path/"media"))
+    source=long_speech(tmp_path)
+    a,b=guardian_client(database),guardian_client(database)
+    root="/api/family/library/media"
+    mid=a.post(root,files={"file":("long.wav",source.read_bytes(),"audio/wav")}).json()["id"]
+    route=root+"/"+mid
+    request={"confirm":True,"track":0,"start_ms":95000,"end_ms":103000}
+    assert a.post(route+"/transcriptions",json={"confirm":True,"track":0}).status_code==422
+    assert b.post(route+"/transcriptions",json=request).status_code==404
+    assert a.post(route+"/transcriptions",json={**request,"end_ms":115000}).status_code==422
+    result=a.post(route+"/transcriptions",json=request)
+    assert result.status_code==200,result.text
+    draft=result.json()
+    assert draft["selected_window"]=={"start_ms":95000,"end_ms":103000}
+    assert draft["duration_ms"]>110000 and draft["audio_ms"]==8000 and draft["offset_ms"]==95000
+    assert draft["coverage_kind"]=="local_ASR_selected_window_draft"
+    assert len(draft["suggestions"])>=2,draft
+    assert all(95000<=c["start_ms"]<c["end_ms"]<=103000 for c in draft["cues"])
+    assert "book" in draft["cues"][0]["text"].lower() and "chair" in draft["cues"][-1]["text"].lower()
+    body={"request_id":str(uuid4()),"receipt":draft["receipt"],"understanding":draft["suggestions"][0],
+          "homework":draft["suggestions"][-1],"confirm_reviewed":True}
+    endpoint=route+"/transcript-authoring-jobs"
+    assert a.post(endpoint,json={**body,"start_ms":0}).status_code==422
+    assert a.post(endpoint,json=body).status_code==202
+    queue=AuthoringQueue(database);job=queue.claim(allow_model=False)
+    prepared=family_authoring.prepare_family(job["request"])
+    assert prepared["source"]["transcript_window"]==draft["selected_window"]
+    queue.succeed(job,prepared,[])
+    published=a.post("/api/family/authoring-jobs/"+body["request_id"]+"/approve")
+    assert published.status_code==200,published.text
+    learner=a.post("/api/family/learners",json={"label":"Synthetic long ASR learner","consent":True}).json()["id"]
+    course=published.json()["course_id"]
+    room=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":course}).json()
+    assert room["transcript_window"]==draft["selected_window"]
+    assert room["caption_teaching"][0]["start_ms"]>=95000
+    url="/api/classrooms/"+room["session_id"]
+    first=a.post(url+"/events",json={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":"continue"}).json()
+    assert "transcript_window" not in first and "caption_teaching" not in first
+    result=a.post(url+"/events",json={"event_id":str(uuid4()),"activity_id":first["phase"],"kind":"picture","choice":"choice-a"}).json()
+    assert result["caption_review"]["start_ms"]>=95000

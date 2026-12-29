@@ -4,7 +4,7 @@ import {familyRequest} from './family-api';
 type Track={index:number;codec:string;language:string;supported:boolean};
 type Cue={index:number;start_ms:number;end_ms:number;text:string};
 type Question={cue_index:number;question:string;correct:string;alternate:string};
-type Captions={track:Track;track_sha:string;media_sha:string;duration_ms:number;caption_covered_ms:number;cues:Cue[];suggestions:Question[];receipt?:string|null;transcript_status?:string;audio_ms?:number};
+type Captions={track:Track;track_sha:string;media_sha:string;duration_ms:number;caption_covered_ms:number;cues:Cue[];suggestions:Question[];receipt?:string|null;transcript_status?:string;audio_ms?:number;selected_window?:{start_ms:number;end_ms:number}};
 const span=(cue:Cue)=>`${(cue.start_ms/1000).toFixed(3)}–${(cue.end_ms/1000).toFixed(3)} 秒`;
 const empty=(index=-1):Question=>({cue_index:index,question:'',correct:'',alternate:''});
 
@@ -14,6 +14,13 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
   const [capable,setCapable]=useState<boolean|null>(null);
   const [tracks,setTracks]=useState<Track[]|null>(null);
   const [trackIndex,setTrackIndex]=useState('');
+  const [duration,setDuration]=useState(0);
+  const [windowed,setWindowed]=useState(false);
+  const [from,setFrom]=useState('0');
+  const [to,setTo]=useState('');
+  const startMs=Math.round(Number(from)*1000),endMs=Math.round(Number(to)*1000);
+  const windowValid=!!from.trim()&&!!to.trim()&&Number.isFinite(startMs)&&Number.isFinite(endMs)&&
+    startMs>=0&&endMs<=duration&&endMs-startMs>=100&&endMs-startMs<=90000;
   const [captions,setCaptions]=useState<Captions|null>(null);
   const [understanding,setUnderstanding]=useState<Question>(empty());
   const [homework,setHomework]=useState<Question>(empty());
@@ -56,7 +63,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     [understanding,homework].every(q=>q.question.trim()&&q.correct.trim()&&q.alternate.trim());
   return <section className="sfb-shelf" aria-label={transcript?"按本地转写编课":"按原字幕编课"}>
     <h3>{transcript?'无字幕也能编课 · 本地语音转写':'按原字幕编课（本地）'}</h3>
-    <p>{transcript?'仅在个人机器上调用已配置的离线英语语音模型，完整处理最多 90 秒的音频；时间戳和文字均需家长听原音核对，不分析画面。':'提取视频自带的文字字幕，选择两处真实时间段审核题目。不是自动听写或画面理解，无需模型账户。'}</p>
+    <p>{transcript?'仅在个人机器上调用已配置的离线英语语音模型，短素材可完整转写，长素材可选择最多 90 秒的原始时间段；时间戳和文字均需家长听原音核对，不分析画面。':'提取视频自带的文字字幕，选择两处真实时间段审核题目。不是自动听写或画面理解，无需模型账户。'}</p>
     <button type="button" className="secondary" disabled={busy} onClick={()=>void run(async()=>{
       clear();setTrackIndex('');
       if(transcript){
@@ -64,7 +71,9 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
         setCapable(capability.available);
         if(!capability.available){setTracks(null);return;}
       }
-      const data=await familyRequest<{caption_tracks:Track[];audio_tracks:Track[]}>(root+'/analyze','POST',{confirm:true});
+      const data=await familyRequest<{caption_tracks:Track[];audio_tracks:Track[];duration_seconds:number}>(root+'/analyze','POST',{confirm:true});
+      const total=Math.floor(data.duration_seconds*1000);
+      setDuration(total);setWindowed(total>90000);setFrom('0');setTo(String(Math.min(90000,total)/1000));
       setTracks(transcript?data.audio_tracks.map(t=>({...t,supported:true})):data.caption_tracks);
     })}>{transcript?'检查本地转写能力与音轨':'检查文字字幕轨'}</button>
     {transcript&&capable===false&&<p role="status">尚未配置离线语音模型，无法进行本地语音转写；不会自动调用外部服务。</p>}
@@ -72,11 +81,24 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     {tracks&&tracks.length>0&&<>
       <label>{transcript?'选择原音轨':'选择原字幕轨'}<select disabled={busy} value={trackIndex} onChange={e=>{setTrackIndex(e.target.value);clear();}}>
         <option value="">请选择</option>{tracks.map(track=><option key={track.index} value={track.index} disabled={!track.supported}>{track.language} · {track.codec} · 轨 {track.index}{track.supported?'':'（不支持文字提取）'}</option>)}</select></label>
-      <button type="button" disabled={busy||!trackIndex} onClick={()=>void run(async()=>{
-        clear();const result=await familyRequest<Captions>(root+(transcript?'/transcriptions':'/captions'),'POST',{confirm:true,track:Number(trackIndex)});setCaptions(result);
-      })}>{transcript?'本地转写完整短音频':'提取完整字幕轨'}</button>
+      {transcript&&<>
+        <p>原素材时长 {(duration/1000).toFixed(3)} 秒。</p>
+        {duration<=90000&&<label className="sfb-check"><input type="checkbox" checked={windowed} disabled={busy}
+          onChange={e=>{setWindowed(e.target.checked);clear();}}/>仅转写指定选段</label>}
+        {windowed&&<fieldset className="sfb-form"><legend>选择原素材时间段（最长 90 秒）</legend>
+          <label>开始时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={from} disabled={busy} onChange={e=>{setFrom(e.target.value);clear();}}/></label>
+          <label>结束时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={to} disabled={busy} onChange={e=>{setTo(e.target.value);clear();}}/></label>
+          <p>{windowValid?`所选 ${((endMs-startMs)/1000).toFixed(3)} 秒，其他时段不转写、不纳入本课。`:'请输入素材范围内 0.1–90 秒的时间段。'}</p>
+          {!captions&&(mime.startsWith('audio/')?<audio key={id+'-preview'} src={'/api/'+root+'/content'} controls preload="metadata" aria-label="预听选段原音频" style={{width:'100%'}}/>:
+            <video key={id+'-preview'} src={'/api/'+root+'/content'} controls playsInline preload="metadata" aria-label="预览选段原视频" style={{width:'100%',maxHeight:'30vh'}}/>)}
+        </fieldset>}
+      </>}
+      <button type="button" disabled={busy||!trackIndex||(transcript&&windowed&&!windowValid)} onClick={()=>void run(async()=>{
+        clear();const result=await familyRequest<Captions>(root+(transcript?'/transcriptions':'/captions'),'POST',{confirm:true,track:Number(trackIndex),...(transcript&&windowed?{start_ms:startMs,end_ms:endMs}:{})});setCaptions(result);
+      })}>{transcript?(windowed?'本地转写所选原音片段':'本地转写完整短音频'):'提取完整字幕轨'}</button>
     </>}
     {captions&&<>
+      {transcript&&captions.selected_window&&<p role="status">仅转写原素材 {(captions.selected_window.start_ms/1000).toFixed(3)}–{(captions.selected_window.end_ms/1000).toFixed(3)} 秒；课程依据仅为该选段。</p>}
       {transcript?<p>离线模型生成 {captions.cues.length} 段候选转写 · 原音 {(Number(captions.audio_ms||0)/1000).toFixed(2)} 秒。{captions.receipt?'时间戳与文字均为待核对草稿；模型可能漏听或误写。':'没有可供审核的文字，不据此生成课程。'}</p>:
         <p>提取 {captions.cues.length} 条字幕 · 时间覆盖 {(captions.caption_covered_ms/1000).toFixed(2)} / {(captions.duration_ms/1000).toFixed(2)} 秒。未覆盖时段与画面、发音均未验证。</p>}
       {mime.startsWith('audio/')?<audio ref={node=>{player.current=node;}} src={'/api/'+root+'/content'} controls preload="metadata" aria-label="核对原音频" style={{width:'100%'}}/>:
