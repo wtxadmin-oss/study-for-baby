@@ -24,6 +24,9 @@ os.environ["STUDY_EDITOR_KEY"]="synthetic-unit-discovery-key"
 from main import create_app
 from store import PostgreSQL
 from test_private_reading import pdf_bytes
+from test_workbook_audio import wav_bytes
+from family_media import object_path
+from uuid import UUID
 import knowledge_web,textbook_bibliography
 knowledge_web.web_available=lambda:False
 textbook_bibliography.available=lambda:False
@@ -37,6 +40,7 @@ server=thread=None
 try:
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["STUDY_READING_STORAGE"]=str(Path(tmp)/"readers")
+        os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(Path(tmp)/"media")
         database=PostgreSQL(dsn,schema);database.migrate()
         server=uvicorn.Server(uvicorn.Config(create_app(database),host="127.0.0.1",port=18074,log_level="warning",access_log=False))
         thread=threading.Thread(target=server.run,daemon=True);thread.start()
@@ -61,7 +65,7 @@ try:
                 assert r.status==201,r.text()
                 return r.json()
             def pair(unit,title):
-                pupil=upload(f"Synthetic pupil {unit}",[f"Unit {unit} {title}","A blue door."])
+                pupil=upload(f"Synthetic pupil {unit}",[f"Unit {unit} {title}","A blue door. Track P2."])
                 workbook=upload(f"Synthetic workbook {unit}",[f"Unit {unit} {title}","2 Draw a door."])
                 def component(r,isbn):
                     return {"reader_id":r["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
@@ -71,11 +75,15 @@ try:
                 assert result.status==201,result.text()
                 return result.json()
             one=pair(1,"Our new school");two=pair(2,"At home")
+            audio=wav_bytes(1000)
+            uploaded=ctx.request.post(base+"/library/media",multipart={"file":{"name":"fixture.wav","mimeType":"audio/wav","buffer":audio}})
+            assert uploaded.status==201,uploaded.text()
+            media_id=uploaded.json()["id"]
             job_id=str(uuid4())
             r=ctx.request.post(base+"/paired-reader-authoring-jobs",data={"request_id":job_id,"manifest_id":two["id"],
                 "objective":"Learn a classroom object.","understanding":{"page":2,"question":"What color is the door?",
                 "correct":"Blue","alternate":"Red","evidence":"blue door"},"workbook":{"page":2,"printed_page":7,
-                "label":"2 Draw a door.","hint":"Think about its shape.","confirm_reviewed":True},"confirm_reviewed":True})
+                "label":"2 Draw a door.","hint":"Think about its shape.","confirm_reviewed":True},"pupil_audio":[{"page":2,"track_label":"Track P2","media_id":media_id}],"confirm_reviewed":True})
             assert r.status==202,r.text()
             for _ in range(100):
                 job=ctx.request.get(base+"/authoring-jobs/"+job_id).json()
@@ -167,15 +175,29 @@ try:
             assert room["evidence"]==[]
             page.get_by_role("button",name="读完这一页，继续").click()
             expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
+            with database.transaction() as db:
+                family_id=db.execute("SELECT family_id FROM learners WHERE id=%s",(learner,)).fetchone()["family_id"]
+            exact_path=object_path(family_id,UUID(media_id))
+            exact_path.unlink()
             page.get_by_role("link",name="家长端",exact=True).click()
             result=search("Power Up 第二版 Level 1 Unit 2")
             matches=result.get_by_role("region",name="本家庭匹配单元")
-            expect(matches.get_by_role("button",name="继续这一版课堂")).to_be_enabled()
-            matches.get_by_role("button",name="继续这一版课堂").click()
+            expect(matches.get_by_text("某段原音文件缺失",exact=False)).to_be_visible()
+            expect(matches.get_by_role("button",name="开始这一版课堂")).to_have_count(0)
+            expect(matches.get_by_role("button",name="继续这一版课堂（原音缺失）")).to_be_enabled()
+            matches.get_by_role("button",name="继续这一版课堂（原音缺失）").click()
             expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
             assert page.evaluate("sessionStorage.getItem('study-for-baby-s04')")==sid
             assert len(ctx.request.get(base+"/learners/"+learner+"/classrooms").json()["rooms"])==1
             assert len(ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"])==1
+            expect(page.get_by_role("button",name="读完这一页，继续")).to_be_disabled()
+            page.get_by_role("button",name="跳过学生用书原音（未验证）").click()
+            page.get_by_role("button",name="读完这一页，继续").click()
+            page.get_by_role("button",name="选择Blue").click()
+            expect(page.get_by_role("img",name="原练习册第 2 页")).to_be_visible()
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("我们做完啦",exact=True)).to_be_visible()
+            assert [e["result"] for e in ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"]]==["reading_viewed","pupil_audio_unavailable","reading_viewed","comprehension_correct","workbook_attempted"]
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             browser.close()
             print("PASS exact Unit 5 source warnings, exact unit draft focus/review, committed start response lost, learner switch, explicit resume and retained page/evidence at 390px")

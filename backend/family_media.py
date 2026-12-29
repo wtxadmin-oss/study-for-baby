@@ -1,5 +1,6 @@
 """Private guardian resource library. Files are never exposed via static URLs or model calls."""
 import os
+import stat
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -25,16 +26,54 @@ def object_path(family_id: UUID, asset_id: UUID):
     root = Path(setting)
     if not root.is_absolute():
         raise HTTPException(503, "Configure an absolute private family media directory.")
-    root = root.resolve()
-    path = (root / family_id.hex / asset_id.hex).resolve()
+    try:
+        root = root.resolve()
+        path = (root / family_id.hex / asset_id.hex).resolve()
+    except (OSError,RuntimeError) as exc:
+        raise HTTPException(503, "Invalid private family media directory.") from exc
     if (os.name == "nt" and root.drive.lower() != "e:") or not path.is_relative_to(root):
         raise HTTPException(503, "Invalid private family media directory.")
     return path
 
 
-def checked_media(family_id, row, expected_sha=None):
+class PinnedMediaAbsent(HTTPException):
+    """A registered owner's exact leaf is positively absent, not integrity failure."""
+    def __init__(self):
+        super().__init__(409,"Original pinned audio file is absent.")
+
+
+def confirmed_missing_leaf(family_id,asset_id):
+    # Treat a missing storage root/family directory, permission error, symlink
+    # or reparse point as ambiguous, never as a safely skippable recording.
+    default=r"E:\study-for-baby-knowledge\family-media" if os.name=="nt" else ""
+    setting=Path(os.getenv("STUDY_FAMILY_MEDIA_STORAGE",default))
+    if not setting.is_absolute():return False
+    try:
+        root=setting.resolve(strict=True)
+        if os.name=="nt" and root.drive.lower()!="e:":return False
+        parent=root/family_id.hex
+        ps=parent.lstat()
+        if (not stat.S_ISDIR(ps.st_mode) or stat.S_ISLNK(ps.st_mode)
+                or getattr(ps,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0)):
+            return False
+        leaf=parent/asset_id.hex
+        try:
+            leaf.lstat()
+        except FileNotFoundError:
+            # The registered family directory must still be the same directory.
+            now=parent.lstat()
+            return stat.S_ISDIR(now.st_mode) and os.path.samestat(ps,now) and not (
+                getattr(now,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0))
+        return False
+    except (OSError,RuntimeError,ValueError):
+        return False
+
+
+def checked_media(family_id, row, expected_sha=None, *, distinguish_missing=False):
     """An uploaded UUID never changes content through the app. Check bytes
     against the pinned digest even after a filesystem restore."""
+    if distinguish_missing and expected_sha and confirmed_missing_leaf(family_id,row["id"]):
+        raise PinnedMediaAbsent()
     path=object_path(family_id,row["id"])
     try:
         if not path.is_file() or not 0<row["size"]<=MAX_BYTES or path.stat().st_size!=row["size"]:

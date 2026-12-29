@@ -190,7 +190,7 @@ def install_family(app, database, require_editor, pilot):
                 FOR UPDATE OF c""",(sid,learner_id,body.course_id,body.version)).fetchone()
             if not pick:
                 raise HTTPException(404,"Unfinished unit classroom missing or expired.")
-            check_unit_release(db,fid,body,pick)
+            check_unit_release(db,fid,body,pick,resume_existing=True)
             db.execute("UPDATE classrooms SET browser_token_hash=%s WHERE session_id=%s",(digest(token),sid))
             room=database._snapshot(db,sid,token)
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,

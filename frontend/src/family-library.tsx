@@ -11,7 +11,7 @@ type UnitTextbook=Textbook&{requested_unit?:number;unit_reference_status?:'publi
 type Candidate=UnitTextbook&{receipt:string};
 type RequestedUnit={series:string|null;edition:string|null;level:string|null;unit:number|null};
 type LocalCourse={course_id:string;version:number;title:string;status:'available'|'available_partial'|'source_unavailable'|'source_mismatch'};
-type UnitRoom=LocalCourse&{session_id:string;phase:string;started_at:string};
+type UnitRoom=Omit<LocalCourse,"status">&{status:LocalCourse["status"]|"resume_audio_missing"}&{session_id:string;phase:string;started_at:string};
 type UnitDraft={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;title:string;source_status:LocalCourse['status']};
 type LocalUnit={manifest_id:string;series:string;edition:string;level:string;unit:number;unit_title:string;coverage:string;
   availability:{pupil_book:string;activity_book:string};paired_available:boolean;courses:LocalCourse[];drafts:UnitDraft[]};
@@ -130,7 +130,7 @@ function TextbookShelf(props:FamilyCourseProps) {
       .catch(()=>{if(live)setRooms({key:roomKey,byManifest:{},failed:true});});
     return()=>{live=false;};
   },[roomKey]);
-  async function enterUnit(unit:LocalUnit,course:LocalCourse,room?:UnitRoom){
+  async function enterUnit(unit:LocalUnit,course:Pick<LocalCourse,"course_id"|"version">,room?:UnitRoom){
     try{
       if(room)await props.onResumeUnit(unit.manifest_id,room.course_id,room.version,room.session_id);
       else await props.onStartUnit(unit.manifest_id,course.course_id,course.version);
@@ -238,7 +238,7 @@ function TextbookShelf(props:FamilyCourseProps) {
               <h4>继续孩子的已有课堂</h4>
               {rooms.byManifest[unit.manifest_id].map(room=><div className="sfb-result" key={room.session_id}>
                 <strong>{room.title} · V{room.version}</strong><p>开始于 {new Date(room.started_at).toLocaleString()} · 保留原进度</p>
-                {['available','available_partial'].includes(room.status)?<button type="button" disabled={working} onClick={()=>void act(()=>enterUnit(unit,room,room))}>继续这一版课堂</button>:<p>固定来源不可用，请先恢复原件。</p>}
+                {room.status==='resume_audio_missing'?<><p>两个固定原件仍可用，某段原音文件缺失；仅可继续这次已有课堂。到该页时可以跳过原音（未验证）。</p><button type="button" disabled={working} onClick={()=>void act(()=>enterUnit(unit,room,room))}>继续这一版课堂（原音缺失）</button></>:['available','available_partial'].includes(room.status)?<button type="button" disabled={working} onClick={()=>void act(()=>enterUnit(unit,room,room))}>继续这一版课堂</button>:<p>固定来源不可用，请先恢复原件。</p>}
               </div>)}
             </section>}
             {!!unit.drafts?.length&&<section aria-label="本单元已有备课" className="sfb-form">

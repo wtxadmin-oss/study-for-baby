@@ -145,7 +145,7 @@ def _identity(component):
     return {"series":series,"edition":edition,"level":level}
 
 
-def _release_status(db,fid,row,source,availability,audio_cache=None):
+def _release_status(db,fid,row,source,availability,audio_cache=None,*,resume_existing=False):
     manifest=row["manifest"]
     pupil,workbook=manifest["pupil_book"],manifest.get("activity_book")
     if (source.get("source_kind")!="private-reader" or source.get("reader_owner")!=str(fid)
@@ -164,7 +164,9 @@ def _release_status(db,fid,row,source,availability,audio_cache=None):
         from private_reading import workbook_bindings,validate_workbook_audio_pins,checked_workbook_audio
         bindings=workbook_bindings(source)
         validate_workbook_audio_pins(source,bindings)
+        from family_media import PinnedMediaAbsent
         missing_audio=False
+        lost_audio=False
         for step,exercise in bindings:
             if not exercise.audio:
                 continue
@@ -174,14 +176,26 @@ def _release_status(db,fid,row,source,availability,audio_cache=None):
             pin=source["workbook_audio_pins"][step]
             key=(pin["media_id"],pin["sha256"],pin["size"],pin["mime"])
             if audio_cache is None or key not in audio_cache:
-                checked_workbook_audio(db,source,step,exercise)
-                if audio_cache is not None:audio_cache.add(key)
+                try:
+                    checked_workbook_audio(db,source,step,exercise)
+                except PinnedMediaAbsent:
+                    if not resume_existing:raise
+                    from private_reading import check_missing_workbook_locator
+                    check_missing_workbook_locator(source,exercise)
+                    lost_audio=True
+                else:
+                    if audio_cache is not None:audio_cache.add(key)
         from private_reading import pupil_audio_bindings,checked_pupil_audio,validate_track_pins
         pupil_bindings=pupil_audio_bindings(source)
         validate_track_pins(source,"pupil_audio_pins",pupil_bindings)
         for step,audio in pupil_bindings:
             if audio.media_id is None:missing_audio=True
-            else:checked_pupil_audio(db,source,step,audio)
+            else:
+                try:checked_pupil_audio(db,source,step,audio)
+                except PinnedMediaAbsent:
+                    if not resume_existing:raise
+                    lost_audio=True
+        if lost_audio:return "resume_audio_missing"
         return "available_partial" if missing_audio or manifest["coverage"]!="guardian_reviewed_full" else "available"
     except (HTTPException,KeyError,ValueError,TypeError):
         return "source_unavailable"
@@ -250,7 +264,7 @@ def open_unit_rooms(db,fid,learner_id,manifest_id):
         (learner_id,fid,str(manifest_id),manifest["digest"])).fetchall()
     cache=set()
     return [{**{k:v for k,v in r.items() if k!="source_snapshot"},
-             "status":_release_status(db,fid,manifest,r["source_snapshot"],state,cache)} for r in rows]
+             "status":_release_status(db,fid,manifest,r["source_snapshot"],state,cache,resume_existing=True)} for r in rows]
 
 
 def active_unit_room(db,learner_id,course_id,version):
@@ -260,7 +274,7 @@ def active_unit_room(db,learner_id,course_id,version):
         AND NOT EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
         LIMIT 1""",(learner_id,course_id,version)).fetchone()
 
-def check_unit_release(db,fid,selection,pick):
+def check_unit_release(db,fid,selection,pick,*,resume_existing=False):
     # Called inside classroom creation's transaction, before the INSERT;
     # a stale search result or a different family/version cannot start.
     if pick["course_id"]!=selection.course_id or pick["version"]!=selection.version or pick["release_channel"]!="family":
@@ -272,7 +286,9 @@ def check_unit_release(db,fid,selection,pick):
     if not manifest or not row:
         raise HTTPException(404,"Selected family unit not found.")
     state=_availability(manifest,fid)
-    if _release_status(db,fid,manifest,row["source_snapshot"],state) not in {"available","available_partial"}:
+    permitted={"available","available_partial"}
+    if resume_existing:permitted.add("resume_audio_missing")
+    if _release_status(db,fid,manifest,row["source_snapshot"],state,resume_existing=resume_existing) not in permitted:
         raise HTTPException(409,"Selected original unit source changed or is unavailable.")
 
 

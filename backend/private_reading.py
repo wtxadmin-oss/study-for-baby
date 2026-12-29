@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 import ipaddress
 import json
 import os
+import re
 
 from fastapi import Depends,File,Form,HTTPException,UploadFile,Response,Request
 from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,model_validator
@@ -206,16 +207,17 @@ def validate_workbook_audio_pins(source,bindings):
 
 
 def validate_track_pins(source,pin_key,bindings):
+    from family_media import MAX_BYTES as MEDIA_MAX_BYTES
     pins=source.get(pin_key,{})
     required={step:audio for step,audio in bindings if audio and audio.media_id}
     if not isinstance(pins,dict) or pins.keys()!=required.keys():
         raise HTTPException(422,"Original audio bindings do not match the reviewed exercises.")
     for step,audio in required.items():
         pin=pins[step]
-        if (pin.get("media_id")!=str(audio.media_id) or pin.get("track_label")!=audio.track_label
+        if (not isinstance(pin,dict) or pin.get("media_id")!=str(audio.media_id) or pin.get("track_label")!=audio.track_label
                 or pin.get("mime") not in {"audio/wav","audio/mpeg"}
-                or not isinstance(pin.get("sha256"),str) or len(pin["sha256"])!=64
-                or type(pin.get("size")) is not int or pin["size"]<=0):
+                or not isinstance(pin.get("sha256"),str) or not re.fullmatch("[0-9a-f]{64}",pin["sha256"])
+                or type(pin.get("size")) is not int or not 0<pin["size"]<=MEDIA_MAX_BYTES):
             raise HTTPException(422,"Invalid original audio binding.")
 
 
@@ -264,7 +266,7 @@ def checked_track(db,source,step_id,audio,pin_key):
                    (audio.media_id,owner)).fetchone()
     if not row or row["mime"]!=pin["mime"] or row["mime"] not in {"audio/wav","audio/mpeg"} or row["size"]!=pin["size"]:
         raise HTTPException(409,"Original exercise audio unavailable.")
-    path,_=checked_media(owner,row,pin["sha256"])
+    path,_=checked_media(owner,row,pin["sha256"],distinguish_missing=True)
     return path,row["mime"]
 
 
@@ -297,6 +299,12 @@ def check_pupil_tracks(source,pages,brief=None):
         if a.page not in pages or not contains_phrase(pages[a.page]," ".join(a.track_label.split())):
             raise HTTPException(422,"Printed pupil audio locator must appear on the selected original page.")
     validate_track_pins(source,"pupil_audio_pins",bindings)
+
+
+def check_missing_workbook_locator(source,exercise):
+    component=source["workbook"]
+    _,data=read_revision(component["sha256"],UUID(source["reader_owner"]))
+    _workbook_label_location(component,inspect_pdf(data),exercise,unique="exercises" in component)
 
 
 def checked_workbook_step(source,step):
