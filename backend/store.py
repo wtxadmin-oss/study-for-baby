@@ -276,7 +276,7 @@ class PostgreSQL:
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
 
-    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None):
+    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None):
         if not token:
             raise ValueError("New classrooms require a browser token.")
         sid = uuid4()
@@ -286,6 +286,18 @@ class PostgreSQL:
                     FOR KEY SHARE""",(learner_id,family_id)).fetchone()
                 if not learner:
                     raise HTTPException(404,"Learner not found.")
+            if practice is not None:
+                if learner_id is None or review_id is not None or invitation or require_invitation:
+                    raise HTTPException(422,"Alternate practice requires a guardian-owned learner.")
+                # Serialize recommendation starts per learner and protect the
+                # active version from concurrent teacher publication.
+                db.execute("SELECT id FROM learners WHERE id=%s FOR NO KEY UPDATE",(learner_id,))
+                self._lock_course(db,course_id)
+                from alternate_practice import alternatives
+                if not any(x["course_id"]==course_id and x["version"]==practice.version
+                           and x["competency_id"]==practice.competency_id
+                           for x in alternatives(db,learner_id)):
+                    raise HTTPException(409,"Practice recommendation changed. Refresh the learning record.")
             selected_version=None
             if review_id is not None:
                 if learner_id is None or invitation or require_invitation:

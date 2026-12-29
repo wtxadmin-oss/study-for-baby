@@ -20,7 +20,8 @@ type NextReview={review_id:string;title:string;course_id:string;version:number;d
 type ReviewInterval={competency_id:string;term:string;spaced_correct:number;spaced_incorrect:number;
   short_correct:number;short_incorrect:number;spaced_sessions:number;review_sessions:number;
   latest_seconds:number;latest_correct:boolean;latest_at:string};
-type Progress={competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
+type AlternatePractice={course_id:string;version:number;title:string;competency_id:string;term:string};
+type Progress={alternate_practice?:AlternatePractice[];competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null};
 
 export function FamilyProvision({editorKey}:{editorKey?:string}) {
@@ -184,6 +185,17 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
                     '按计划进行下一次复习。'}</p>
                 {data.next_review.action!=='wait'&&<button disabled={busy||progressLoading}
                   onClick={()=>void run(()=>openRecommended(data.next_review!))}>{data.next_review.action==='resume'?'继续推荐复习':'开始推荐复习'}</button>}
+              </section>}
+              {!!data.alternate_practice?.length&&<section aria-label="同能力点拓展练习">
+                <h3>同能力点拓展练习</h3>
+                <p>根据已完成的答题记录，挑选教师已发布、使用其他答案图片的课程。正常跟着 Momo 学习，不替代到期复习，也不是独立掌握测验。</p>
+                {data.alternate_practice.map(r=><article key={r.course_id} className="sfb-result">
+                  <strong>{r.title} · V{r.version}</strong><p>练习能力点：{r.term}</p>
+                  <button disabled={busy||progressLoading} onClick={()=>void run(async()=>{
+                    try{await open(path+'/alternate-practice',{course_id:r.course_id,version:r.version,competency_id:r.competency_id});}
+                    catch(error){setProgressVersion(v=>v+1);throw error;}
+                  })}>开始拓展练习</button>
+                </article>)}
               </section>}
               <h3>复习任务</h3><p>计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。</p>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程且有可计分的回答后，会生成计划第 1 天和第 7 天的复习任务。未验证不计为完成。'}</p>}
               {reviewRows(data.reviews)}

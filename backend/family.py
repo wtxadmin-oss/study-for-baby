@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from analytics import classify, scored_completion
 from review_policy import recommended_review
 from retention import same_item_review_intervals
+from alternate_practice import alternatives
 
 COOKIE = "sfb_guardian"
 REVIEW_PAGE_SIZE = 20
@@ -53,6 +54,11 @@ class Learner(BaseModel):
 
 class Course(BaseModel):
     course_id: str = Field(min_length=1, max_length=40)
+
+
+class AlternatePractice(Course):
+    version: int = Field(ge=1)
+    competency_id: UUID
 
 
 class MediaConsent(BaseModel):
@@ -134,10 +140,10 @@ def install_family(app, database, require_editor, pilot):
             return db.execute("""INSERT INTO learners(id,family_id,label) VALUES (%s,%s,%s)
                            RETURNING id,label,consent_at,media_consent""",(uuid4(),fid,body.label.strip())).fetchone()
 
-    def open_room(learner_id, course_id, response, fid, review_id=None):
+    def open_room(learner_id, course_id, response, fid, review_id=None, practice=None):
         from main import classroom_path,cookie_name
         token=secrets.token_urlsafe(32)
-        room=database.start(course_id,token,learner_id=learner_id,family_id=fid,review_id=review_id)
+        room=database.start(course_id,token,learner_id=learner_id,family_id=fid,review_id=review_id,practice=practice)
         sid=room["session_id"]
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
                             httponly=True,samesite="lax",secure=pilot)
@@ -146,6 +152,10 @@ def install_family(app, database, require_editor, pilot):
     @router.post("/learners/{learner_id}/classrooms",status_code=201)
     def start(learner_id:UUID,body:Course,response:Response,fid:UUID=Depends(guardian)):
         return open_room(learner_id,body.course_id,response,fid)
+
+    @router.post("/learners/{learner_id}/alternate-practice",status_code=201)
+    def start_alternate(learner_id:UUID,body:AlternatePractice,response:Response,fid:UUID=Depends(guardian)):
+        return open_room(learner_id,body.course_id,response,fid,practice=body)
 
     @router.get("/learners/{learner_id}/classrooms")
     def recent_rooms(learner_id:UUID,fid:UUID=Depends(guardian)):
@@ -299,7 +309,8 @@ def install_family(app, database, require_editor, pilot):
             return {"evidence":results,"reviews":active["reviews"],"reviews_next":active["next"],
                     "completed_reviews":history["reviews"],"completed_reviews_next":history["next"],
                     "competencies":competency_memory(memory),"actual_review_intervals":same_item_review_intervals(db,learner_id),
-                    "next_review":recommended_review(db,learner_id)}
+                    "next_review":recommended_review(db,learner_id),
+                    "alternate_practice":alternatives(db,learner_id)}
 
     @router.delete("/learners/{learner_id}")
     def delete(learner_id:UUID,body:Delete,fid:UUID=Depends(guardian)):

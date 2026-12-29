@@ -153,7 +153,42 @@ try:
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
         click(page,"Synthetic adaptive")
         expect(panel.get_by_text("暂无可比较的同题复习答题证据。",exact=True)).to_be_visible()
+        # An existing approved course with a different answer image is
+        # suggested for the learner who has scored that competency, not for
+        # the sibling. This starts an ordinary course, not another retake.
+        import copy
+        alternate=copy.deepcopy(template)
+        alternate["title"]="Red Shapes Practice"
+        alternate["workflow"][0]["options"][0]["asset_id"]="red-square"
+        alternate["workflow"][0]["options"][0]["label"]="红色方形"
+        alt_slug="qa-alternate-browser"
+        preview=ctx.request.post(origin+"/api/studio/preview",headers=editor,
+            data={"course_id":alt_slug,"expected_version":0,"draft":alternate})
+        assert preview.ok,preview.text()
+        assert ctx.request.post(origin+"/api/studio/publish",headers=editor,
+            data={"preview_token":preview.json()["preview_token"]}).ok
+        page.reload()
+        alt_region=page.get_by_role("region",name="同能力点拓展练习")
+        expect(alt_region).to_have_count(0)
+        click(page,"Synthetic intervals")
+        expect(alt_region.get_by_text("Red Shapes Practice",exact=False)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        alt_region.get_by_role("button",name="开始拓展练习").click()
+        expect(page.get_by_role("heading",name="Red Shapes Practice")).to_be_visible()
+        sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+        selected=ctx.request.get(origin+"/api/classrooms/"+sid).json()
+        assert selected["course"]["course_id"]==alt_slug
+        assert "review_guidance" not in selected and "correct_option_id" not in selected["activity"]
+        page.reload()
+        expect(page.get_by_role("heading",name="Red Shapes Practice")).to_be_visible()
+        click(page,"选择红色方形")
+        expect(page.get_by_role("button",name="再玩一次")).to_be_visible()
+        page.goto(origin+"/?mode=family&tab=learning")
+        click(page,"Synthetic intervals")
+        expect(alt_region).to_have_count(0)
+        assert ctx.request.get(child_path+"/progress").json()["alternate_practice"]==[]
         browser.close()
+        print("PASS approved alternate course launch, reload, answer and removal from recommendations.")
         print("PASS actual 24-hour versus five-minute same-item evidence and learner isolation.")
         print("PASS 390px evidence-driven due recommendation, no early launch, pinned adaptive focus, independent answer, reload and next review.")
 finally:
