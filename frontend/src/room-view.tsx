@@ -109,6 +109,7 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
   const player=useRef<HTMLMediaElement|null>(null);
   const [mediaTime,setMediaTime]=useState(0);
   const cues=room.caption_teaching??[];
+  const transcript=room.timed_source_kind==="transcript";
   const source='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-media?retry='+attempt;
   const kind=room.activity?.media_kind;
   useEffect(()=>{
@@ -154,9 +155,9 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
       kind==='audio'?<audio key={attempt} ref={node=>{player.current=node;}} {...props}/>:
       kind==='image'?<img key={attempt} src={source} alt="家庭原素材" style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}
         onLoad={e=>e.currentTarget.naturalWidth>0?setState('complete'):fail()} onError={fail}/>:<p>素材类型不可用。</p>}
-    {cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label="Momo 原字幕带读" className="studio-current">
+    {cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label={transcript?"Momo 核对后的转写带读":"Momo 原字幕带读"} className="studio-current">
       <h3>和 Momo 一起读这两句</h3>
-      <p>家长核对的原字幕。可定位到对应位置，或暂停视频听 Momo 读；字幕不代表已验证声音和画面。</p>
+      <p>{transcript?"家长听原音核对的离线转写草稿。可定位对应时间并听 Momo 读，不代表已验证发音或画面。":"家长核对的原字幕。可定位到对应位置，或暂停视频听 Momo 读；字幕不代表已验证声音和画面。"}</p>
       {cues.map((cue,i)=><article key={cue.index} className={'caption-teaching-card'+(mediaTime>=cue.start_ms&&mediaTime<cue.end_ms?' is-current':'')}>
         <small>第 {i+1} 句 · {(cue.start_ms/1000).toFixed(3)}–{(cue.end_ms/1000).toFixed(3)} 秒</small>
         <p lang="en">{cue.text}</p>
@@ -166,11 +167,11 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
     </section>}
     {state==='loading'&&<p role="status">正在加载原素材…</p>}
     {state==='ready'&&<p>播放到结束后再继续。</p>}
-    {state==='failed'&&<div role="alert">原素材暂不可用，可重试或跳过，不会记录为已观看。{room.caption_course&&' 本次字幕理解题将保持未验证。'}
+    {state==='failed'&&<div role="alert">原素材暂不可用，可重试或跳过，不会记录为已观看。{room.caption_course&&(transcript?' 本次语音转写理解题将保持未验证。':' 本次字幕理解题将保持未验证。')}
       <button type="button" className="secondary" onClick={()=>{onStopPlayback();setMediaTime(0);setState('loading');setAttempt(n=>n+1);}}>重试加载原素材</button></div>}
     {state==='complete'&&<p role="status">原素材已显示或播放到结束。还不能判断是否理解。</p>}
     <div className="actions"><button disabled={busy||state!=='complete'} onClick={()=>{player.current?.pause();onContinue();}}>看完了，继续练习</button>
-      <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>{room.caption_course?'结束本次课堂（字幕未验证）':'跳过原素材（未验证）'}</button></div>
+      <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>{room.caption_course?(transcript?'结束本次课堂（转写未验证）':'结束本次课堂（字幕未验证）'):'跳过原素材（未验证）'}</button></div>
   </section>;
 }
 

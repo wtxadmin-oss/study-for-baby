@@ -208,12 +208,13 @@ class PostgreSQL:
         source=PostgreSQL._family_source(db,row)
         # Missing family source provenance must not grant cached audio access.
         local_narration=(row["release_channel"]=="family" and source is None) or bool(
-            source and (source.get("source_kind")=="private-reader" or source.get("caption_track")))
+            source and (source.get("source_kind")=="private-reader" or source.get("caption_track") or source.get("transcript_track")))
         caption_review=None
         caption_teaching=None
         caption_source_missing=False
         activity=activity_view(draft,row["phase"])
-        caption_checks=source.get("caption_checks",{}) if source and source.get("caption_track") else {}
+        from family_caption import timed_checks
+        caption_checks=timed_checks(source)
         if caption_checks:
             if activity.get("kind")=="media":
                 # Only the selected, reviewed cues, not the full text track
@@ -238,7 +239,7 @@ class PostgreSQL:
                 **({"source_review":source_review} if source_review else {}),
                 **({"narration_local_only":True} if local_narration else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
-                **({"caption_course":True} if caption_checks else {}),
+                **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
 
@@ -314,7 +315,8 @@ class PostgreSQL:
                 return self._snapshot(db, sid, token)
             draft=definition(row)
             source=self._family_source(db,row)
-            caption_checks=source.get("caption_checks",{}) if source and source.get("caption_track") else {}
+            from family_caption import timed_checks
+            caption_checks=timed_checks(source)
             caption_media_required=bool(caption_checks and row["phase"]=="w-original-media")
             caption_source_missing=bool(row["phase"] in caption_checks and not db.execute(
                 "SELECT 1 FROM classroom_events WHERE session_id=%s AND stage='w-original-media' AND result='media_viewed' LIMIT 1",

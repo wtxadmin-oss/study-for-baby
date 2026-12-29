@@ -40,7 +40,7 @@ class PreviewRequest(AnalysisRequest):
     start_seconds: float = Field(ge=0, le=MAX_SECONDS, allow_inf_nan=False)
 
 
-def _run(binary: str, arguments: list[str]) -> bytes:
+def _run(binary: str, arguments: list[str], *, max_output: int=MAX_OUTPUT) -> bytes:
     executable = shutil.which(binary)
     if executable is None:
         raise HTTPException(503, "Local media tools unavailable; install FFmpeg and FFprobe.")
@@ -57,7 +57,7 @@ def _run(binary: str, arguments: list[str]) -> bytes:
         raise HTTPException(422, "Local media processing exceeded its time limit.") from exc
     except OSError as exc:
         raise HTTPException(503, "Local media tools unavailable.") from exc
-    if result.returncode or not 0 < len(result.stdout) <= MAX_OUTPUT:
+    if result.returncode or not 0 < len(result.stdout) <= max_output:
         raise HTTPException(422, "Unsupported, damaged or oversized media preview.")
     return result.stdout
 
@@ -78,7 +78,7 @@ def _input(path: Path, mime: str) -> list[str]:
 def _probe(path: Path, mime: str) -> dict:
     data = _run("ffprobe", ["-v", "error", "-max_alloc", "67108864",
                            "-max_pixels", str(MAX_PIXELS), *_input(path, mime), "-show_entries",
-                           "format=duration:stream=index,codec_type,codec_name,width,height:stream_disposition=attached_pic:stream_tags=language",
+                           "format=duration,start_time:stream=index,codec_type,codec_name,width,height,start_time:stream_disposition=attached_pic:stream_tags=language",
                            "-of", "json"])
     try:
         result = json.loads(data)
@@ -99,6 +99,10 @@ def _probe(path: Path, mime: str) -> dict:
     return {"duration_seconds": duration, "has_video": video is not None,
             "has_audio": audio is not None, "video_index": video_index,
             "audio_index": audio_index,
+            "format_start":result["format"].get("start_time"),
+            "audio_tracks":[{"index":int(s["index"]),"codec":s.get("codec_name","unknown"),
+                "language":str(s.get("tags",{}).get("language","und"))[:24],
+                "start_time":s.get("start_time")} for s in streams if s.get("codec_type")=="audio"],
             "caption_tracks":[{"index":int(s["index"]),"codec":s.get("codec_name","unknown"),
                 "language":str(s.get("tags",{}).get("language","und"))[:24],
                 "supported":s.get("codec_name") in {"mov_text","webvtt","subrip"}}
@@ -121,7 +125,7 @@ def analyze(path: Path, mime: str) -> dict:
         timestamps = [x for x in timestamps if x < duration]
         return {key: result[key] for key in ("duration_seconds", "has_video", "has_audio")} | {
             "preview_timestamps_seconds": timestamps, "transcript_status": "not_generated",
-            "processing": "local_only", "caption_tracks":result["caption_tracks"],
+            "processing": "local_only", "caption_tracks":result["caption_tracks"], "audio_tracks":result["audio_tracks"],
         }
     finally:
         SLOT.release()

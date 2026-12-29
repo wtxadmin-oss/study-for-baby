@@ -68,7 +68,7 @@ def parse_srt(raw: bytes, duration_ms: int) -> list[dict]:
         raise HTTPException(422,"Caption track is invalid, empty or exceeds the supported complete-track limit.") from exc
 
 
-def suggest(cue: dict) -> dict | None:
+def suggest(cue: dict, source_label="caption") -> dict | None:
     """Conservative structural prompts only. No claim of semantic inference."""
     text=cue["text"]
     if not 1<=len(text)<=140 or any(c in text for c in "<>") or "://" in text:
@@ -78,12 +78,12 @@ def suggest(cue: dict) -> dict | None:
     match=re.fullmatch(r"This is an? (red|blue|green|yellow|black|white|pink|orange) ([A-Za-z]+)[.!]?",text,re.I)
     if match:
         color,obj=match.groups()
-        return {"cue_index":cue["index"],"question":f"What color is the {obj} in the caption?",
+        return {"cue_index":cue["index"],"question":f"What color is the {obj} in the {source_label}?",
                 "correct":color,"alternate":"red" if color.lower()!="red" else "blue"}
     match=re.fullmatch(r"(?:Now )?find (the [A-Za-z]+ [A-Za-z]+)[.!]?",text,re.I)
     if match:
         answer=match.group(1)
-        return {"cue_index":cue["index"],"question":"What does the caption ask you to find?",
+        return {"cue_index":cue["index"],"question":f"What does the {source_label} ask you to find?",
                 "correct":answer,"alternate":"the yellow ball" if answer.lower()!="the yellow ball" else "the blue kite"}
     words=list(re.finditer(r"\b[A-Za-z]{3,}\b",text))
     if not words:
@@ -175,9 +175,16 @@ def reviewed_checks(brief,track):
     return checks
 
 
+def timed_checks(source):
+    if source and source.get("transcript_track"):
+        return source.get("transcript_checks",{})
+    return source.get("caption_checks",{}) if source and source.get("caption_track") else {}
+
+
 def prepare_caption(request):
     source=request["source"]
-    checks=source["caption_checks"]
+    transcript=request["target"]=="transcript-reading"
+    checks=timed_checks(source)
     opts=[{"id":"one","label":"A","asset_id":"school-book"},{"id":"two","label":"B","asset_id":"open-book"}]
     workflow=[{"id":"w-original-media","kind":"media","prompt":"Let's look at or listen to your material.",
                "media_kind":source["mime"].split("/")[0],"media_sha":source["media_sha"],"teacher_action":"show"}]
@@ -188,8 +195,8 @@ def prepare_caption(request):
         if kind=="exercise":choices.reverse()
         workflow.append({"id":step,"kind":kind,"prompt":question.question,"options":choices,
             "correct_option_id":"choice-a","teacher_action":"listen",
-            "feedback_correct":"That's right!","feedback_other":"Let's read the caption again."})
-    draft=Draft.model_validate({"title":"字幕共学 · 原素材 + 补充练习","flow":"picture","timeout_seconds":8,
+            "feedback_correct":"That's right!","feedback_other":"Let's review the text again."})
+    draft=Draft.model_validate({"title":"语音转写共学 · 原素材 + 补充练习" if transcript else "字幕共学 · 原素材 + 补充练习","flow":"picture","timeout_seconds":8,
         "activities":{"demo":{"prompt":"Let's learn together.","asset_id":"school-book"},
             "picture":{"prompt":"Read together.","options":opts,"correct_option_id":"one"},
             "transfer":{"prompt":"Read together.","options":opts[::-1],"correct_option_id":"one"}},
@@ -197,8 +204,8 @@ def prepare_caption(request):
     validate_course_template(request["course_id"],draft)
     # No drafting provider or narration preparation call; exact private text
     # stays in the family's local source snapshot and local-device speech.
-    return {"draft":draft.model_dump(mode="json"),"source":source,"target":"caption-reading",
-            "mode":"template","voice_ready":0,"voice_total":2,"checks_kind":"reviewed caption text; supplemental checks"}
+    return {"draft":draft.model_dump(mode="json"),"source":source,"target":request["target"],
+            "mode":"template","voice_ready":0,"voice_total":2,"checks_kind":"reviewed local ASR draft; supplemental checks" if transcript else "reviewed caption text; supplemental checks"}
 
 
 def install_family_captions(router,database,guardian):

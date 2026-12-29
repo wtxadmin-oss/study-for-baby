@@ -129,7 +129,7 @@ def _phonics_document(target:str,plan:FamilyPlan) -> dict:
 def prepare_family(request: dict) -> dict:
     """The model proposes wording; fixed materials and the server define all answers."""
     target=request["target"]
-    if target=="caption-reading":
+    if target in {"caption-reading","transcript-reading"}:
         from family_caption import prepare_caption
         return prepare_caption(request)
     if target=="private-reading":
@@ -193,6 +193,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     install_private_reading(router,database,guardian)
     from family_caption import install_family_captions
     install_family_captions(router,database,guardian)
+    from family_transcript import install_family_transcripts
+    install_family_transcripts(router,database,guardian)
 
     @router.get("/courses")
     def courses(fid: UUID=Depends(guardian)):

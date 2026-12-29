@@ -4,7 +4,8 @@ param(
     [ValidateRange(1024,65535)][int]$ApiPort = 8000,
     [switch]$ShowEditorKey,
     [switch]$ShowReviewerKey,
-    [switch]$UseTokenPlanPrototype
+    [switch]$UseTokenPlanPrototype,
+    [switch]$UseLocalASR
 )
 $ErrorActionPreference = 'Stop'
 $backend = Join-Path $PSScriptRoot '..\backend'
@@ -60,6 +61,11 @@ $variables = @{
     STUDY_DRAFT_MODEL_ID = $null
     STUDY_DRAFT_MODEL_KEY = $null
     STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE = $null
+    STUDY_LOCAL_ASR_ENABLED = $null
+    STUDY_LOCAL_ASR_EXECUTABLE = $null
+    STUDY_LOCAL_ASR_EXECUTABLE_SHA256 = $null
+    STUDY_LOCAL_ASR_MODEL = $null
+    STUDY_LOCAL_ASR_MODEL_SHA256 = $null
     STUDY_REVIEWER_KEY = $reviewer.GetNetworkCredential().Password
     STUDY_REQUIRE_REVIEW = '1'
     STUDY_MEDIA_SPEECH_URL=$null
@@ -83,6 +89,31 @@ if ((Test-Path -LiteralPath (Join-Path $ffmpegBin 'ffmpeg.exe') -PathType Leaf) 
     (Test-Path -LiteralPath (Join-Path $ffmpegBin 'ffprobe.exe') -PathType Leaf)) {
     $inheritedPath=[Environment]::GetEnvironmentVariable('PATH','Process')
     $variables.PATH=if ($inheritedPath) { $ffmpegBin + ';' + $inheritedPath } else { $ffmpegBin }
+}
+# The local ASR lane starts disabled. The installer creates only an E-drive
+# dependency manifest; enable it for this loopback process deliberately.
+if ($UseLocalASR) {
+    $asrRoot='E:\study-for-baby-tools\whisper-1.8.6'
+    $manifestPath=Join-Path $asrRoot 'manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw 'Run scripts/install-local-asr.ps1 before using -UseLocalASR.'
+    }
+    $manifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $exe=(Resolve-Path -LiteralPath $manifest.executable).Path
+    $model=(Resolve-Path -LiteralPath $manifest.model).Path
+    if (-not $exe.StartsWith($asrRoot+'\',[StringComparison]::OrdinalIgnoreCase) -or
+        -not $model.StartsWith($asrRoot+'\',[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Local ASR dependencies must remain inside the personal verified E-drive directory.'
+    }
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.executable_sha256 -or
+        (Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.model_sha256) {
+        throw 'Local ASR dependency hash mismatch.'
+    }
+    $variables.STUDY_LOCAL_ASR_ENABLED='1'
+    $variables.STUDY_LOCAL_ASR_EXECUTABLE=$exe
+    $variables.STUDY_LOCAL_ASR_EXECUTABLE_SHA256=$manifest.executable_sha256
+    $variables.STUDY_LOCAL_ASR_MODEL=$model
+    $variables.STUDY_LOCAL_ASR_MODEL_SHA256=$manifest.model_sha256
 }
 # Never inherit search/model credentials from unrelated environments.
 $personalConfig='E:\study-for-baby-knowledge\personal-providers.xml'

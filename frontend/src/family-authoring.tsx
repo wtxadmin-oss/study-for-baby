@@ -3,9 +3,9 @@ import {familyRequest} from './family-api';
 import {PrivateReader} from './private-reader';
 import {CaptionLesson} from './caption-lesson';
 
-type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading'|'private-reading'|'caption-reading';
+type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading'|'private-reading'|'caption-reading'|'transcript-reading';
 const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔',
-  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂','caption-reading':'字幕共学 · 原素材 + 补充练习'};
+  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂','caption-reading':'字幕共学 · 原素材 + 补充练习','transcript-reading':'语音转写共学 · 原素材 + 补充练习'};
 export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type Source={caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
@@ -31,7 +31,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   const book=books.find(item=>item.id===bookId)||books[0];
   const selectedUnit=book?.unit_objectives?.find(item=>String(item.index)===unit);
   const curated=sourceMode==="book"&&unit!=='';
-  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading'&&id!=='private-reading'&&id!=='caption-reading').map(([id,label])=>({
+  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading'&&id!=='private-reading'&&id!=='caption-reading'&&id!=='transcript-reading').map(([id,label])=>({
     id:id as Target,label,description:'自主补充练习：辨认此单词及其图片，不声称覆盖教材课程。'}));
   const chosen=goals.find(item=>item.id===target)||goals[0];
   useEffect(()=>{
@@ -97,7 +97,10 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
       {available===false&&<><small>AI 编课模型尚未配置，可先用课程模板体验真实课堂。</small>
         <button data-mode="template" className="secondary" disabled={busy||!chosen}>{sourceMode==='media'&&includeMedia?'使用原素材课堂模板':'使用标准课程模板'}</button></>}
     </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>)}
-    {sourceMode==="media"&&material&&<CaptionLesson key={material.id} id={material.id} mime={material.mime} onQueued={refresh}/>}
+    {sourceMode==="media"&&material&&<>
+      <CaptionLesson key={material.id+':caption'} id={material.id} mime={material.mime} onQueued={refresh}/>
+      <CaptionLesson key={material.id+':transcript'} id={material.id} mime={material.mime} mode="transcript" onQueued={refresh}/>
+    </>}
     {error&&<p role="status" className="sfb-alert">{error}</p>}
     <h3 className="sfb-course-list-heading">已准备的课堂</h3>
     {!jobs.length&&<p className="sfb-library-empty">准备好一个单元后，课堂会出现在这里。</p>}
@@ -108,7 +111,7 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
         <p>{job.request.source.media_sha?'先播放原素材，再做自主补充练习':job.request.source.topic||'自主补充练习'}</p>
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
-          <p>{['private-reading','caption-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
+          <p>{['private-reading','caption-reading','transcript-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
           {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看教材书目</a>}
           {job.result.source.curriculum_reference&&<p><a href={job.result.source.curriculum_reference.url} target="_blank" rel="noopener noreferrer">核对教学目标来源</a> · {job.result.source.curriculum_reference.note}</p>}</details>}
       </div>
