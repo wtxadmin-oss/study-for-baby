@@ -550,7 +550,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {coaching?.kind==='unavailable'&&<p role="status">原素材暂不可用，先继续课堂；恢复原素材后可以回看。不会增加新成绩。</p>}
         {room.caption_review&&coaching?.kind!=='timed'&&<aside className="studio-current" aria-label={room.timed_source_kind==="transcript"?"本题转写依据":"本题字幕依据"}>
           <strong>刚才问题的{room.timed_source_kind==="transcript"?'转写依据':'原字幕依据'} · {(room.caption_review.start_ms/1000).toFixed(3)}–{(room.caption_review.end_ms/1000).toFixed(3)} 秒</strong>
-          <p lang="en">{room.caption_review.text}</p><small>这是家长审核的{room.timed_source_kind==="transcript"?'离线语音转写草稿':'字幕'}，不代表已验证发音或画面。</small>
+          <p lang="en">{room.caption_review.text}</p><small>这是家长审核的{room.timed_source_kind==="transcript"?'离线语音转写文字':'字幕'}，不代表已验证发音或画面。</small>
         </aside>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}

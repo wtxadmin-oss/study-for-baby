@@ -254,6 +254,21 @@ class TranscribeRequest(BaseModel):
         return self
 
 
+class ReviewedCueText(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    cue_index:int=Field(ge=0,lt=MAX_CUES,strict=True)
+    text:str=Field(min_length=1,max_length=600,strict=True)
+
+    @model_validator(mode="after")
+    def plain_text(self):
+        if any(ord(c)<32 or c in "<>" for c in self.text) or "://" in self.text:
+            raise ValueError("Use plain reviewed speech text.")
+        self.text=" ".join(self.text.split())
+        if not self.text:
+            raise ValueError("Reviewed text cannot be empty.")
+        return self
+
+
 class TranscriptBrief(BaseModel):
     model_config=ConfigDict(extra="forbid")
     request_id:UUID
@@ -261,13 +276,38 @@ class TranscriptBrief(BaseModel):
     understanding:Question
     homework:Question
     confirm_reviewed:Literal[True]
+    corrections:list[ReviewedCueText]=Field(default_factory=list,max_length=2)
 
     @model_validator(mode="after")
     def distinct(self):
         if (self.understanding.cue_index==self.homework.cue_index
                 or self.understanding.question.casefold()==self.homework.question.casefold()):
             raise ValueError("Choose two distinct reviewed transcript spans and questions.")
+        indexes=[item.cue_index for item in self.corrections]
+        if len(set(indexes))!=len(indexes) or not set(indexes)<={self.understanding.cue_index,self.homework.cue_index}:
+            raise ValueError("Only the two selected transcript spans can be corrected.")
         return self
+
+
+def reviewed_transcript(brief,draft,digest):
+    # The signed receipt is the only authority for source indices, timing,
+    # engine and original recognition. Corrections change only reviewed text.
+    original={cue["index"]:cue for cue in draft["cues"]}
+    replacement={item.cue_index:item.text for item in brief.corrections}
+    if not set(replacement)<=original.keys():
+        raise HTTPException(422,"Choose an existing transcript span.")
+    track={**draft,"cues":[{**cue,"text":replacement.get(cue["index"],cue["text"])}
+                           for cue in draft["cues"]]}
+    validated=CaptionBrief(request_id=brief.request_id,media_sha=digest,track=draft["track"]["index"],
+        track_sha=draft["track_sha"],understanding=brief.understanding,homework=brief.homework,confirm_reviewed=True)
+    checks=reviewed_checks(validated,track)
+    # Preserve the exact recognizer result in the private immutable source;
+    # learner projection reads only check["cue"], never the audit record.
+    audit={step:{"original":original[check["cue"]["index"]],
+                 "reviewed":check["cue"],"status":"guardian_corrected" if
+                 original[check["cue"]["index"]]["text"]!=check["cue"]["text"] else "guardian_confirmed"}
+           for step,check in checks.items()}
+    return checks,audit
 
 
 def install_family_transcripts(router,database,guardian):
@@ -316,19 +356,19 @@ def install_family_transcripts(router,database,guardian):
             if (draft["engine"]["executable_sha"]!=config[0][1] or draft["engine"]["model_sha"]!=config[1][1]):
                 raise HTTPException(409,"Local ASR revision changed; review again.")
             # Reuse exact checked evidence logic, without rerunning slow ASR or
-            # trusting client-supplied transcript text. Guardian reviews sound.
-            validated=CaptionBrief(request_id=brief.request_id,media_sha=digest,track=draft["track"]["index"],
-                track_sha=draft["track_sha"],understanding=brief.understanding,homework=brief.homework,confirm_reviewed=True)
-            checks=reviewed_checks(validated,draft)
+            # accepting client-supplied timestamps or model text as original.
+            # A guardian may explicitly supply reviewed text for the selected originals.
+            checks,audit=reviewed_transcript(brief,draft,digest)
             source=media_snapshot(row)
             source.update(media_sha=digest,media_owner=str(fid),transcript_track=draft["track"],
                 transcript_track_sha=draft["track_sha"],transcript_engine=draft["engine"],transcript_checks=checks,
+                transcript_review_audit=audit,
                 duration_ms=draft["duration_ms"],topic="Reviewed local speech transcript practice",
-                summary="Two selected guardian-reviewed ASR drafts; approximate timestamps; no visual interpretation.")
+                summary="Two selected guardian-reviewed speech texts; original recognizer output retained; approximate timestamps.")
             if "selected_window" in draft:
                 source["transcript_window"]=draft["selected_window"]
                 source["topic"]="Reviewed selected source segment"
-                source["summary"]="Selected time window only; two guardian-reviewed ASR drafts; approximate timestamps."
+                source["summary"]="Selected time window only; two guardian-reviewed speech texts; approximate timestamps."
             source["sha256"]=_canonical({k:v for k,v in source.items() if k!="sha256"})
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,
             "target":"transcript-reading","source":source,"mode":"template"},fid)

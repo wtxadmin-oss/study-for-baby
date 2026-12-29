@@ -281,6 +281,11 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
             draft=Draft.model_validate(job["result"]["draft"])
             validate_course_template(course_id,draft)
             source=job["request"]["source"]
+            if job["request"].get("target") in {"caption-reading","transcript-reading"}:
+                from family_caption import prepare_caption
+                expected=prepare_caption(job["request"])
+                if (Draft.model_validate(expected["draft"])!=draft or job["result"].get("source")!=source):
+                    raise HTTPException(409,"Timed lesson draft no longer matches the reviewed source.")
             if source.get("workbook") or source.get("scan_texts"):
                 from private_reading import prepare_private_reader
                 if source.get("reader_owner")!=str(fid):

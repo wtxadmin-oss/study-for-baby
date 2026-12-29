@@ -109,6 +109,35 @@ def test_transcript_parser_and_receipt(monkeypatch):
     assert fail.value.status_code==409
 
 
+def test_reviewed_transcript_correction_is_selected_and_preserves_original():
+    from pydantic import ValidationError
+    draft={"track":{"index":0},"track_sha":"a"*64,"cues":[
+        {"index":0,"start_ms":95000,"end_ms":97000,"text":"The book is on the cable."},
+        {"index":1,"start_ms":99000,"end_ms":101000,"text":"The ball is under the chair."},
+        {"index":2,"start_ms":101000,"end_ms":102000,"text":"Other."}]}
+    body={"request_id":str(uuid4()),"receipt":"a"*30,"confirm_reviewed":True,
+        "understanding":{"cue_index":0,"question":"Where is the book?","correct":"table","alternate":"cable"},
+        "homework":{"cue_index":1,"question":"Where is the ball?","correct":"chair","alternate":"desk"}}
+    with pytest.raises(HTTPException):
+        asr.reviewed_transcript(asr.TranscriptBrief.model_validate(body),draft,"b"*64)
+    good={**body,"corrections":[{"cue_index":0,"text":"The book is on the table."}]}
+    checks,audit=asr.reviewed_transcript(asr.TranscriptBrief.model_validate(good),draft,"b"*64)
+    assert checks["w-caption-check"]["cue"]=={"index":0,"start_ms":95000,"end_ms":97000,"text":"The book is on the table."}
+    assert audit["w-caption-check"]=={"original":draft["cues"][0],"reviewed":checks["w-caption-check"]["cue"],"status":"guardian_corrected"}
+    assert audit["w-caption-homework"]["status"]=="guardian_confirmed"
+    assert draft["cues"][0]["text"]=="The book is on the cable."
+    for corrections in ([{"cue_index":2,"text":"No."}],
+        [{"cue_index":0,"text":"A."},{"cue_index":0,"text":"B."}],
+        [{"cue_index":0,"text":"A.","start_ms":0}], [{"cue_index":True,"text":"A."}],
+        [{"cue_index":0,"text":"   "}],[{"cue_index":0,"text":"<b>word</b>"}],
+        [{"cue_index":0,"text":"x"*601}]):
+        with pytest.raises(ValidationError):
+            asr.TranscriptBrief.model_validate({**body,"corrections":corrections})
+    with pytest.raises(HTTPException):
+        asr.reviewed_transcript(asr.TranscriptBrief.model_validate({**good,
+            "understanding":{**body["understanding"],"correct":"cable","alternate":"table"}}),draft,"b"*64)
+
+
 def test_local_asr_default_off_and_no_signal(tmp_path,monkeypatch):
     monkeypatch.delenv("STUDY_LOCAL_ASR_ENABLED",raising=False)
     assert asr.configuration() is None
@@ -182,13 +211,28 @@ def test_real_offline_transcript_family_course(database,monkeypatch,tmp_path):
         assert a.post(endpoint,json=body).status_code==409
     finally:
         original.write_bytes(data)
+    corrected=draft["cues"][0]["text"].rstrip(".").capitalize()+"."
+    body["corrections"]=[{"cue_index":draft["cues"][0]["index"],"text":corrected}]
+    assert a.post(endpoint,json={**body,"corrections":[{"cue_index":0,"text":"This is unrelated."}]}).status_code==422
     queued=a.post(endpoint,json=body);assert queued.status_code==202,queued.text
     queue=AuthoringQueue(database);job=queue.claim(allow_model=False)
     prepared=family_authoring.prepare_family(job["request"])
     assert prepared["source"]["transcript_engine"]["name"]=="whisper.cpp"
     assert "caption_track" not in prepared["source"]
+    audit=prepared["source"]["transcript_review_audit"]["w-caption-check"]
+    assert audit["original"]==draft["cues"][0] and audit["reviewed"]["text"]==corrected
+    assert audit["status"]=="guardian_corrected"
     assert prepared["draft"]["workflow"][1]["prompt"]==body["understanding"]["question"]
     queue.succeed(job,prepared,[])
+    # A worker result that diverges from the reviewed source cannot publish.
+    from psycopg.types.json import Jsonb
+    broken={**prepared,"source":{**prepared["source"],"transcript_review_audit":{}}}
+    with database.transaction() as db:
+        db.execute("UPDATE authoring_jobs SET result=%s WHERE id=%s",(Jsonb(broken),job["id"]))
+    assert a.post("/api/family/authoring-jobs/"+body["request_id"]+"/approve").status_code==409
+    with database.transaction() as db:
+        db.execute("UPDATE authoring_jobs SET result=%s WHERE id=%s",(Jsonb(prepared),job["id"]))
+    assert b.get("/api/family/authoring-jobs/"+body["request_id"]).status_code==404
     published=a.post("/api/family/authoring-jobs/"+body["request_id"]+"/approve")
     assert published.status_code==200,published.text
     learner=a.post("/api/family/learners",json={"label":"Synthetic ASR learner","consent":True}).json()["id"]
@@ -196,12 +240,19 @@ def test_real_offline_transcript_family_course(database,monkeypatch,tmp_path):
     room=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":course}).json()
     url="/api/classrooms/"+room["session_id"]
     assert room["timed_source_kind"]=="transcript" and room["narration_local_only"] is True
-    assert [c["text"] for c in room["caption_teaching"]]==[draft["cues"][0]["text"],draft["cues"][-1]["text"]]
+    assert [c["text"] for c in room["caption_teaching"]]==[corrected,draft["cues"][-1]["text"]]
+    assert "transcript_review_audit" not in room
+    newer={**body,"request_id":str(uuid4()),"corrections":[{"cue_index":0,"text":corrected.lower()}]}
+    assert a.post(endpoint,json=newer).status_code==202
+    pending=queue.claim(allow_model=False)
+    queue.succeed(pending,family_authoring.prepare_family(pending["request"]),[])
+    assert a.post("/api/family/authoring-jobs/"+newer["request_id"]+"/approve").status_code==200
+    assert a.get(url).json()["caption_teaching"]==room["caption_teaching"]
     first=a.post(url+"/events",json={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":"continue"}).json()
     assert first["activity"]["kind"]=="comprehension" and "caption_teaching" not in first and "caption_review" not in first
     assert a.get(url+"/narration/"+first["phase"]).status_code==404
     next_room=a.post(url+"/events",json={"event_id":str(uuid4()),"activity_id":first["phase"],"kind":"picture","choice":"choice-a"}).json()
-    assert next_room["caption_review"]["text"]==draft["cues"][0]["text"]
+    assert next_room["caption_review"]["text"]==corrected
     done=a.post(url+"/events",json={"event_id":str(uuid4()),"activity_id":next_room["phase"],"kind":"picture","choice":"choice-b"}).json()
     assert done["phase"]=="done" and done["caption_review"]["text"]==draft["cues"][-1]["text"]
     assert [e["result"] for e in done["evidence"]]==["media_viewed","comprehension_correct","exercise_other"]

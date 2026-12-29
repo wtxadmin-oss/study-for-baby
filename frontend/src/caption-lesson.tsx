@@ -24,6 +24,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
   const [captions,setCaptions]=useState<Captions|null>(null);
   const [understanding,setUnderstanding]=useState<Question>(empty());
   const [homework,setHomework]=useState<Question>(empty());
+  const [corrections,setCorrections]=useState<Record<number,string>>({});
   const [reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [status,setStatus]=useState('');
@@ -38,9 +39,9 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
         code==='503'?'本地 FFmpeg/FFprobe 或离线语音模型暂不可用。':code==='429'?'本地处理繁忙或已达上限，请稍后重试。':'操作未完成，请重试。');
     }finally{setBusy(false);}
   }
-  function clear(){setCaptions(null);setUnderstanding(empty());setHomework(empty());setReviewed(false);}
+  function clear(){setCaptions(null);setUnderstanding(empty());setHomework(empty());setCorrections({});setReviewed(false);}
   function choose(index:number,set:(q:Question)=>void){
-    set(captions?.suggestions.find(q=>q.cue_index===index)||empty(index));setReviewed(false);
+    set(transcript&&corrections[index]!==undefined?empty(index):captions?.suggestions.find(q=>q.cue_index===index)||empty(index));setReviewed(false);
   }
   function seek(cue:Cue){
     const video=player.current;
@@ -53,14 +54,22 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
       <label>{transcript?'依据转写':'依据字幕'}<select value={value.cue_index} disabled={busy} onChange={e=>choose(Number(e.target.value),set)}>
         <option value="-1">选择时间段</option>{captions?.cues.map(c=><option key={c.index} value={c.index}>{span(c)} · {c.text.slice(0,100)}</option>)}</select></label>
       {cue&&<div><p>{span(cue)} · <span lang="en">{cue.text}</span></p>
-        <button type="button" className="secondary" onClick={()=>seek(cue)}>{transcript?'定位原音频段':'定位原字幕段'}</button></div>}
+        <button type="button" className="secondary" onClick={()=>seek(cue)}>{transcript?'定位原音频段':'定位原字幕段'}</button>
+        {transcript&&<label>听原音校对后的文字<textarea disabled={busy} maxLength={600}
+          value={corrections[cue.index]??cue.text} onChange={e=>{
+            setCorrections(old=>({...old,[cue.index]:e.target.value}));setReviewed(false);
+            // Do not carry a question or answer generated from an obsolete recognition.
+            if(understanding.cue_index===cue.index)setUnderstanding(empty(cue.index));
+            if(homework.cue_index===cue.index)setHomework(empty(cue.index));
+          }}/><small>模型原稿保留；只修改所选时间内听到的文字，不能更改时间戳。改字后需重新核对题目。</small></label>}</div>}
       {(['question','correct','alternate'] as const).map((key,i)=><label key={key}>{['英语问题','正确选项（必须在该'+label+'中）','其他选项（不在该'+label+'中）'][i]}
         <input disabled={busy} value={value[key]} maxLength={160} onChange={e=>{set({...value,[key]:e.target.value});setReviewed(false);}}/></label>)}
     </fieldset>;
   }
   if(!mime?.startsWith('video/')&&!(transcript&&mime?.startsWith('audio/')))return null;
   const valid=reviewed&&captions&&(!transcript||!!captions.receipt)&&understanding.cue_index>=0&&homework.cue_index>=0&&understanding.cue_index!==homework.cue_index&&
-    [understanding,homework].every(q=>q.question.trim()&&q.correct.trim()&&q.alternate.trim());
+    [understanding,homework].every(q=>q.question.trim()&&q.correct.trim()&&q.alternate.trim()&&
+      (!transcript||!!(corrections[q.cue_index]??captions.cues.find(c=>c.index===q.cue_index)?.text)?.trim()));
   return <section className="sfb-shelf" aria-label={transcript?"按本地转写编课":"按原字幕编课"}>
     <h3>{transcript?'无字幕也能编课 · 本地语音转写':'按原字幕编课（本地）'}</h3>
     <p>{transcript?'仅在个人机器上调用已配置的离线英语语音模型，短素材可完整转写，长素材可选择最多 90 秒的原始时间段；时间戳和文字均需家长听原音核对，不分析画面。':'提取视频自带的文字字幕，选择两处真实时间段审核题目。不是自动听写或画面理解，无需模型账户。'}</p>
@@ -106,10 +115,10 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
       {captions.cues.length<2&&<p>不足两段可审核依据，暂不编造补充题，可用更多清晰素材。</p>}
       {questionFields(transcript?'理解检查（审核转写依据）':'理解检查（审核字幕依据）',understanding,setUnderstanding)}
       {questionFields(transcript?'课后补充练习（不同转写依据）':'课后补充练习（不同字幕依据）',homework,setHomework)}
-      <label className="sfb-check"><input type="checkbox" checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>{transcript?'我有权使用该素材，已听原音核对两段转写、时间和答案；文字不准确的片段不用于编课。':'我有权使用该素材，已核对字幕时间、原视频和两道题的答案。'}</label>
+      <label className="sfb-check"><input type="checkbox" checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>{transcript?'我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已核对字幕时间、原视频和两道题的答案。'}</label>
       <button type="button" disabled={!valid||busy} onClick={()=>void run(async()=>{
         await familyRequest(root+(transcript?'/transcript-authoring-jobs':'/caption-authoring-jobs'),'POST',{
-          request_id:crypto.randomUUID(),...(transcript?{receipt:captions.receipt}:{media_sha:captions.media_sha,track:captions.track.index,track_sha:captions.track_sha}),
+          request_id:crypto.randomUUID(),...(transcript?{receipt:captions.receipt,corrections:[understanding,homework].filter(q=>corrections[q.cue_index]!==undefined).map(q=>({cue_index:q.cue_index,text:corrections[q.cue_index]}))}:{media_sha:captions.media_sha,track:captions.track.index,track_sha:captions.track_sha}),
           understanding,homework,confirm_reviewed:true,
         });
         await onQueued();setStatus('已加入待确认课程。');setReviewed(false);

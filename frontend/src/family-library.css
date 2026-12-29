@@ -50,3 +50,7 @@
 .sfb-publisher-access dl>div{display:grid;grid-template-columns:minmax(0,1fr);gap:.12rem;padding:.3rem 0;border-bottom:1px solid #d8ebe5}
 .sfb-publisher-access dt{font-weight:650;color:var(--sfb-ink)}
 .sfb-publisher-access dd{margin:0;color:var(--sfb-muted);font-size:.78rem}
+
+.sfb-shelf[aria-label="按本地转写编课"] fieldset{min-width:0;border:1px solid var(--sfb-line);border-radius:.65rem;padding:.75rem}
+.sfb-shelf[aria-label="按本地转写编课"] textarea{display:block;box-sizing:border-box;width:100%;min-height:4rem;resize:vertical;margin:.4rem 0}
+.sfb-shelf[aria-label="按本地转写编课"] fieldset p{overflow-wrap:anywhere}

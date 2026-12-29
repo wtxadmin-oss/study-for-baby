@@ -8,7 +8,8 @@ const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:
   'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂','caption-reading':'字幕共学 · 原素材 + 补充练习','transcript-reading':'语音转写共学 · 原素材 + 补充练习'};
 export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
-type Source={caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
+type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
+type Source={transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -112,6 +113,13 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
           <p>{['private-reading','caption-reading','transcript-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
+          {job.result.source.transcript_review_audit&&<section aria-label="已固定的转写校对记录">
+            <h4>原音校对记录（本课固定版本）</h4>
+            {Object.entries(job.result.source.transcript_review_audit).map(([step,review])=><div key={step} className="sfb-form">
+              <strong>{(review.original.start_ms/1000).toFixed(3)}–{(review.original.end_ms/1000).toFixed(3)} 秒 · {review.status==='guardian_corrected'?'家长已校对':'家长已确认'}</strong>
+              <p>模型原稿：<span lang="en">{review.original.text}</span></p>
+              <p>课堂使用：<span lang="en">{review.reviewed.text}</span></p>
+            </div>)}</section>}
           {job.result.source.source_url&&<a href={job.result.source.source_url} target="_blank" rel="noopener noreferrer">查看教材书目</a>}
           {job.result.source.curriculum_reference&&<p><a href={job.result.source.curriculum_reference.url} target="_blank" rel="noopener noreferrer">核对教学目标来源</a> · {job.result.source.curriculum_reference.note}</p>}</details>}
       </div>
