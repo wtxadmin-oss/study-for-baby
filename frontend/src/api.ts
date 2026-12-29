@@ -21,7 +21,10 @@ export type WorkflowStep = DraftActivity & {id: `w-${string}`; kind: WorkflowKin
 };
 export type Draft = {workflow?: WorkflowStep[] | null; order?: PictureStage[] | null; title: string; flow: CourseFlow; timeout_seconds: number; activities: Partial<Record<Exclude<Phase,'done'>, DraftActivity>>};
 export type Template = CourseSummary & {draft: Draft; paused?: boolean};
-export type Preview = {preview_token: string; room: Classroom};
+export type RouteEdge={stage:Phase;result:string;target:Phase};
+export type RouteAudit={start:Phase;planned:Phase[];edges:RouteEdge[];unreachable:Phase[];
+  issues:{phase:string;reason:string}[];unscored_path:RouteEdge[]|null};
+export type Preview = {preview_token: string; room: Classroom; route_audit?:RouteAudit};
 
 export class ApiError extends Error {
   constructor(readonly status: number) { super(String(status)); }

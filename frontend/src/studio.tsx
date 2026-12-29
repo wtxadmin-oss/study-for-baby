@@ -14,6 +14,7 @@ import {Choices, roomPrompt, StageVisual, isListening} from './room-view';
 import {isListeningChoice} from './room-view';
 import {LessonAudio} from './room-view';
 import './studio-layout.css';
+import {StudioRouteAudit,routeEdgeKey} from './studio-route-audit';
 
 type PictureStage = 'listening'|'demo'|'picture'|'transfer';
 const pictureStages: PictureStage[]=['listening','demo','picture','transfer'];
@@ -104,12 +105,13 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
   const [preview,setPreview] = useState<Preview|null>(null);
   const [room,setRoom] = useState<Classroom|null>(null);
   const [history,setHistory] = useState<Attempt[]>([]);
+  const [coveredRoutes,setCoveredRoutes] = useState<string[]>([]);
   const [busy,setBusy] = useState(false);
   const [stale,setStale] = useState(false);
   const [status,setStatus] = useState('');
   const [preparationId,setPreparationId] = useState<string|undefined>(undefined);
 
-  function clearPreview() {setPreview(null);setRoom(null);setHistory([]);}
+  function clearPreview() {setPreview(null);setRoom(null);setHistory([]);setCoveredRoutes([]);}
   function select(next: Template|null) {
     setActiveStep(null);setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);
     setPreparationId(undefined);setStatus('');
@@ -257,6 +259,11 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
     try {
       const rehearsed = await rehearseCourse(pilot ? '' : key.trim(),preview.preview_token,next);
       setHistory(next);setRoom(rehearsed);
+      if(rehearsed.result){
+        const edge={stage:room.phase,result:rehearsed.result,target:rehearsed.phase};
+        if(preview.route_audit?.edges.some(item=>routeEdgeKey(item)===routeEdgeKey(edge)))
+          setCoveredRoutes(previous=>[...new Set([...previous,routeEdgeKey(edge)])]);
+      }
     } catch (err) {setStatus(describeError(err));}
     finally {setBusy(false);}
   }
@@ -383,13 +390,15 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
           <button disabled={busy||!room.activity.target} onClick={()=>rehearse("vision",room.activity?.target??'ball',.9)}>模拟找到{room.activity.target?visionTargets[room.activity.target].label:'目标'}</button>
           <button disabled={busy} onClick={()=>rehearse("vision","other",.9)}>模拟其他物体</button>
           <button disabled={busy} onClick={()=>rehearse("camera_unavailable")}>模拟摄像头不可用</button>
+          <button disabled={busy} onClick={()=>rehearse("vision",room.activity?.target??'ball',.3)}>模拟置信度不足</button>
+          <button disabled={busy} onClick={()=>rehearse("timeout")}>模拟超时</button>
         </div>}
         <TeacherAvatar action={room.activity?.teacher_action}/><StageVisual room={room} editorKey={pilot ? undefined : key.trim()}/>
         <p className="prompt" lang="en">{roomPrompt(room)}</p>
         {room.activity?.audio_asset_id && <LessonAudio room={room} id={room.activity.audio_asset_id}
           editorKey={pilot ? undefined : key.trim()} key={room.activity.id}/>}
-        {room.activity?.kind === 'demo' && <button disabled={busy} onClick={()=>rehearse('continue')}>继续</button>}
-        {(room.activity?.kind === 'picture' || room.activity?.kind === 'letter') &&
+        {(room.activity?.kind === 'demo'||room.activity?.kind==='reading') && <button disabled={busy} onClick={()=>rehearse('continue')}>继续</button>}
+        {(room.activity?.kind === 'picture' || room.activity?.kind === 'letter' || room.activity?.kind==='comprehension' || room.activity?.kind==='exercise') &&
           <Choices room={room} editorKey={pilot ? undefined : key.trim()} disabled={busy} choose={id=>rehearse('picture',id)}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
           <button disabled={busy} onClick={()=>rehearse('practice_done')}>模拟跟读（不判分）</button>
@@ -407,6 +416,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
           <button disabled={busy} onClick={()=>rehearse('vision','other',.8)}>模拟其他物体</button>
           <button disabled={busy} onClick={()=>rehearse('camera_unavailable')}>模拟摄像头不可用</button>
           <button disabled={busy} onClick={()=>rehearse('timeout')}>模拟超时</button>
+        <button disabled={busy} onClick={()=>rehearse("vision","ball",.3)}>模拟置信度不足</button>
         </div>}
         {(room.phase === 'picture' || room.phase === 'transfer') && <Choices room={room} editorKey={pilot ? undefined : key.trim()} disabled={busy}
           choose={id=>rehearse(room.phase === 'picture' ? 'picture' : 'transfer',id)}/>}
@@ -423,6 +433,8 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
         </div>
       </section>}
 
+          {preview?.route_audit&&<StudioRouteAudit audit={preview.route_audit} covered={coveredRoutes}
+            labels={Object.fromEntries(outline.map((item,index)=>[item.id,(index+1)+'. '+item.label+' · '+(item.activity.prompt??'')]))}/>}
           {preparationId && <small>备课来源：{preparationId}</small>}
           <details className="studio-details studio-draft-actions" open hidden={!pilot}><summary>草稿与发布管理</summary>
 

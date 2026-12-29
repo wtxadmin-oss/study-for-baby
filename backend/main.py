@@ -18,6 +18,7 @@ from domain import Attempt, Publish
 from store import COURSE_ID, PostgreSQL
 from studio import (CourseID, PreviewRequest, PublishSnapshot, Rehearse, make_receipt,
                     read_receipt, simulate)
+from studio_routes_audit import audit_routes
 
 
 class Start(BaseModel):
@@ -251,7 +252,8 @@ def create_app(store=None):
     def preview(body: PreviewRequest, key: str = Depends(require_editor)):
         validate_course_template(body.course_id, body.draft)
         database.require_revision(body.course_id, body.expected_version)
-        return {"preview_token": make_receipt(key, body), "room": simulate(body, [])}
+        return {"preview_token": make_receipt(key, body), "room": simulate(body, []),
+                "route_audit": audit_routes(body.draft)}
 
     @app.post("/api/studio/rehearse")
     def rehearsal(body: Rehearse, key: str = Depends(require_editor)):
