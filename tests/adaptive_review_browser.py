@@ -173,9 +173,34 @@ try:
         click(page,"Synthetic intervals")
         expect(alt_region.get_by_text("Red Shapes Practice",exact=False)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        # Drop the start before it reaches the API, then simulate a server
+        # commit whose response never reaches the mobile browser.
+        alt_url=child_path+"/alternate-practice"
+        recovery=page.get_by_role("region",name="拓展练习恢复")
+        page.route(alt_url,lambda route:route.abort())
         alt_region.get_by_role("button",name="开始拓展练习").click()
+        expect(page.get_by_text("暂时无法确认课堂是否已开始",exact=False)).to_be_visible()
+        expect(alt_region.get_by_role("button",name="开始拓展练习")).to_be_enabled()
+        expect(recovery).to_have_count(0)
+        assert not any(r["course_id"]==alt_slug for r in ctx.request.get(child_path+"/classrooms").json()["rooms"])
+        page.unroute(alt_url)
+        committed=[]
+        def lose_response(route):
+            response=route.fetch()
+            assert response.status==201,response.text()
+            committed.append(response.json()["session_id"])
+            route.abort()
+        page.route(alt_url,lose_response)
+        alt_region.get_by_role("button",name="开始拓展练习").click()
+        expect(recovery.get_by_role("button",name="继续刚才的拓展练习")).to_be_visible()
+        expect(alt_region).to_have_count(0)
+        assert len(committed)==1
+        assert len([r for r in ctx.request.get(child_path+"/classrooms").json()["rooms"] if r["course_id"]==alt_slug])==1
+        recovery.get_by_role("button",name="继续刚才的拓展练习").click()
         expect(page.get_by_role("heading",name="Red Shapes Practice")).to_be_visible()
         sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+        assert sid==committed[0]
+        page.unroute(alt_url)
         selected=ctx.request.get(origin+"/api/classrooms/"+sid).json()
         assert selected["course"]["course_id"]==alt_slug
         assert "review_guidance" not in selected and "correct_option_id" not in selected["activity"]
@@ -187,8 +212,49 @@ try:
         click(page,"Synthetic intervals")
         expect(alt_region).to_have_count(0)
         assert ctx.request.get(child_path+"/progress").json()["alternate_practice"]==[]
+        # A delayed reconciliation for another profile must not navigate
+        # or expose that profile's resumed room after the active child changes.
+        third=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic switch","consent":True}).json()["id"]
+        third_path=origin+"/api/family/learners/"+third
+        choice(ctx.request.post(third_path+"/classrooms",data={"course_id":slug}).json(),"blue",now)
+        page.reload()
+        click(page,"Synthetic switch")
+        expect(alt_region.get_by_role("button",name="开始拓展练习")).to_be_enabled()
+        pending=[]
+        dropped=[]
+        third_start=third_path+"/alternate-practice"
+        third_recent=third_path+"/classrooms"
+        def lose_third(route):
+            response=route.fetch()
+            assert response.status==201,response.text()
+            dropped.append(response.json()["session_id"])
+            route.abort()
+        def hold_recent(route):
+            if dropped and route.request.method=="GET":
+                pending.append(route)
+            else:
+                route.continue_()
+        page.route(third_start,lose_third)
+        page.route(third_recent,hold_recent)
+        alt_region.get_by_role("button",name="开始拓展练习").click()
+        expect(page.get_by_text("暂时无法确认课堂是否已开始",exact=False)).to_be_visible()
+        for _ in range(30):
+            if pending:break
+            page.wait_for_timeout(50)
+        assert pending and len(dropped)==1
+        click(page,"Synthetic adaptive")
+        expect(recovery).to_have_count(0)
+        for request in pending:request.fulfill(response=request.fetch())
+        page.unroute(third_recent)
+        page.unroute(third_start)
+        expect(page.get_by_role("heading",name="家长管理端")).to_be_visible()
+        expect(recovery).to_have_count(0)
+        click(page,"Synthetic switch")
+        recent=page.locator("strong").filter(has_text="Red Shapes Practice · V")
+        expect(recent).to_be_visible()
+        assert len([r for r in ctx.request.get(third_path+"/classrooms").json()["rooms"] if r["course_id"]==alt_slug])==1
         browser.close()
-        print("PASS approved alternate course launch, reload, answer and removal from recommendations.")
+        print("PASS alternate-practice precommit abort, committed response loss, explicit same-room resume, and learner-switch isolation.")
         print("PASS actual 24-hour versus five-minute same-item evidence and learner isolation.")
         print("PASS 390px evidence-driven due recommendation, no early launch, pinned adaptive focus, independent answer, reload and next review.")
 finally:

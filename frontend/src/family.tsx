@@ -20,6 +20,7 @@ type NextReview={review_id:string;title:string;course_id:string;version:number;d
 type ReviewInterval={competency_id:string;term:string;spaced_correct:number;spaced_incorrect:number;
   short_correct:number;short_incorrect:number;spaced_sessions:number;review_sessions:number;
   latest_seconds:number;latest_correct:boolean;latest_at:string};
+type PracticeRecovery={learnerId:string;course_id:string;version:number;knownRoomIds:string[]};
 type AlternatePractice={course_id:string;version:number;title:string;competency_id:string;term:string};
 type Progress={alternate_practice?:AlternatePractice[];competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null};
@@ -54,7 +55,12 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
   const [busy,setBusy]=useState(false);
   const [adding,setAdding]=useState(false);
   const [activeTab,setActiveTab]=useState<FamilyTab>(()=>new URLSearchParams(location.search).get('tab')==='learning'?'learning':'textbooks');
-  const [recent,setRecent]=useState<{id:string;rooms:RecentRoom[]}|null>(null);
+  const [recent,setRecent]=useState<{id:string;refresh:number;rooms:RecentRoom[]}|null>(null);
+  const [practiceRecovery,setPracticeRecovery]=useState<PracticeRecovery|null>(null);
+  const recoveredMatches=practiceRecovery?.learnerId===selected&&recent?.id===selected&&recent.refresh===progressVersion
+    ?recent.rooms.filter(r=>r.resumable&&r.phase!=='done'&&r.course_id===practiceRecovery.course_id&&
+      r.version===practiceRecovery.version&&!practiceRecovery.knownRoomIds.includes(r.session_id)):[];
+  const recoveredRoom=recoveredMatches.length===1?recoveredMatches[0]:null;
   const learner=learners?.find(x=>x.id===selected);
   const data=progress?.id===selected?progress?.data:undefined;
   async function load(){
@@ -69,10 +75,10 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
     if(!selected)return;
     let live=true;
     void familyRequest<{rooms:RecentRoom[]}>('family/learners/'+selected+'/classrooms').then(r=>{
-      if(live)setRecent({id:selected,rooms:r.rooms});
+      if(live)setRecent({id:selected,refresh:progressVersion,rooms:r.rooms});
     }).catch(()=>{if(live)setRecent(null);});
     return()=>{live=false;};
-  },[selected,activeTab]);
+  },[selected,activeTab,progressVersion]);
   useEffect(()=>{
     if(!selected||activeTab!=='learning')return;
     let live=true;
@@ -119,6 +125,22 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
       return {id:current.id,data:{...current.data,[listKey]:[...current.data[listKey],...page.reviews.filter(r=>!existing.has(r.id))],[nextKey]:page.next}};
     });
   }
+  async function openAlternate(r:AlternatePractice){
+    const learnerId=selected;
+    const knownRoomIds=recent?.id===learnerId?recent.rooms.map(room=>room.session_id):[];
+    setPracticeRecovery(null);
+    try{await open(path+'/alternate-practice',{course_id:r.course_id,version:r.version,competency_id:r.competency_id});}
+    catch{
+      // A transport failure does not prove the POST rolled back. Refresh
+      // both reads; the guardian can explicitly resume a unique candidate.
+      // Never automatically replay the state-changing start request.
+      setPracticeRecovery({learnerId,course_id:r.course_id,version:r.version,knownRoomIds});
+      setRecent(null);
+      setProgress(null);
+      setProgressVersion(v=>v+1);
+      setStatus('暂时无法确认课堂是否已开始。请根据刷新后的记录继续已有课堂，或在仍有推荐时再开始。');
+    }
+  }
   async function openRecommended(r:NextReview){
     if(r.action==='wait')return;
     try{await open(path+'/reviews/'+r.review_id+(r.action==='resume'?'/resume':''));}
@@ -139,7 +161,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
   return <main className="sfb-family">
     <header className="sfb-family-head"><div><span>STUDY FOR BABY</span><h1>家长管理端</h1><p>查看学习记录，安排下一次练习。</p></div>
       <nav><a href="?">儿童课堂</a>{learners!==null&&<button className="secondary" disabled={busy} onClick={()=>void run(async()=>{
-        await familyRequest('family/login','DELETE');setLearners(null);setSelected('');setProgress(null);setAdding(false);setActiveTab('textbooks');
+        await familyRequest('family/login','DELETE');setLearners(null);setSelected('');setProgress(null);setPracticeRecovery(null);setAdding(false);setActiveTab('textbooks');
       })}>退出家长端</button>}</nav></header>
     {status&&<p className="sfb-alert" role="status">{status}</p>}
     {learners===null?<section className="sfb-panel sfb-login"><h2>登录家长端</h2><p>使用教研工作台签发的专用家长凭证。它与教研密钥不同。</p>
@@ -160,7 +182,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
       <aside className="sfb-panel"><h2>学习档案</h2>
         {learners.length===0&&<p>还没有档案。用昵称创建即可。</p>}
         <div className="sfb-profile-list">{learners.map(l=><button key={l.id} type="button" className="secondary" aria-pressed={l.id===selected} disabled={busy}
-          onClick={()=>{setSelected(l.id);setProgress(null);setStatus('');}}>{l.label}</button>)}</div>
+          onClick={()=>{setSelected(l.id);setProgress(null);setPracticeRecovery(null);setStatus('');}}>{l.label}</button>)}</div>
         <button className="secondary" disabled={busy} onClick={()=>setAdding(v=>!v)}>{adding?'取消添加':'添加学习档案'}</button>
         {adding&&<form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
           const created=await familyRequest<Learner>('family/learners','POST',{label:name,consent});setName('');setConsent(false);setAdding(false);
@@ -186,15 +208,17 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
                 {data.next_review.action!=='wait'&&<button disabled={busy||progressLoading}
                   onClick={()=>void run(()=>openRecommended(data.next_review!))}>{data.next_review.action==='resume'?'继续推荐复习':'开始推荐复习'}</button>}
               </section>}
+              {recoveredRoom&&<section className="sfb-result" aria-label="拓展练习恢复">
+                <strong>找到可以继续的同版本课堂：{recoveredRoom.title} · V{recoveredRoom.version}</strong>
+                <p>无需重新创建课堂。继续之前的进度。</p>
+                <button disabled={busy||progressLoading} onClick={()=>void run(()=>open(path+'/classrooms/'+recoveredRoom.session_id+'/resume'))}>继续刚才的拓展练习</button>
+              </section>}
               {!!data.alternate_practice?.length&&<section aria-label="同能力点拓展练习">
                 <h3>同能力点拓展练习</h3>
                 <p>根据已完成的答题记录，挑选教师已发布、使用其他答案图片的课程。正常跟着 Momo 学习，不替代到期复习，也不是独立掌握测验。</p>
                 {data.alternate_practice.map(r=><article key={r.course_id} className="sfb-result">
                   <strong>{r.title} · V{r.version}</strong><p>练习能力点：{r.term}</p>
-                  <button disabled={busy||progressLoading} onClick={()=>void run(async()=>{
-                    try{await open(path+'/alternate-practice',{course_id:r.course_id,version:r.version,competency_id:r.competency_id});}
-                    catch(error){setProgressVersion(v=>v+1);throw error;}
-                  })}>开始拓展练习</button>
+                  <button disabled={busy||progressLoading} onClick={()=>void run(()=>openAlternate(r))}>开始拓展练习</button>
                 </article>)}
               </section>}
               <h3>复习任务</h3><p>计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。</p>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程且有可计分的回答后，会生成计划第 1 天和第 7 天的复习任务。未验证不计为完成。'}</p>}
@@ -213,7 +237,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
             </select></label><button disabled={busy||!course} onClick={()=>void run(()=>open(path+'/classrooms',{course_id:course}))}>开始关联课堂</button></div>
           </section>
           <section className="sfb-panel"><h2>最近课堂</h2>
-            {recent?.id===selected&&recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
+            {recent?.id!==selected||recent.refresh!==progressVersion?<p>最近课堂尚未加载。可点击“查看学习记录”重新加载。</p>:recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
               <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
               {!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。</p>}
               {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
