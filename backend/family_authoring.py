@@ -207,10 +207,11 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                 for r in private]+database.catalog()
 
     @router.get("/authoring-jobs")
-    def jobs(fid: UUID=Depends(guardian)):
+    def jobs(focus: UUID|None=None,fid: UUID=Depends(guardian)):
         with database.transaction() as db:
             rows=db.execute(f"""SELECT {PUBLIC},request,(SELECT course_id FROM family_courses c WHERE c.job_id=authoring_jobs.id) AS course_id
-                FROM authoring_jobs WHERE family_id=%s ORDER BY created_at DESC LIMIT 50""",(fid,)).fetchall()
+                FROM authoring_jobs WHERE family_id=%s
+                ORDER BY (id IS NOT DISTINCT FROM %s::uuid) DESC,created_at DESC,id LIMIT 50""",(fid,focus)).fetchall()
         return {"available":ai_draft.available(),"jobs":rows}
 
     @router.post("/authoring-jobs",status_code=202)

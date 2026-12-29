@@ -11,8 +11,10 @@ type UnitTextbook=Textbook&{requested_unit?:number;unit_reference_status?:'publi
 type Candidate=UnitTextbook&{receipt:string};
 type RequestedUnit={series:string|null;edition:string|null;level:string|null;unit:number|null};
 type LocalCourse={course_id:string;version:number;title:string;status:'available'|'available_partial'|'source_unavailable'|'source_mismatch'};
+type UnitRoom=LocalCourse&{session_id:string;phase:string;started_at:string};
+type UnitDraft={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;title:string;source_status:LocalCourse['status']};
 type LocalUnit={manifest_id:string;series:string;edition:string;level:string;unit:number;unit_title:string;coverage:string;
-  availability:{pupil_book:string;activity_book:string};paired_available:boolean;courses:LocalCourse[]};
+  availability:{pupil_book:string;activity_book:string};paired_available:boolean;courses:LocalCourse[];drafts:UnitDraft[]};
 
 type Method='web'|'bibliography'|'catalog'|'unavailable'|'open-reader'|'local';
 type Discovery={candidates:Candidate[];method:Method;requested?:RequestedUnit;local_units?:LocalUnit[]};
@@ -113,6 +115,40 @@ function TextbookShelf(props:FamilyCourseProps) {
   const [feedback,setFeedback]=useState('');
   const [bookSelection,setBookSelection]=useState<{bookId:string;unit:number|null;nonce:string}|null>(null);
   const [manifestSelection,setManifestSelection]=useState<{id:string;nonce:string}|null>(null);
+  const [jobSelection,setJobSelection]=useState<{id:string;nonce:string}|null>(null);
+  const [roomRefresh,setRoomRefresh]=useState(0);
+  const [rooms,setRooms]=useState<{key:string;byManifest:Record<string,UnitRoom[]>;failed:boolean}|null>(null);
+  const roomKey=JSON.stringify([props.learnerId,found?.local_units?.map(unit=>unit.manifest_id)??[],roomRefresh]);
+  const roomReady=rooms?.key===roomKey&&!rooms.failed;
+  useEffect(()=>{
+    if(!props.learnerId||!found?.local_units?.length)return;
+    let live=true;
+    const path='family/learners/'+props.learnerId+'/unit-classrooms?manifest_id=';
+    void Promise.all(found.local_units.map(async unit=>[unit.manifest_id,
+      (await familyRequest<{rooms:UnitRoom[]}>(path+encodeURIComponent(unit.manifest_id))).rooms] as const))
+      .then(entries=>{if(live)setRooms({key:roomKey,byManifest:Object.fromEntries(entries),failed:false});})
+      .catch(()=>{if(live)setRooms({key:roomKey,byManifest:{},failed:true});});
+    return()=>{live=false;};
+  },[roomKey]);
+  async function enterUnit(unit:LocalUnit,course:LocalCourse,room?:UnitRoom){
+    try{
+      if(room)await props.onResumeUnit(unit.manifest_id,room.course_id,room.version,room.session_id);
+      else await props.onStartUnit(unit.manifest_id,course.course_id,course.version);
+    }catch{
+      // After a lost response or another device's start, reconcile by reading
+      // the actual learner's rooms. Never replay the POST automatically.
+      setRoomRefresh(n=>n+1);
+      setFeedback('暂时无法确认课堂操作。正在重新核对当前孩子的课堂；如已有记录，请继续原课堂，不必重新开始。');
+    }
+  }
+  async function published(){
+    await props.onPublished();
+    if(found?.method==='local'&&lastQuery){
+      const fresh=await familyRequest<Discovery>('family/library/discover','POST',{query:lastQuery});
+      setFound(current=>current===found?fresh:current);
+      setRoomRefresh(n=>n+1);
+    }
+  }
   useEffect(()=>{
     let active=true;
     void familyRequest<{textbooks:SavedTextbook[];search_available:boolean}>('family/library').then(value=>{
@@ -131,12 +167,12 @@ function TextbookShelf(props:FamilyCourseProps) {
     if(!query.trim())return;
     const requested=query.trim();
     void act(async()=>{
-      setFound(null);setLastQuery(requested);
+      setFound(null);setLastQuery(requested);setRoomRefresh(n=>n+1);
       setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:requested}));
     });
   }
   function chooseBook(book:SavedTextbook,unit:number|null){
-    setManifestSelection(null);rememberUnit(book.id,unit);setBookSelection({bookId:book.id,unit,nonce:crypto.randomUUID()});
+    setManifestSelection(null);setJobSelection(null);rememberUnit(book.id,unit);setBookSelection({bookId:book.id,unit,nonce:crypto.randomUUID()});
   }
   function save(book:Candidate){
     void act(async()=>{
@@ -147,7 +183,7 @@ function TextbookShelf(props:FamilyCourseProps) {
     });
   }
   function prepareManifest(id:string){
-    setBookSelection(null);rememberUnit('',null);setManifestSelection({id,nonce:crypto.randomUUID()});
+    setBookSelection(null);setJobSelection(null);rememberUnit('',null);setManifestSelection({id,nonce:crypto.randomUUID()});
   }
   function openReader(){
     setQuery('I like to read!');
@@ -190,18 +226,37 @@ function TextbookShelf(props:FamilyCourseProps) {
       {found.method==='local'&&available===true&&<button type="button" className="secondary" disabled={working||!lastQuery||query.trim()!==lastQuery} onClick={()=>void act(async()=>{setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:lastQuery,include_web:true}));})}>另外联网查教材参考</button>}
       {!!found.local_units?.length&&<section aria-label="本家庭匹配单元" className="sfb-unit-intent">
         <h4>本家庭匹配单元（家长已核对来源）</h4>
-        {!!props.learners.length&&<label>学习档案<select aria-label="搜索结果学习档案" value={props.learnerId} onChange={e=>props.onLearner(e.target.value)}>
+        {!!props.learners.length&&<label>学习档案<select aria-label="搜索结果学习档案" value={props.learnerId} disabled={working} onChange={e=>{setRoomRefresh(n=>n+1);props.onLearner(e.target.value);}}>
           {props.learners.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}</select></label>}
+        {props.learnerId&&!roomReady&&<p role="status">{rooms?.key===roomKey&&rooms.failed?'无法核对已有课堂。请重试后再开始。':'正在核对当前孩子的已有课堂…'}
+          {rooms?.key===roomKey&&rooms.failed&&<button type="button" className="secondary" onClick={()=>setRoomRefresh(n=>n+1)}>重新核对课堂</button>}</p>}
         {found.local_units.map(unit=><article key={unit.manifest_id} className="sfb-book">
           <div className="sfb-book-info"><h3>{unit.series} · {unit.edition==='second'?'第二版':unit.edition==='original'?'初版':unit.edition} · Level {unit.level} · Unit {unit.unit}</h3>
             <p>{unit.unit_title} · {unit.coverage==='guardian_reviewed_full'?'家长核对的完整原页范围':'部分范围或配套缺失'}</p>
             <p>学生用书 {unit.availability.pupil_book==='available'?'固定原页可用':'原页不可用'} · 配套练习册 {unit.availability.activity_book==='available'?'固定原页可用':unit.availability.activity_book==='not_provided'?'未提供':'原页不可用'}</p>
+            {roomReady&&!!rooms?.byManifest[unit.manifest_id]?.length&&<section aria-label="当前孩子未完成的单元课堂" className="sfb-form">
+              <h4>继续孩子的已有课堂</h4>
+              {rooms.byManifest[unit.manifest_id].map(room=><div className="sfb-result" key={room.session_id}>
+                <strong>{room.title} · V{room.version}</strong><p>开始于 {new Date(room.started_at).toLocaleString()} · 保留原进度</p>
+                {['available','available_partial'].includes(room.status)?<button type="button" disabled={working} onClick={()=>void act(()=>enterUnit(unit,room,room))}>继续这一版课堂</button>:<p>固定来源不可用，请先恢复原件。</p>}
+              </div>)}
+            </section>}
+            {!!unit.drafts?.length&&<section aria-label="本单元已有备课" className="sfb-form">
+              <h4>已有备课</h4>
+              {unit.drafts.map(job=><div className="sfb-result" key={job.id}>
+                <strong>{job.title}</strong><p>{job.status==='succeeded'?'等待家长确认':job.status==='failed'?'生成未完成':job.status==='running'?'正在准备课程':'正在排队'}</p>
+                {!['available','available_partial'].includes(job.source_status)&&<small>固定来源需重新核对。</small>}
+                <button type="button" className="secondary" disabled={working} onClick={()=>setJobSelection({id:job.id,nonce:crypto.randomUUID()})}>查看这份已有备课</button>
+              </div>)}
+            </section>}
             {unit.courses.length>0&&<div className="sfb-form">
               {unit.courses.map(course=><div className="sfb-result" key={course.course_id}>
                 <strong>{course.title} · V{course.version}</strong>
                 <p>{course.status==='available'?'已发布家庭课堂 · 原页及已选原题（不代表整本练习册完成）':course.status==='available_partial'?'已发布部分课堂/原音缺失 · 对应未验证':'固定来源不可用或不匹配，请恢复原件'}</p>
                 {['available','available_partial'].includes(course.status)&&(props.learners.length?
-                  <button type="button" disabled={working||!props.learnerId} onClick={()=>void act(()=>props.onStartUnit(unit.manifest_id,course.course_id,course.version))}>开始这一版课堂</button>:
+                  (roomReady&&rooms?.byManifest[unit.manifest_id]?.some(room=>room.course_id===course.course_id&&room.version===course.version)?
+                    <small>已有未完成课堂，请从上方继续。</small>:
+                    <button type="button" disabled={working||!props.learnerId||!roomReady} onClick={()=>void act(()=>enterUnit(unit,course))}>开始这一版课堂</button>):
                   <button type="button" onClick={props.onCreateLearner}>创建学习档案</button>)}
               </div>)}
             </div>}
@@ -231,7 +286,7 @@ function TextbookShelf(props:FamilyCourseProps) {
         </article>;
       })}</div>
     </section>
-    <FamilyCourseAuthoring books={books} bookSelection={bookSelection} manifestSelection={manifestSelection} onManualSelection={()=>rememberUnit('',null)} {...props}/>
+    <FamilyCourseAuthoring books={books} bookSelection={bookSelection} manifestSelection={manifestSelection} jobSelection={jobSelection} onManualSelection={()=>rememberUnit('',null)} {...props} onPublished={published}/>
   </section>;
 }
 

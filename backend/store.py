@@ -355,8 +355,13 @@ class PostgreSQL:
             if unit_selection is not None:
                 if learner_id is None or review_id is not None or invitation or require_invitation or practice is not None:
                     raise HTTPException(422,"Unit selection requires its guardian-owned learner.")
-                from family_unit_sources import check_unit_release
+                # Serialize explicit unit starts for this learner. A lost response
+                # or another device must not create a second unfinished normal room.
+                db.execute("SELECT id FROM learners WHERE id=%s FOR NO KEY UPDATE",(learner_id,))
+                from family_unit_sources import check_unit_release,active_unit_room
                 check_unit_release(db,family_id,unit_selection,pick)
+                if active_unit_room(db,learner_id,course_id,pick["version"]):
+                    raise HTTPException(409,"An unfinished unit classroom exists. Continue it instead.")
             db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash,learner_id)
                        VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s,%s)""",
                        (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token),learner_id))

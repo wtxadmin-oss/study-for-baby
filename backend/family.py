@@ -168,6 +168,35 @@ def install_family(app, database, require_editor, pilot):
     def start_unit(learner_id:UUID,body:UnitCourseSelection,response:Response,fid:UUID=Depends(guardian)):
         return open_room(learner_id,body.course_id,response,fid,unit_selection=body)
 
+    @router.get("/learners/{learner_id}/unit-classrooms")
+    def unit_rooms(learner_id:UUID,manifest_id:UUID,fid:UUID=Depends(guardian)):
+        from family_unit_sources import open_unit_rooms
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            return {"rooms":open_unit_rooms(db,fid,learner_id,manifest_id)}
+
+    @router.post("/learners/{learner_id}/unit-classrooms/{sid}/resume")
+    def resume_unit(learner_id:UUID,sid:UUID,body:UnitCourseSelection,response:Response,fid:UUID=Depends(guardian)):
+        from main import classroom_path,cookie_name
+        from family_unit_sources import check_unit_release
+        token=secrets.token_urlsafe(32)
+        with database.transaction() as db:
+            owned(db,fid,learner_id)
+            db.execute("SELECT id FROM learners WHERE id=%s FOR NO KEY UPDATE",(learner_id,))
+            pick=db.execute("""SELECT v.* FROM classrooms c JOIN course_versions v USING(course_id,version)
+                WHERE c.session_id=%s AND c.learner_id=%s AND c.course_id=%s AND c.version=%s
+                AND c.phase<>'done' AND c.expires_at>now()
+                AND NOT EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
+                FOR UPDATE OF c""",(sid,learner_id,body.course_id,body.version)).fetchone()
+            if not pick:
+                raise HTTPException(404,"Unfinished unit classroom missing or expired.")
+            check_unit_release(db,fid,body,pick)
+            db.execute("UPDATE classrooms SET browser_token_hash=%s WHERE session_id=%s",(digest(token),sid))
+            room=database._snapshot(db,sid,token)
+        response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
+                            httponly=True,samesite="lax",secure=pilot)
+        return room
+
     @router.post("/learners/{learner_id}/alternate-practice",status_code=201)
     def start_alternate(learner_id:UUID,body:AlternatePractice,response:Response,fid:UUID=Depends(guardian)):
         return open_room(learner_id,body.course_id,response,fid,practice=body)

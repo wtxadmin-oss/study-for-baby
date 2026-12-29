@@ -209,12 +209,50 @@ def match_family_units(database,fid,requested):
             courses=[{"course_id":r["course_id"],"version":r["version"],"title":r["title"],
                        "status":_release_status(db,fid,row,r["source_snapshot"],state,cache)}
                       for r in releases]
+            drafts=db.execute("""SELECT j.id,j.status,j.attempt,j.request->'source' AS source,
+                COALESCE(j.result->'draft'->>'title',j.request->'source'->>'title') AS title
+                FROM authoring_jobs j WHERE j.family_id=%s AND j.request->>'target'='private-reading'
+                AND j.request->'source'->>'manifest_id'=%s AND j.request->'source'->>'manifest_digest'=%s
+                AND NOT EXISTS(SELECT 1 FROM family_courses f WHERE f.job_id=j.id)
+                ORDER BY j.created_at DESC,j.id LIMIT 5""",(fid,str(row["id"]),row["digest"])).fetchall()
+            jobs=[{"id":r["id"],"status":r["status"],"attempt":r["attempt"],"title":r["title"],
+                   "source_status":_release_status(db,fid,row,r["source"],state,cache)} for r in drafts]
             summaries.append({"manifest_id":str(row["id"]),**identity,"unit":manifest["unit_number"],
                 "unit_title":manifest["unit_title"],"coverage":manifest["coverage"],
                 "availability":state["availability"],"paired_available":state["paired_available"],
-                "courses":courses})
+                "courses":courses,"drafts":jobs})
     return summaries
 
+
+
+def open_unit_rooms(db,fid,learner_id,manifest_id):
+    """Explicit ordinary unfinished rooms, not review retakes or other learners."""
+    manifest=db.execute(f"SELECT {COLUMNS} FROM family_unit_sources WHERE id=%s AND family_id=%s",
+                         (manifest_id,fid)).fetchone()
+    if not manifest:
+        raise HTTPException(404,"Family unit not found.")
+    state=_availability(manifest,fid)
+    rows=db.execute("""SELECT c.session_id,c.course_id,c.version,c.phase,c.started_at,
+        coalesce(v.definition->>'title',c.course_id) AS title,f.source_snapshot
+        FROM classrooms c JOIN family_courses f USING(course_id,version)
+        JOIN course_versions v USING(course_id,version)
+        WHERE c.learner_id=%s AND f.family_id=%s AND v.release_channel='family'
+        AND f.source_snapshot->>'manifest_id'=%s AND f.source_snapshot->>'manifest_digest'=%s
+        AND c.phase<>'done' AND c.expires_at>now()
+        AND NOT EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
+        ORDER BY c.started_at DESC,c.session_id LIMIT 50""",
+        (learner_id,fid,str(manifest_id),manifest["digest"])).fetchall()
+    cache=set()
+    return [{**{k:v for k,v in r.items() if k!="source_snapshot"},
+             "status":_release_status(db,fid,manifest,r["source_snapshot"],state,cache)} for r in rows]
+
+
+def active_unit_room(db,learner_id,course_id,version):
+    return db.execute("""SELECT c.session_id FROM classrooms c
+        WHERE c.learner_id=%s AND c.course_id=%s AND c.version=%s AND c.phase<>'done'
+        AND c.expires_at>now()
+        AND NOT EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
+        LIMIT 1""",(learner_id,course_id,version)).fetchone()
 
 def check_unit_release(db,fid,selection,pick):
     # Called inside classroom creation's transaction, before the INSERT;

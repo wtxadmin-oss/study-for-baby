@@ -15,12 +15,12 @@ type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
 export type FamilyCourseProps={learners:{id:string;label:string}[];learnerId:string;onLearner:(id:string)=>void;
-  onCreateLearner:()=>void;onStart:(courseId:string)=>Promise<void>;onStartUnit:(manifestId:string,courseId:string,version:number)=>Promise<void>;onPublished:()=>Promise<void>};
+  onCreateLearner:()=>void;onStart:(courseId:string)=>Promise<void>;onStartUnit:(manifestId:string,courseId:string,version:number)=>Promise<void>;onResumeUnit:(manifestId:string,courseId:string,version:number,sessionId:string)=>Promise<void>;onPublished:()=>Promise<void>};
 
 const root='family/authoring-jobs';
-export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,onManualSelection,learners,learnerId,onLearner,onCreateLearner,onStart,onPublished}:FamilyCourseProps&{
+export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,jobSelection,onManualSelection,learners,learnerId,onLearner,onCreateLearner,onStart,onPublished}:FamilyCourseProps&{
   books:Book[];bookSelection?:{bookId:string;unit:number|null;nonce:string}|null;
-  manifestSelection?:{id:string;nonce:string}|null;onManualSelection?:()=>void
+  manifestSelection?:{id:string;nonce:string}|null;jobSelection?:{id:string;nonce:string}|null;onManualSelection?:()=>void
 }) {
   const [bookId,setBookId]=useState('');
   const [appliedSelection,setAppliedSelection]=useState('');
@@ -32,6 +32,8 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,onM
   const [unit,setUnit]=useState('');
   const [target,setTarget]=useState<Target>('book');
   const [jobs,setJobs]=useState<Job[]>([]);
+  const [focusedNonce,setFocusedNonce]=useState('');
+  const jobPath=root+(jobSelection?'?focus='+encodeURIComponent(jobSelection.id):'');
   const [available,setAvailable]=useState<boolean|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
@@ -58,20 +60,25 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,onM
     }else setUnit(book?.unit_objectives?.length?String(book.unit_objectives[0].index):'unverified');
   },[book?.id,sourceMode,bookSelection?.nonce,requestedNumber]);
   async function refresh(){
-    const result=await familyRequest<{available:boolean;jobs:Job[]}>(root);
+    const result=await familyRequest<{available:boolean;jobs:Job[]}>(jobPath);
     setAvailable(result.available);setJobs(result.jobs);
   }
   useEffect(()=>{
     let active=true;
     const poll=async()=>{try{
-      const result=await familyRequest<{available:boolean;jobs:Job[]}>(root);
+      const result=await familyRequest<{available:boolean;jobs:Job[]}>(jobPath);
       if(active){setAvailable(result.available);setJobs(result.jobs);}
       const files=await familyRequest<{items:Media[]}>('family/library/media');
       if(active)setMedia(files.items);
     }catch{if(active)setError('课程列表暂时无法读取。');}};
     void poll();const timer=window.setInterval(()=>void poll(),3000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[]);
+  },[jobPath]);
+  useEffect(()=>{
+    if(!jobSelection||focusedNonce===jobSelection.nonce||!jobs.some(job=>job.id===jobSelection.id))return;
+    const card=document.getElementById('family-job-'+jobSelection.id);
+    if(card){card.scrollIntoView({block:'start'});card.focus({preventScroll:true});setFocusedNonce(jobSelection.nonce);}
+  },[jobs,jobSelection,focusedNonce]);
   const material=media.find(m=>m.id===mediaId)||media[0];
   const includeMedia=!!material&&includedMediaId===material.id;
   async function run(work:()=>Promise<void>){
@@ -124,13 +131,14 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,onM
     {error&&<p role="status" className="sfb-alert">{error}</p>}
     <h3 className="sfb-course-list-heading">已准备的课堂</h3>
     {!jobs.length&&<p className="sfb-library-empty">准备好一个单元后，课堂会出现在这里。</p>}
-    {jobs.map(job=><article className="sfb-book" key={job.id}>
+    {jobs.map(job=><article className="sfb-book" key={job.id} id={'family-job-'+job.id} tabIndex={-1}
+      aria-label={jobSelection?.id===job.id?'本次找到的已有备课':undefined}>
       <div className="sfb-book-info">
         <h3>{job.result?.draft.title||targets[job.request.target]}</h3>
         <p>{job.request.source.title} · {job.request.source.edition} · {job.request.source.level}</p>
         <p>{job.request.source.media_sha?'先播放原素材，再做自主补充练习':job.request.source.topic||'自主补充练习'}</p>
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
-        {job.result&&<details><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
+        {job.result&&<details open={jobSelection?.id===job.id?true:undefined}><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
           <p>{['private-reading','caption-reading','transcript-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
           {job.result.source.transcript_review_audit&&<section aria-label="已固定的转写校对记录">
             <h4>原音校对记录（本课固定版本）</h4>

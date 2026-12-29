@@ -207,3 +207,110 @@ def test_unit_route_checks_original_audio_pin_and_partial_label(database,monkeyp
         assert a.post(endpoint,json=body).status_code==409
     finally:path.write_bytes(data)
     assert status()=="available_partial"
+
+
+def test_exact_saved_drafts_and_owned_focus(database,monkeypatch,tmp_path):
+    private_env(monkeypatch,tmp_path)
+    monkeypatch.setattr(knowledge_web,"web_available",lambda:True)
+    monkeypatch.setattr(knowledge_web,"search_web",lambda *a,**kw:pytest.fail("Local search must not call provider."))
+    a,b=guardian_client(database),guardian_client(database)
+    manifest,brief,_,_=make_pair(a)
+    other,foreign,_,_=make_pair(b)
+    one,wrong,_,_=make_pair(a,unit=1)
+    for c,data in ((a,brief),(b,foreign),(a,wrong)):
+        assert c.post(ROOT+"/paired-reader-authoring-jobs",json=data).status_code==202
+    def drafts():
+        result=a.post(ROOT+"/library/discover",json={"query":"Power Up 第二版 Level 1 Unit 2"}).json()
+        assert result["method"]=="local" and len(result["local_units"])==1
+        return result["local_units"][0]["drafts"]
+    assert [(j["id"],j["status"],j["source_status"]) for j in drafts()]==[(brief["request_id"],"queued","available")]
+    queue=AuthoringQueue(database)
+    job=queue.claim(allow_model=False)
+    # Only the relevant queued draft is claimed here; unrelated jobs remain queued.
+    assert str(job["id"])==brief["request_id"]
+    queue.succeed(job,prepare_family(job["request"]),[])
+    assert drafts()[0]["status"]=="succeeded"
+    # Even an older focused job is present and first, but foreign focus is not exposed.
+    with database.transaction() as db:
+        db.execute("""INSERT INTO authoring_jobs(id,request,status,family_id,created_at)
+            SELECT gen_random_uuid(),request,'failed',family_id,now()+interval '1 day'
+            FROM authoring_jobs CROSS JOIN generate_series(1,51) WHERE id=%s""",(wrong["request_id"],))
+    items=a.get(ROOT+"/authoring-jobs",params={"focus":brief["request_id"]}).json()["jobs"]
+    assert len(items)==50 and items[0]["id"]==brief["request_id"] and not items[0]["course_id"]
+    assert foreign["request_id"] not in str(a.get(ROOT+"/authoring-jobs",params={"focus":foreign["request_id"]}).json())
+    assert b.get(ROOT+"/authoring-jobs/"+brief["request_id"]).status_code==404
+    assert a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve").status_code==200
+    assert drafts()==[]
+
+
+def test_unit_room_resume_exact_version_and_no_duplicate(database,monkeypatch,tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    private_env(monkeypatch,tmp_path)
+    monkeypatch.setattr(knowledge_web,"web_available",lambda:False)
+    monkeypatch.setattr(textbook_bibliography,"available",lambda:False)
+    a,b=guardian_client(database),guardian_client(database)
+    manifest,brief,pupil,original=make_pair(a)
+    wrong,wrong_brief,_,_=make_pair(a,unit=1)
+    release=publish(database,a,brief)
+    different=publish(database,a,wrong_brief)
+    learner=a.post(ROOT+"/learners",json={"label":"Synthetic first learner","consent":True}).json()["id"]
+    sibling=a.post(ROOT+"/learners",json={"label":"Synthetic second learner","consent":True}).json()["id"]
+    foreign=b.post(ROOT+"/learners",json={"label":"Synthetic other family","consent":True}).json()["id"]
+    base=ROOT+"/learners/"
+    endpoint=base+learner+"/unit-classrooms"
+    selection={"manifest_id":manifest["id"],**release}
+    def rooms(client,lid,mid=manifest["id"]):
+        return client.get(base+lid+"/unit-classrooms",params={"manifest_id":mid})
+    assert rooms(a,learner).json()=={"rooms":[]}
+    assert rooms(b,foreign).status_code==404 and rooms(b,learner).status_code==404
+    # Two starts racing are serialized: only one ordinary room is created.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(a.post,endpoint,json=selection) for _ in range(2)]
+        results=[f.result() for f in futures]
+    assert sorted(r.status_code for r in results)==[201,409]
+    room=next(r.json() for r in results if r.status_code==201)
+    sid=room["session_id"];url="/api/classrooms/"+sid
+    response=a.post(url+"/events",json={"event_id":str(uuid4()),"step_id":"S04","activity_id":room["phase"],"kind":"continue"})
+    assert response.status_code==200,response.text
+    saved=response.json()
+    assert saved["phase"]!=room["phase"] and len(saved["evidence"])==1
+    listing=rooms(a,learner).json()["rooms"]
+    assert len(listing)==1 and listing[0]["session_id"]==sid and listing[0]["phase"]==saved["phase"]
+    assert rooms(a,sibling).json()=={"rooms":[]} and rooms(a,learner,wrong["id"]).json()=={"rooms":[]}
+    resume=endpoint+"/"+sid+"/resume"
+    assert a.post(resume,json={**selection,"version":999}).status_code==404
+    assert a.post(resume,json={**selection,"manifest_id":wrong["id"]}).status_code==409
+    assert a.post(base+sibling+"/unit-classrooms/"+sid+"/resume",json=selection).status_code==404
+    assert b.post(base+foreign+"/unit-classrooms/"+sid+"/resume",json=selection).status_code==404
+    with database.transaction() as db:
+        before=db.execute("SELECT browser_token_hash FROM classrooms WHERE session_id=%s",(sid,)).fetchone()["browser_token_hash"]
+        fid=db.execute("SELECT family_id FROM learners WHERE id=%s",(learner,)).fetchone()["family_id"]
+    path=revision_path(pupil["sha256"],fid)
+    path.unlink()
+    try:
+        assert rooms(a,learner).json()["rooms"][0]["status"]=="source_unavailable"
+        assert a.post(resume,json=selection).status_code==409
+    finally:path.write_bytes(original)
+    resumed=a.post(resume,json=selection)
+    assert resumed.status_code==200,resumed.text
+    assert resumed.json()==saved
+    with database.transaction() as db:
+        assert db.execute("SELECT browser_token_hash FROM classrooms WHERE session_id=%s",(sid,)).fetchone()["browser_token_hash"]!=before
+        assert db.execute("SELECT count(*) AS n FROM classrooms").fetchone()["n"]==1
+        db.execute("UPDATE classrooms SET expires_at=now()-interval '1 minute' WHERE session_id=%s",(sid,))
+    assert rooms(a,learner).json()=={"rooms":[]}
+    assert a.post(resume,json=selection).status_code==404
+    newer=a.post(endpoint,json=selection)
+    assert newer.status_code==201 and newer.json()["session_id"]!=sid
+    with database.transaction() as db:
+        db.execute("UPDATE classrooms SET phase='done' WHERE session_id=%s",(newer.json()["session_id"],))
+    assert rooms(a,learner).json()=={"rooms":[]}
+    assert a.post(endpoint+"/"+newer.json()["session_id"]+"/resume",json=selection).status_code==404
+    # A scheduled review retake is separate from regular unit continuation.
+    retake=a.post(endpoint,json=selection).json()["session_id"]
+    with database.transaction() as db:
+        db.execute("""INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at,retake_session_id)
+            VALUES (%s,%s,%s,1,now(),%s)""",(uuid4(),learner,newer.json()["session_id"],retake))
+    assert rooms(a,learner).json()=={"rooms":[]}
+    assert a.post(endpoint+"/"+retake+"/resume",json=selection).status_code==404
+    assert a.post(endpoint,json=selection).status_code==201

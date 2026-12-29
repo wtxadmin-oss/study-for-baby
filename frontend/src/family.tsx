@@ -95,10 +95,13 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
     try{await fn();}catch{setStatus('没有完成这次操作。请检查网络或重新登录。');}finally{setBusy(false);}
   }
   const opening=useRef<object|null>(null);
+  const [roomOpening,setRoomOpening]=useState(false);
+  const selectedRef=useRef(selected);selectedRef.current=selected;
   useEffect(()=>()=>{if(opening.current){opening.current=null;cancelFamilyGreeting();}},[]);
   async function open(path:string,body?:unknown){
     if(opening.current)return;
-    const token={};opening.current=token;
+    const token={};opening.current=token;setRoomOpening(true);
+    const owner=selectedRef.current;
     // Start the reusable audio element before the first await, while the actual
     // parent gesture is still active. Navigation stays in the same document.
     beginFamilyGreeting();
@@ -109,10 +112,11 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
     try {
       const room=await familyRequest<Classroom>(path,'POST',body);
       if(opening.current!==token)return;
+      if(selectedRef.current!==owner)throw new Error('Learner changed');
       opening.current=null;
       sessionStorage.setItem('study-for-baby-s04',room.session_id);onClassroom(room);
     } catch(error){if(opening.current===token){opening.current=null;cancelFamilyGreeting();throw error;}}
-    finally{document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',leave);}
+    finally{setRoomOpening(false);document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',leave);}
   }
   const path=learner?'family/learners/'+learner.id:'';
   async function moreReviews(completed:boolean,cursor:string){
@@ -161,7 +165,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
   </li>)}</ul>;
   return <main className="sfb-family">
     <header className="sfb-family-head"><div><span>STUDY FOR BABY</span><h1>家长管理端</h1><p>查看学习记录，安排下一次练习。</p></div>
-      <nav><a href="?">儿童课堂</a>{learners!==null&&<button className="secondary" disabled={busy} onClick={()=>void run(async()=>{
+      <nav><a href="?">儿童课堂</a>{learners!==null&&<button className="secondary" disabled={busy||roomOpening} onClick={()=>void run(async()=>{
         await familyRequest('family/login','DELETE');setLearners(null);setSelected('');setProgress(null);setPracticeRecovery(null);setAdding(false);setActiveTab('textbooks');
       })}>退出家长端</button>}</nav></header>
     {status&&<p className="sfb-alert" role="status">{status}</p>}
@@ -172,18 +176,19 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
       </form></section>:<>
       <div className="sfb-library-tabs" role="group" aria-label="家长工作区">
         {(Object.keys(familyTabs) as FamilyTab[]).map(tab=><button type="button" className="secondary" key={tab}
-          aria-pressed={tab===activeTab} onClick={()=>setActiveTab(tab)}>{familyTabs[tab]}</button>)}
+          aria-pressed={tab===activeTab} disabled={roomOpening} onClick={()=>setActiveTab(tab)}>{familyTabs[tab]}</button>)}
       </div>
       <div hidden={activeTab!=='textbooks'}><TextbookShelf learners={learners} learnerId={selected}
-        onLearner={setSelected} onCreateLearner={()=>{setActiveTab('learning');setAdding(true);}}
+        onLearner={id=>{if(!opening.current)setSelected(id);}} onCreateLearner={()=>{setActiveTab('learning');setAdding(true);}}
         onStart={async id=>{await open('family/learners/'+selected+'/classrooms',{course_id:id});}}
         onStartUnit={async(manifest_id,course_id,version)=>{await open('family/learners/'+selected+'/unit-classrooms',{manifest_id,course_id,version});}}
+        onResumeUnit={async(manifest_id,course_id,version,sid)=>{await open('family/learners/'+selected+'/unit-classrooms/'+sid+'/resume',{manifest_id,course_id,version});}}
         onPublished={load}/></div>
       <div hidden={activeTab!=='media'}>{activeTab==='media'&&<FamilyMedia/>}</div>
       <div hidden={activeTab!=='learning'}><div className="sfb-family-grid">
       <aside className="sfb-panel"><h2>学习档案</h2>
         {learners.length===0&&<p>还没有档案。用昵称创建即可。</p>}
-        <div className="sfb-profile-list">{learners.map(l=><button key={l.id} type="button" className="secondary" aria-pressed={l.id===selected} disabled={busy}
+        <div className="sfb-profile-list">{learners.map(l=><button key={l.id} type="button" className="secondary" aria-pressed={l.id===selected} disabled={busy||roomOpening}
           onClick={()=>{setSelected(l.id);setProgress(null);setPracticeRecovery(null);setStatus('');}}>{l.label}</button>)}</div>
         <button className="secondary" disabled={busy} onClick={()=>setAdding(v=>!v)}>{adding?'取消添加':'添加学习档案'}</button>
         {adding&&<form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{

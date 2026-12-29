@@ -82,8 +82,8 @@ try:
                 if job["status"]=="succeeded":break
                 time.sleep(.15)
             else:raise AssertionError(job)
-            published=ctx.request.post(base+"/authoring-jobs/"+job_id+"/approve").json()
-            learner=ctx.request.post(base+"/learners",data={"label":"Synthetic family","consent":True}).json()["id"]
+            learner=ctx.request.post(base+"/learners",data={"label":"A Synthetic family","consent":True}).json()["id"]
+            sibling=ctx.request.post(base+"/learners",data={"label":"B Synthetic family","consent":True}).json()["id"]
             page.reload()
             def search(q):
                 page.get_by_label("想找什么教材？").fill(q)
@@ -116,7 +116,19 @@ try:
             matches=result.get_by_role("region",name="本家庭匹配单元")
             expect(matches.get_by_role("heading",name="Power Up · 第二版 · Level 1 · Unit 2")).to_be_visible()
             expect(matches.get_by_text("Unit 1",exact=False)).to_have_count(0)
-            expect(matches.get_by_role("button",name="开始这一版课堂")).to_have_count(1)
+            expect(matches.get_by_role("button",name="开始这一版课堂")).to_have_count(0)
+            existing=matches.get_by_role("region",name="本单元已有备课")
+            expect(existing.get_by_text("等待家长确认",exact=True)).to_be_visible()
+            existing.get_by_role("button",name="查看这份已有备课").click()
+            focused=author.get_by_role("article",name="本次找到的已有备课")
+            expect(focused).to_be_focused()
+            expect(focused.get_by_text("预览课堂内容")).to_be_visible()
+            assert focused.locator("details").evaluate("(el)=>el.open")
+            focused.get_by_role("button",name="确认课程").click()
+            expect(matches.get_by_role("button",name="开始这一版课堂")).to_be_enabled()
+            expect(matches.get_by_role("region",name="本单元已有备课")).to_have_count(0)
+            published=ctx.request.get(base+"/courses").json()
+            published=next(r for r in published if r["course_id"]=="family-"+job_id.replace("-",""))
             # A selected exact manifest opens its paired editor, not another default unit.
             matches.get_by_role("button",name="用这份原书准备课堂").click()
             selected=page.get_by_role("region",name="已核对的单元来源")
@@ -125,15 +137,48 @@ try:
             assert len(ctx.request.get(base+"/authoring-jobs").json()["jobs"])==1
             expect(matches.get_by_label("搜索结果学习档案")).to_have_value(learner)
             assert not ctx.request.get(base+"/learners/"+learner+"/classrooms").json()["rooms"]
+            # Commit the start on the server but drop its response; the browser
+            # must read the actual room and offer explicit resume, never replay.
+            posted=[]
+            def lost(route):
+                if route.request.method!="POST":route.continue_();return
+                response=route.fetch()
+                assert response.status==201,response.text()
+                posted.append(response.json()["session_id"])
+                route.abort()
+            page.route("**/api/family/learners/"+learner+"/unit-classrooms",lost)
             matches.get_by_role("button",name="开始这一版课堂").click()
+            expect(matches.get_by_role("button",name="继续这一版课堂")).to_be_visible()
+            expect(matches.get_by_role("button",name="开始这一版课堂")).to_have_count(0)
+            assert len(posted)==1
+            page.unroute("**/api/family/learners/"+learner+"/unit-classrooms",lost)
+            # Switching learner must first load the sibling's own rooms.
+            matches.get_by_label("搜索结果学习档案").select_option(sibling)
+            expect(matches.get_by_role("button",name="开始这一版课堂")).to_be_enabled()
+            expect(matches.get_by_role("button",name="继续这一版课堂")).to_have_count(0)
+            matches.get_by_label("搜索结果学习档案").select_option(learner)
+            expect(matches.get_by_role("button",name="继续这一版课堂")).to_be_enabled()
+            matches.get_by_role("button",name="继续这一版课堂").click()
             expect(page.get_by_role("img",name="原书第 1 页")).to_be_visible()
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            assert sid==posted[0]
             room=ctx.request.get(origin+"/api/classrooms/"+sid).json()
             assert room["course"]["course_id"]==published["course_id"] and room["course"]["version"]==published["version"]
             assert room["evidence"]==[]
+            page.get_by_role("button",name="读完这一页，继续").click()
+            expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
+            page.get_by_role("link",name="家长端",exact=True).click()
+            result=search("Power Up 第二版 Level 1 Unit 2")
+            matches=result.get_by_role("region",name="本家庭匹配单元")
+            expect(matches.get_by_role("button",name="继续这一版课堂")).to_be_enabled()
+            matches.get_by_role("button",name="继续这一版课堂").click()
+            expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
+            assert page.evaluate("sessionStorage.getItem('study-for-baby-s04')")==sid
+            assert len(ctx.request.get(base+"/learners/"+learner+"/classrooms").json()["rooms"])==1
+            assert len(ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"])==1
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             browser.close()
-            print("PASS exact Unit 5 source warnings, no Unit 1 demo on request, exact syllabus topic selection, matching private Unit 2 manifest/editor, explicit same-family released course start on 390px")
+            print("PASS exact Unit 5 source warnings, exact unit draft focus/review, committed start response lost, learner switch, explicit resume and retained page/evidence at 390px")
 finally:
     if server:
         server.should_exit=True;thread.join(10)
