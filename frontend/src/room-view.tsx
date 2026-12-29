@@ -194,7 +194,7 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
       kind==='image'?<img key={attempt} src={source} alt="家庭原素材" style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}
         onLoad={e=>e.currentTarget.naturalWidth>0?setState('complete'):fail()} onError={fail}/>:<p>素材类型不可用。</p>}
     {cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label={transcript?"Momo 核对后的转写带读":"Momo 原字幕带读"} className="studio-current">
-      <h3>和 Momo 一起读这两句</h3>
+      <h3>和 Momo 一起读这 {cues.length} 段</h3>
       <p>{transcript?"家长听原音确认或校对后的离线转写。可定位对应时间并听 Momo 读，不代表已验证发音或画面。":"家长核对的原字幕。可定位到对应位置，或暂停视频听 Momo 读；字幕不代表已验证声音和画面。"}</p>
       {cues.map((cue,i)=><article key={cue.index} className={'caption-teaching-card'+(mediaTime>=cue.start_ms&&mediaTime<cue.end_ms?' is-current':'')}>
         <small>第 {i+1} 句 · {(cue.start_ms/1000).toFixed(3)}–{(cue.end_ms/1000).toFixed(3)} 秒</small>

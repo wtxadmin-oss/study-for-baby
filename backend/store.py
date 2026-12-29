@@ -222,8 +222,8 @@ class PostgreSQL:
             if activity.get("kind")=="media":
                 # Only the selected, reviewed cues, not the full text track
                 # or any answer key, are projected during the teaching phase.
-                caption_teaching=sorted((item["cue"] for item in caption_checks.values()),
-                                        key=lambda cue:(cue["start_ms"],cue["index"]))
+                from family_caption import teaching_cues
+                caption_teaching=teaching_cues(source)
             caption_source_missing=(row["phase"] in caption_checks and
                 not any(e["stage"]=="w-original-media" and e["result"]=="media_viewed" for e in evidence))
             if caption_source_missing:

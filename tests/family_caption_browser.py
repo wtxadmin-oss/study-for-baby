@@ -40,7 +40,8 @@ server=thread=None
 try:
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
-        clip=caption_fixture(tmp)
+        extended=os.getenv("SFB_MULTI_CAPTION_BROWSER")=="1"
+        clip=caption_fixture(tmp,extended=extended)
         media=tmp/"owned";media.mkdir()
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(media)
         db=PostgreSQL(dsn,schema);db.migrate()
@@ -77,12 +78,20 @@ try:
             panel.get_by_role("button",name="检查文字字幕轨").click()
             panel.get_by_label("选择原字幕轨").select_option("1")
             panel.get_by_role("button",name="提取完整字幕轨").click()
-            expect(panel.get_by_text("提取 2 条字幕",exact=False)).to_be_visible()
-            expect(panel.get_by_text("3.50 / 32.00 秒",exact=False)).to_be_visible()
+            expect(panel.get_by_text(f"提取 {5 if extended else 2} 条字幕",exact=False)).to_be_visible()
+            expect(panel.get_by_text(("9.50" if extended else "3.50")+" / 32.00 秒",exact=False)).to_be_visible()
             first=panel.get_by_role("group",name="理解检查（审核字幕依据）")
             second=panel.get_by_role("group",name="课后补充练习（不同字幕依据）")
             first.get_by_label("依据字幕").select_option("0")
-            second.get_by_label("依据字幕").select_option("1")
+            second.get_by_label("依据字幕").select_option("4" if extended else "1")
+            if extended:
+                panel.get_by_role("button",name="添加理解检查",exact=True).click()
+                group=panel.get_by_role("group",name="补充理解检查 2")
+                group.get_by_label("依据字幕").select_option("2")
+                expect(group.get_by_label("正确选项（必须在该字幕中）")).to_have_value("red")
+                panel.get_by_text("补充带读段落（不出题）",exact=True).click()
+                panel.get_by_label("选择补充带读段").select_option("1")
+                panel.get_by_role("button",name="加入带读",exact=True).click()
             expect(first.get_by_label("正确选项（必须在该字幕中）")).to_have_value("blue")
             expect(second.get_by_label("正确选项（必须在该字幕中）")).to_have_value("the green boat")
             page.wait_for_function("document.querySelector('video[aria-label=核对原视频]').readyState>=1")
@@ -90,7 +99,7 @@ try:
             assert panel.locator("video").evaluate("el=>el.currentTime")>=29.4
             assert panel.locator("video").evaluate("el=>el.paused")
             prepare=panel.get_by_role("button",name="准备字幕共学课堂");expect(prepare).to_be_disabled()
-            panel.get_by_label("我有权使用该素材，已核对字幕时间、原视频和两道题的答案。").check();prepare.click()
+            panel.get_by_label("我有权使用该素材，已逐段核对全部所选字幕、原视频时间和题目答案。" if extended else "我有权使用该素材，已核对字幕时间、原视频和两道题的答案。").check();prepare.click()
             expect(page.get_by_role("button",name="确认课程")).to_be_visible();click("确认课程")
             click("创建孩子的学习档案");page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic caption learner")
             page.get_by_label("我同意保留此档案的课堂事件和复习记录。").check();click("保存新档案")
@@ -108,9 +117,17 @@ try:
             click("听 Momo 读第 1 句")
             page.wait_for_function("captionSpeech.spoken.includes('This is a blue kite.')")
             assert video.evaluate("el=>el.paused")
-            click("定位第 2 句")
+            if extended:
+                expect(teaching).to_contain_text("The sun is shining.")
+                expect(teaching).to_contain_text("This is a red car.")
+                expect(teaching).not_to_contain_text("The secret word is garden.")
+                click("定位第 2 句")
+                assert video.evaluate("el=>el.paused&&Math.abs(el.currentTime-8)<.15")
+                click("听 Momo 读第 2 句")
+                page.wait_for_function("captionSpeech.spoken.includes('The sun is shining.')")
+            click("定位第 4 句" if extended else "定位第 2 句")
             assert video.evaluate("el=>el.paused&&Math.abs(el.currentTime-29.5)<.15")
-            click("听 Momo 读第 2 句")
+            click("听 Momo 读第 4 句" if extended else "听 Momo 读第 2 句")
             page.wait_for_function("captionSpeech.spoken.includes('Now find the green boat.')")
             # Restore the same pinned classroom and present the same cues;
             # nothing is recorded until the original media is completed.
@@ -130,15 +147,20 @@ try:
             page.wait_for_function("captionSpeech.spoken.includes('What color is the kite in the caption?')")
             click("选择red")
             expect(page.get_by_role("complementary",name="本题字幕依据")).to_contain_text("This is a blue kite.")
+            if extended:
+                expect(page.get_by_text("What color is the car in the caption?",exact=True)).to_be_visible()
+                expect(page.get_by_text("This is a red car.",exact=True)).to_have_count(0)
+                click("选择red")
+                expect(page.get_by_role("complementary",name="本题字幕依据")).to_contain_text("This is a red car.")
             expect(page.get_by_text("What does the caption ask you to find?",exact=True)).to_be_visible()
             page.reload()
-            expect(page.get_by_role("complementary",name="本题字幕依据")).to_contain_text("This is a blue kite.")
+            expect(page.get_by_role("complementary",name="本题字幕依据")).to_contain_text("This is a red car." if extended else "This is a blue kite.")
             click("选择the green boat")
             expect(page.get_by_role("complementary",name="本题字幕依据")).to_contain_text("29.500–31.000")
             expect(page.get_by_role("complementary",name="本题字幕依据")).to_contain_text("Now find the green boat.")
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             room=ctx.request.get(origin+"/api/classrooms/"+sid).json()
-            assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_other","exercise_correct"]
+            assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_other",*(["comprehension_correct"] if extended else []),"exercise_correct"]
             assert not any("/narration/" in url for url in requests)
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             # A second room with the same approved course but missing original
@@ -190,7 +212,7 @@ try:
             expect(page.get_by_text("这一步上次需要练习",exact=False)).to_be_visible()
             expect(page.get_by_role("button",name="和 Momo 回顾刚才的题")).to_have_count(0)
             click("选择red")
-            expect(page.get_by_text("What does the caption ask you to find?",exact=True)).to_be_visible()
+            expect(page.get_by_text("What color is the car in the caption?" if extended else "What does the caption ask you to find?",exact=True)).to_be_visible()
             offer=page.get_by_role("complementary",name="Momo 错题陪讲邀请")
             expect(offer).to_be_visible()
             assert page.get_by_text("Now find the green boat.",exact=True).count()==0
@@ -203,12 +225,12 @@ try:
             coaching=page.get_by_role("region",name="Momo 错题陪讲")
             expect(coaching).to_contain_text("This is a blue kite.")
             expect(coaching).to_contain_text("2.000–4.000")
-            expect(page.get_by_role("button",name="选择the green boat")).to_have_count(0)
+            expect(page.get_by_role("button",name="选择red" if extended else "选择the green boat")).to_have_count(0)
             click("听 Momo 读这一段")
             page.wait_for_function("captionSpeech.spoken.includes('This is a blue kite.')")
             assert ctx.request.get(review_url).json()==committed
             click("返回课堂（不计分）")
-            expect(page.get_by_role("button",name="选择the green boat")).to_be_visible()
+            expect(page.get_by_role("button",name="选择red" if extended else "选择the green boat")).to_be_visible()
             original.rename(held)
             try:
                 page.reload()
@@ -218,11 +240,14 @@ try:
                 held.rename(original)
             page.reload()
             expect(offer).to_be_visible()
+            if extended:
+                click("选择red")
+                expect(page.get_by_role("button",name="选择the green boat")).to_be_visible()
             click("选择the green boat")
             expect(page.get_by_role("link",name="回家长端查看学习记录")).to_be_visible()
             expect(offer).to_have_count(0)
             done=ctx.request.get(review_url).json()
-            assert [e["result"] for e in done["evidence"]]==["media_viewed","comprehension_other","exercise_correct"]
+            assert [e["result"] for e in done["evidence"]]==["media_viewed","comprehension_other",*(["comprehension_correct"] if extended else []),"exercise_correct"]
             assert not any("/narration/" in url for url in requests)
             browser.close()
             print("PASS 390px actual caption track selection, late cue seek, guardian review, pinned cue teaching/local speech, independent question concealment, timed feedback, restored evidence and missing-source unverified finish")

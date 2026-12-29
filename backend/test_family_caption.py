@@ -18,12 +18,14 @@ from authoring_queue import AuthoringQueue
 from family_media_analysis import analyze
 
 
-def caption_fixture(tmp_path):
+def caption_fixture(tmp_path,extended=False):
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         pytest.skip("FFmpeg / FFprobe required.")
     english=tmp_path/"en.vtt"
     french=tmp_path/"fr.vtt"
     english.write_text("WEBVTT\n\n00:02.000 --> 00:04.000\nThis is a blue kite.\n\n00:29.500 --> 00:31.000\nNow find the green boat.\n",encoding="utf8")
+    if extended:
+        english.write_text("WEBVTT\n\n00:02.000 --> 00:04.000\nThis is a blue kite.\n\n00:08.000 --> 00:10.000\nThe sun is shining.\n\n00:12.000 --> 00:14.000\nThis is a red car.\n\n00:20.000 --> 00:22.000\nThe secret word is garden.\n\n00:29.500 --> 00:31.000\nNow find the green boat.\n",encoding="utf8")
     french.write_text("WEBVTT\n\n00:02.000 --> 00:04.000\nBonjour.\n",encoding="utf8")
     source=tmp_path/"captions.webm"
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=c=red:s=160x120:r=5:d=32",

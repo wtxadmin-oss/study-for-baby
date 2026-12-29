@@ -32,6 +32,7 @@ family_narration.prepare_narration=forbidden
 from store import PostgreSQL
 from main import create_app
 from test_family_transcript import synthetic_speech,long_speech
+from test_timed_lesson import multi_speech
 from family_transcript import configuration
 assert configuration()
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
@@ -44,7 +45,8 @@ try:
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         selected=os.getenv("SFB_LONG_ASR_BROWSER")=="1"
-        speech=long_speech(tmp) if selected else synthetic_speech(tmp)
+        extended=os.getenv("SFB_MULTI_ASR_BROWSER")=="1"
+        speech=multi_speech(tmp) if extended else long_speech(tmp) if selected else synthetic_speech(tmp)
         storage=tmp/"media";storage.mkdir()
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(storage)
         db=PostgreSQL(dsn,schema);db.migrate()
@@ -87,24 +89,39 @@ try:
                 panel.get_by_role("button",name="本地转写所选原音片段").click()
             else:
                 panel.get_by_role("button",name="本地转写完整短音频").click()
-            expect(panel.get_by_text("离线模型生成 2 段候选转写",exact=False)).to_be_visible(timeout=120000)
+            expect(panel.get_by_text("离线模型生成",exact=False)).to_be_visible(timeout=120000)
+            if not extended:expect(panel.get_by_text("离线模型生成 2 段候选转写",exact=False)).to_be_visible()
             first=panel.get_by_role("group",name="理解检查（审核转写依据）")
             second=panel.get_by_role("group",name="课后补充练习（不同转写依据）")
-            first.get_by_label("依据转写").select_option("0")
-            second.get_by_label("依据转写").select_option("1")
+            def index(word):
+                option=first.locator("option").filter(has_text=word).first
+                expect(option).to_have_count(1)
+                return option.get_attribute("value")
+            first.get_by_label("依据转写").select_option(index("table") if extended else "0")
+            second.get_by_label("依据转写").select_option(index("chair") if extended else "1")
+            if extended:
+                panel.get_by_role("button",name="添加理解检查",exact=True).click()
+                group=panel.get_by_role("group",name="补充理解检查 2")
+                group.get_by_label("依据转写").select_option(index("window"))
+                expect(group.get_by_label("正确选项（必须在该语音转写中）")).to_have_value("window")
+                panel.get_by_text("补充带读段落（不出题）",exact=True).click()
+                panel.get_by_label("选择补充带读段").select_option(index("sun"))
+                click("加入带读")
+                panel.get_by_label("带读段落校对文字").fill("The sun is shining brightly!")
             expect(first.get_by_label("正确选项（必须在该语音转写中）")).to_have_value("table")
             expect(second.get_by_label("正确选项（必须在该语音转写中）")).to_have_value("chair")
-            expect(first).to_contain_text("the book is on the table")
-            expect(second).to_contain_text("the ball is under the chair")
+            expect(first).to_contain_text("the book is on the table",ignore_case=True)
+            expect(second).to_contain_text("the ball is under the chair",ignore_case=True)
             audio=panel.locator("audio")
             page.wait_for_function("document.querySelector('audio[aria-label=核对原音频]').readyState>=1")
             second.get_by_role("button",name="定位原音频段").click()
             assert audio.evaluate("el=>el.paused&&el.currentTime>"+str(99 if selected else 4))
             prepare=panel.get_by_role("button",name="准备转写共学课堂")
             expect(prepare).to_be_disabled()
-            approval=panel.get_by_label("我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。")
+            approval=panel.get_by_label("我有权使用该素材，已逐段听原音核对所有所选转写、时间和答案；校对后的文字用于编课。" if extended else "我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。")
             approval.check();expect(prepare).to_be_enabled()
-            first.get_by_label("听原音校对后的文字").fill("The book is on the table.")
+            corrected="The book is on the table!" if extended else "The book is on the table."
+            first.get_by_label("听原音校对后的文字").fill(corrected)
             expect(approval).not_to_be_checked();expect(prepare).to_be_disabled()
             expect(first.get_by_label("英语问题")).to_have_value("")
             first.get_by_label("英语问题").fill("Where is the book?")
@@ -116,18 +133,26 @@ try:
             page.get_by_text("预览课堂内容",exact=True).click()
             audit=page.get_by_role("region",name="已固定的转写校对记录")
             expect(audit).to_contain_text("家长已校对")
-            expect(audit).to_contain_text("模型原稿：the book is on the table")
-            expect(audit).to_contain_text("课堂使用：The book is on the table.")
+            expect(audit).to_contain_text("模型原稿：the book is on the table",ignore_case=True)
+            expect(audit).to_contain_text("课堂使用："+corrected)
+            if extended:
+                expect(audit).to_contain_text("The sun is shining brightly!")
+                expect(page.get_by_role("region",name="补充带读依据")).to_contain_text("The sun is shining brightly!")
             click("确认课程")
             click("创建孩子的学习档案");page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic ASR learner")
             page.get_by_label("我同意保留此档案的课堂事件和复习记录。").check();click("保存新档案")
             click("我的教材");click("开始上课")
             expect(page.get_by_role("heading",name="和 Momo 看原素材")).to_be_visible()
             teaching=page.get_by_role("region",name="Momo 核对后的转写带读")
-            expect(teaching).to_contain_text("The book is on the table.")
-            expect(teaching).to_contain_text("the ball is under the chair")
+            expect(teaching).to_contain_text(corrected)
+            expect(teaching).to_contain_text("the ball is under the chair",ignore_case=True)
+            if extended:
+                expect(teaching).to_contain_text("The sun is shining brightly!")
+                expect(teaching).to_contain_text("window")
+                click("听 Momo 读第 2 句")
+                page.wait_for_function("asrSpeech.spoken.includes('The sun is shining brightly!')")
             click("听 Momo 读第 1 句")
-            page.wait_for_function("asrSpeech.spoken.includes('The book is on the table.')")
+            page.wait_for_function("(text)=>asrSpeech.spoken.includes(text)",arg=corrected)
             audio=page.locator("audio[aria-label=家庭原素材]")
             assert audio.evaluate("el=>el.paused")
             if selected:
@@ -144,17 +169,21 @@ try:
             expect(teaching).to_have_count(0)
             expect(page.get_by_role("button",name="选择table")).to_be_visible()
             click("选择table")
-            expect(page.get_by_role("complementary",name="本题转写依据")).to_contain_text("The book is on the table.")
+            expect(page.get_by_role("complementary",name="本题转写依据")).to_contain_text(corrected)
+            if extended:
+                expect(page.get_by_role("button",name="选择window")).to_be_visible()
+                click("选择window")
+                expect(page.get_by_role("complementary",name="本题转写依据")).to_contain_text("window")
             click("选择chair")
-            expect(page.get_by_role("complementary",name="本题转写依据")).to_contain_text("the ball is under the chair")
+            expect(page.get_by_role("complementary",name="本题转写依据")).to_contain_text("the ball is under the chair",ignore_case=True)
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             room=ctx.request.get(origin+"/api/classrooms/"+sid).json()
-            assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_correct","exercise_correct"]
+            assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_correct",*(["comprehension_correct"] if extended else []),"exercise_correct"]
             assert room["timed_source_kind"]=="transcript" and "caption_teaching" not in room
             assert not any("/narration/" in url for url in requests)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
             browser.close()
-            print("PASS actual whisper.cpp CPU English recognition, 390px audio track/receipt/guardian review, original audio, two pinned cue cards, local speech, independent questions and source feedback")
+            print(f"PASS actual whisper.cpp CPU English recognition, 390px audio track/receipt/guardian review, original audio, {4 if extended else 2} pinned cue cards, local speech, independent questions and source feedback")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

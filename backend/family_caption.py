@@ -18,6 +18,8 @@ from family_media_analysis import _acquire, _input, _probe, _run, SLOT
 
 MAX_CUES = 200
 MAX_CHARS = 18000
+MAX_LESSON_CUES = 12
+MAX_EXTRA_CHECKS = 6
 Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 Short = Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=160)]
 TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
@@ -143,29 +145,45 @@ class Question(BaseModel):
         return self
 
 
-class CaptionBrief(BaseModel):
+class TimedLessonBrief(BaseModel):
+    """A bounded, ordered lesson built around explicitly reviewed source cues."""
     model_config=ConfigDict(extra="forbid")
+    understanding:Question
+    homework:Question
+    additional_checks:list[Question]=Field(default_factory=list,max_length=MAX_EXTRA_CHECKS)
+    additional_teaching_cues:list[Annotated[int,Field(strict=True,ge=0,lt=MAX_CUES)]]=Field(default_factory=list,max_length=MAX_LESSON_CUES-2)
+    confirm_reviewed:Literal[True]
+
+    def questions(self):
+        return [("w-caption-check",self.understanding),
+            *((f"w-caption-check-{i}",q) for i,q in enumerate(self.additional_checks,1)),
+            ("w-caption-homework",self.homework)]
+
+    def selected_indexes(self):
+        return [q.cue_index for _,q in self.questions()]+self.additional_teaching_cues
+
+    @model_validator(mode="after")
+    def distinct(self):
+        questions=[q for _,q in self.questions()]
+        indexes=self.selected_indexes()
+        if (len(indexes)>MAX_LESSON_CUES or len(set(indexes))!=len(indexes)
+                or len({q.question.casefold() for q in questions})!=len(questions)):
+            raise ValueError("Choose distinct reviewed cues and questions, at most 12 cues per lesson.")
+        return self
+
+
+class CaptionBrief(TimedLessonBrief):
     request_id:UUID
     media_sha:Digest
     track:int=Field(ge=0,le=7)
     track_sha:Digest
-    understanding:Question
-    homework:Question
-    confirm_reviewed:Literal[True]
-
-    @model_validator(mode="after")
-    def distinct(self):
-        if (self.understanding.cue_index==self.homework.cue_index
-                or self.understanding.question.casefold()==self.homework.question.casefold()):
-            raise ValueError("Choose two distinct reviewed caption spans and questions.")
-        return self
 
 
 def reviewed_checks(brief,track):
     if brief.track_sha!=track["track_sha"]:
         raise HTTPException(409,"Caption revision changed; review again.")
     checks={}
-    for step,question in (("w-caption-check",brief.understanding),("w-caption-homework",brief.homework)):
+    for step,question in brief.questions():
         if question.cue_index>=len(track["cues"]):
             raise HTTPException(422,"Choose a caption that exists.")
         cue=track["cues"][question.cue_index]
@@ -173,6 +191,23 @@ def reviewed_checks(brief,track):
             raise HTTPException(422,"The correct choice must occur in the selected caption and the alternate must not.")
         checks[step]={"question":question.model_dump(mode="json"),"cue":cue,"review_status":"guardian_reviewed"}
     return checks
+
+
+def reviewed_extra_teaching(brief,track):
+    # Only timings and text from the selected source track/signed draft.
+    cues={cue["index"]:cue for cue in track["cues"]}
+    if not set(brief.additional_teaching_cues)<=cues.keys():
+        raise HTTPException(422,"Choose an existing source cue for teaching.")
+    return [cues[i] for i in brief.additional_teaching_cues]
+
+
+def teaching_cues(source):
+    checks=timed_checks(source)
+    added=source.get("extra_teaching_cues",[])
+    cues=[item["cue"] for item in checks.values()]+added
+    if len(cues)>MAX_LESSON_CUES or len({cue["index"] for cue in cues})!=len(cues):
+        raise HTTPException(422,"Invalid fixed teaching cues.")
+    return sorted(cues,key=lambda cue:(cue["start_ms"],cue["index"]))
 
 
 def timed_checks(source):
@@ -188,11 +223,21 @@ def prepare_caption(request):
     opts=[{"id":"one","label":"A","asset_id":"school-book"},{"id":"two","label":"B","asset_id":"open-book"}]
     workflow=[{"id":"w-original-media","kind":"media","prompt":"Let's look at or listen to your material.",
                "media_kind":source["mime"].split("/")[0],"media_sha":source["media_sha"],"teacher_action":"show"}]
-    for step,kind in (("w-caption-check","comprehension"),("w-caption-homework","exercise")):
+    extra_count=len(checks)-2
+    if not 0<=extra_count<=MAX_EXTRA_CHECKS or set(checks)!={"w-caption-check","w-caption-homework",*(f"w-caption-check-{i}" for i in range(1,extra_count+1))}:
+        raise HTTPException(422,"Invalid fixed timed questions.")
+    teaching_cues(source)
+    # Primary and additional comprehension checks follow the source timeline;
+    # homework remains last. The old two-question workflow is unchanged.
+    comprehension=sorted((s for s in checks if s!="w-caption-homework"),
+        key=lambda step:(checks[step]["cue"]["start_ms"],checks[step]["cue"]["index"]))
+    order=[*comprehension,"w-caption-homework"]
+    for i,step in enumerate(order):
+        kind="exercise" if step=="w-caption-homework" else "comprehension"
         question=Question.model_validate(checks[step]["question"])
         choices=[{"id":"choice-a","label":question.correct,"asset_id":"school-book"},
                  {"id":"choice-b","label":question.alternate,"asset_id":"open-book"}]
-        if kind=="exercise":choices.reverse()
+        if kind=="exercise" or i%2:choices.reverse()
         workflow.append({"id":step,"kind":kind,"prompt":question.question,"options":choices,
             "correct_option_id":"choice-a","teacher_action":"listen",
             "feedback_correct":"That's right!","feedback_other":"Let's review the text again."})
@@ -205,7 +250,7 @@ def prepare_caption(request):
     # No drafting provider or narration preparation call; exact private text
     # stays in the family's local source snapshot and local-device speech.
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":request["target"],
-            "mode":"template","voice_ready":0,"voice_total":2,"checks_kind":"reviewed local ASR draft; supplemental checks" if transcript else "reviewed caption text; supplemental checks"}
+            "mode":"template","voice_ready":0,"voice_total":len(checks),"checks_kind":"reviewed local ASR draft; supplemental checks" if transcript else "reviewed caption text; supplemental checks"}
 
 
 def install_family_captions(router,database,guardian):
@@ -237,11 +282,13 @@ def install_family_captions(router,database,guardian):
             track=extract_track(path,row["mime"],brief.track)
             checked_media(fid,row,digest)
             checks=reviewed_checks(brief,track)
+            extra=reviewed_extra_teaching(brief,track)
             source=media_snapshot(row)
             source.update(media_sha=digest,media_owner=str(fid),caption_track=track["track"],
                 caption_track_sha=track["track_sha"],caption_checks=checks,
                 caption_covered_ms=track["caption_covered_ms"],duration_ms=track["duration_ms"],
                 topic="Reviewed caption text practice",summary="Selected reviewed subtitle spans; no speech or visual interpretation.")
+            if extra:source["extra_teaching_cues"]=extra
             source["sha256"]=_canonical({key:value for key,value in source.items() if key!="sha256"})
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,
             "target":"caption-reading","source":source,"mode":"template"},fid)

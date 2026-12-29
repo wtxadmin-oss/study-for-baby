@@ -23,7 +23,7 @@ from fastapi import Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from authoring_queue import AuthoringQueue
-from family_caption import CaptionBrief, MAX_CHARS, MAX_CUES, Question, _canonical, reviewed_checks, suggest
+from family_caption import TimedLessonBrief,MAX_LESSON_CUES,reviewed_extra_teaching,CaptionBrief, MAX_CHARS, MAX_CUES, Question, _canonical, reviewed_checks, suggest
 from family_media_analysis import _acquire, _input, _probe, _run, SLOT, MAX_SECONDS
 
 MAX_ASR_SECONDS=90
@@ -269,23 +269,16 @@ class ReviewedCueText(BaseModel):
         return self
 
 
-class TranscriptBrief(BaseModel):
-    model_config=ConfigDict(extra="forbid")
+class TranscriptBrief(TimedLessonBrief):
     request_id:UUID
     receipt:str=Field(min_length=20,max_length=MAX_RECEIPT,pattern=r"^[A-Za-z0-9_-]+$")
-    understanding:Question
-    homework:Question
-    confirm_reviewed:Literal[True]
-    corrections:list[ReviewedCueText]=Field(default_factory=list,max_length=2)
+    corrections:list[ReviewedCueText]=Field(default_factory=list,max_length=MAX_LESSON_CUES)
 
     @model_validator(mode="after")
-    def distinct(self):
-        if (self.understanding.cue_index==self.homework.cue_index
-                or self.understanding.question.casefold()==self.homework.question.casefold()):
-            raise ValueError("Choose two distinct reviewed transcript spans and questions.")
+    def selected_corrections(self):
         indexes=[item.cue_index for item in self.corrections]
-        if len(set(indexes))!=len(indexes) or not set(indexes)<={self.understanding.cue_index,self.homework.cue_index}:
-            raise ValueError("Only the two selected transcript spans can be corrected.")
+        if len(set(indexes))!=len(indexes) or not set(indexes)<=set(self.selected_indexes()):
+            raise ValueError("Only selected transcript spans can be corrected.")
         return self
 
 
@@ -299,14 +292,18 @@ def reviewed_transcript(brief,draft,digest):
     track={**draft,"cues":[{**cue,"text":replacement.get(cue["index"],cue["text"])}
                            for cue in draft["cues"]]}
     validated=CaptionBrief(request_id=brief.request_id,media_sha=digest,track=draft["track"]["index"],
-        track_sha=draft["track_sha"],understanding=brief.understanding,homework=brief.homework,confirm_reviewed=True)
+        track_sha=draft["track_sha"],understanding=brief.understanding,homework=brief.homework,
+        additional_checks=brief.additional_checks,additional_teaching_cues=brief.additional_teaching_cues,confirm_reviewed=True)
     checks=reviewed_checks(validated,track)
+    extra=reviewed_extra_teaching(validated,track)
     # Preserve the exact recognizer result in the private immutable source;
     # learner projection reads only check["cue"], never the audit record.
     audit={step:{"original":original[check["cue"]["index"]],
                  "reviewed":check["cue"],"status":"guardian_corrected" if
                  original[check["cue"]["index"]]["text"]!=check["cue"]["text"] else "guardian_confirmed"}
            for step,check in checks.items()}
+    audit.update({f"cue-{cue['index']}":{"original":original[cue["index"]],"reviewed":cue,
+        "status":"guardian_corrected" if original[cue["index"]]["text"]!=cue["text"] else "guardian_confirmed"} for cue in extra})
     return checks,audit
 
 
@@ -364,11 +361,13 @@ def install_family_transcripts(router,database,guardian):
                 transcript_track_sha=draft["track_sha"],transcript_engine=draft["engine"],transcript_checks=checks,
                 transcript_review_audit=audit,
                 duration_ms=draft["duration_ms"],topic="Reviewed local speech transcript practice",
-                summary="Two selected guardian-reviewed speech texts; original recognizer output retained; approximate timestamps.")
+                summary=("Selected guardian-reviewed speech texts; original recognizer output retained; approximate timestamps." if brief.additional_checks or brief.additional_teaching_cues else "Two selected guardian-reviewed speech texts; original recognizer output retained; approximate timestamps."))
+            if brief.additional_teaching_cues:
+                source["extra_teaching_cues"]=[audit[f"cue-{i}"]["reviewed"] for i in brief.additional_teaching_cues]
             if "selected_window" in draft:
                 source["transcript_window"]=draft["selected_window"]
                 source["topic"]="Reviewed selected source segment"
-                source["summary"]="Selected time window only; two guardian-reviewed speech texts; approximate timestamps."
+                source["summary"]=("Selected time window only; guardian-reviewed speech texts; approximate timestamps." if brief.additional_checks or brief.additional_teaching_cues else "Selected time window only; two guardian-reviewed speech texts; approximate timestamps.")
             source["sha256"]=_canonical({k:v for k,v in source.items() if k!="sha256"})
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,
             "target":"transcript-reading","source":source,"mode":"template"},fid)
