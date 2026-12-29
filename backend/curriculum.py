@@ -68,11 +68,13 @@ VisionTarget = Literal["ball", "book", "cup", "bottle", "teddy-bear"]
 
 class WorkflowStep(Activity):
     id: WorkflowID
-    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening", "reading", "comprehension", "exercise", "media"]
-    reader_id: Literal["i-like-to-read", "family-pdf"] | None = None
+    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening", "reading", "comprehension", "exercise", "media", "workbook"]
+    reader_id: Literal["i-like-to-read", "family-pdf", "family-workbook"] | None = None
     reader_page: int | None = Field(default=None,ge=1,le=40)
     reader_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     reader_text: str | None = Field(default=None,min_length=1,max_length=1800)
+    workbook_hint: Label | None = None
+    printed_page: int | None = Field(default=None,ge=1,le=9999)
     media_kind: Literal["image","audio","video"] | None = None
     media_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     review_source_step: WorkflowID | None = None
@@ -99,10 +101,19 @@ class WorkflowStep(Activity):
                 raise ValueError("Reading requires an immutable original page reference.")
             if self.reader_id=="i-like-to-read" and (not 2<=self.reader_page<=9 or self.reader_text is not None):
                 raise ValueError("Invalid registered reader page.")
+            if self.reader_id=="family-workbook":
+                raise ValueError("Workbook is not a reading activity.")
             if self.reader_id=="family-pdf" and not self.reader_text:
                 raise ValueError("Private reading requires verified local page text.")
+        elif self.kind=="workbook":
+            if (self.reader_id!="family-workbook" or not self.reader_page or not self.reader_sha
+                    or not self.workbook_hint or self.reader_text is not None or self.competency_id
+                    or self.asset_id or self.audio_asset_id):
+                raise ValueError("Workbook companion requires its own immutable page and reviewed hint, without scoring.")
         elif self.reader_id or self.reader_page or self.reader_sha or self.reader_text:
-            raise ValueError("Only reading activities can reference an original page.")
+            raise ValueError("Only reading and workbook activities can reference an original page.")
+        if self.kind!="workbook" and (self.workbook_hint or self.printed_page is not None):
+            raise ValueError("Only workbook activities have workbook metadata.")
         if self.kind=="media":
             if not self.media_kind or not self.media_sha or self.asset_id or self.audio_asset_id or self.competency_id:
                 raise ValueError("Family media requires an exact private source and no scored competency.")
@@ -149,6 +160,10 @@ class Draft(BaseModel):
             # Preserve the existing general workflow ceiling. Only a complete
             # contiguous private reading unit may exceed it.
             private=[s for s in self.workflow if s.reader_id=="family-pdf"]
+            workbooks=[s for s in self.workflow if s.kind=="workbook"]
+            if workbooks and (not private or len(workbooks)!=1 or self.workflow[-1]!=workbooks[0]
+                              or workbooks[0].reader_sha==private[0].reader_sha):
+                raise ValueError("One distinct workbook page must follow the private reading unit.")
             if private:
                 pages=[s.reader_page for s in private]
                 if ([s.reader_id for s in self.workflow if s.kind=="reading"]!=["family-pdf"]*len(private)
@@ -156,7 +171,7 @@ class Draft(BaseModel):
                         or pages!=list(range(pages[0],pages[-1]+1))
                         or len(self.workflow)!=len(private)+2
                         or sum(s.kind=="comprehension" for s in self.workflow)!=1
-                        or self.workflow[-1].kind!="exercise"
+                        or self.workflow[-1].kind not in {"exercise","workbook"}
                         or any(s.on_correct or s.on_other or s.on_skip for s in self.workflow)):
                     raise ValueError("Private reader must cover its complete ordered unit, one understanding check and final exercise.")
             elif len(self.workflow)>16:
@@ -276,6 +291,7 @@ def activity_view(draft, phase):
                     "audio_asset_id":step.audio_asset_id,"teacher_action":step.teacher_action or "listen"}
         return step.model_dump(mode="json", exclude={"correct_option_id","on_correct","on_other","on_skip",
             "feedback_correct","feedback_other","feedback_skip","feedback_completed","competency_id","review_source_step"}
+            | ({"workbook_hint","printed_page"} if step.kind!="workbook" else set())
             | ({"teacher_note"} if step.review_source_step else set()))
     if phase in LISTENING_PHASES:
         activity = draft.activities["listening"]
@@ -288,7 +304,7 @@ def activity_view(draft, phase):
 
 def validate_course_template(course_id, draft):
     # Only legacy My Toys owns a camera template. Any other valid ID can publish a picture snapshot.
-    if any(step.kind=="media" for step in draft.workflow or []) and not course_id.startswith("family-"):
+    if any(step.kind in {"media","workbook"} for step in draft.workflow or []) and not course_id.startswith("family-"):
         raise HTTPException(422,"Private media is restricted to a family course.")
     if (course_id != "my-toys") != (draft.flow == "picture"):
         raise HTTPException(422, "The requested template does not belong to this course.")

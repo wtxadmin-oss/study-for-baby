@@ -55,6 +55,14 @@ try:
             browser = pw.chromium.launch(executable_path=os.environ["SFB_CHROME"], headless=True)
             ctx = browser.new_context(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
             ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+            ctx.add_init_script("""(() => {
+              window.workbookSpeech=[];
+              window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
+              Object.defineProperty(window,'speechSynthesis',{value:{
+                getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},
+                speak(line){window.workbookSpeech.push(line.text);line.onstart?.();setTimeout(()=>line.onend?.(),10);}
+              }});
+            })()""")
             key = ctx.request.post(origin+"/api/studio/families",
                                    headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
             page = ctx.new_page()
@@ -71,7 +79,7 @@ try:
                 return r.json()
             pupil = upload("Synthetic pupil", ["Cover","Introduction","Unit 1 Our new school","A blue door."])
             wrong = upload("Synthetic unit five", ["Unit 5 Happy birthday","Five balloons."])
-            workbook = upload("Synthetic unit one workbook", ["1 Our new school","Find the blue door."])
+            workbook = upload("Synthetic unit one workbook", ["1 Our new school","Practice","More practice","2 Draw a door."])
             page.get_by_label("课程来源").select_option("reader")
             page.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
             panel = page.locator('details[aria-label="单元原书与练习册配对"]')
@@ -103,12 +111,87 @@ try:
             panel.get_by_role("button",name="核验固定版本").click()
             expect(panel.get_by_text("两个固定版本均可用",exact=False)).to_be_visible()
             original = next(Path(tmp).rglob(workbook["sha256"]+".pdf"))
+            original_bytes=original.read_bytes()
             original.unlink()
             panel.get_by_role("button",name="核验固定版本").click()
             expect(panel.get_by_text("配套练习册 · 原文件缺失，未验证",exact=True)).to_be_visible()
             expect(panel.get_by_text("学生用书 · 固定版本可用",exact=True)).to_be_visible()
             assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
-            print("PASS actual 390px paired-source selection, wrong-unit ISBN rejection, physical/printed page mapping, immutable reload, component-specific unavailable state.")
+            original.write_bytes(original_bytes)
+            panel.get_by_role("button",name="核验固定版本").click()
+            companion=panel.get_by_role("form",name="原书与原练习册课堂")
+            expect(companion).to_be_visible()
+            for label,value in [
+                ("本次原页学习目标","Learn a classroom object."),
+                ("理解题 PDF 页码","4"),
+                ("理解题英语问题","What color is the door?"),
+                ("理解题正确选项","Blue"),
+                ("理解题其他选项","Red"),
+                ("理解题原页证据","blue door"),
+                ("练习册 PDF 页码","4"),
+                ("该题印刷页码（如有）","9"),
+                ("原题编号与短语（从该页复制）","2 Draw a door."),
+                ("Momo 的一条英语提示（家长核对）","Think about its shape.")]:
+                companion.get_by_label(label,exact=True).fill(value)
+            companion.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            companion.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
+            companion.get_by_role("button",name="准备原书与练习册课堂").click()
+            confirm=page.get_by_role("button",name="确认课程",exact=True)
+            expect(confirm).to_be_visible(timeout=20000)
+            confirm.click()
+            expect(page.get_by_role("button",name="创建孩子的学习档案",exact=True)).to_be_visible()
+            # Add a disposable learner via the real guardian endpoint then refresh.
+            learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic learner","consent":True}).json()["id"]
+            page.reload()
+            page.get_by_role("button",name="开始上课",exact=True).click()
+            page.get_by_role("button",name="读完这一页，继续").click()
+            expect(page.get_by_role("img",name="原书第 4 页")).to_be_visible()
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            pupil_page=ctx.request.get(origin+"/api/classrooms/"+sid+"/reader-page/4").body()
+            page.get_by_role("button",name="读完这一页，继续").click()
+            page.get_by_role("button",name="选择Blue",exact=True).click()
+            expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
+            assert ctx.request.get(origin+"/api/classrooms/"+sid+"/workbook-page/4").body()!=pupil_page
+            assert ctx.request.get(origin+"/api/classrooms/"+sid+"/reader-page/4").status==404
+            companion=page.get_by_role("region",name="原练习册陪伴")
+            companion.get_by_text("需要 Momo 的提示？",exact=True).click()
+            expect(companion.get_by_text("Think about its shape.",exact=True)).to_be_visible()
+            companion.get_by_role("button",name="听 Momo 提示",exact=True).click()
+            page.wait_for_function("workbookSpeech.includes('Think about its shape.')")
+            page.reload()
+            expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
+            expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_enabled()
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("原练习册 · 已尝试（本人报告，未评分）",exact=True)).to_be_visible()
+            final=ctx.request.get(origin+"/api/classrooms/"+sid).json()
+            assert final["evidence"][-2:]==[{"stage":"w-understanding","result":"comprehension_correct"},
+                {"stage":"w-workbook","result":"workbook_attempted"}]
+            progress=ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()
+            assert len(progress["reviews"])==2
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            # The next original classroom retains the genuine reading check if
+            # the workbook source disappears before the separate paper activity.
+            new_room=ctx.request.post(origin+"/api/family/learners/"+learner+"/classrooms",
+                                      data={"course_id":final["course"]["course_id"]}).json()
+            page.goto(origin+"/?mode=family")
+            page.evaluate("(sid)=>sessionStorage.setItem('study-for-baby-s04',sid)",new_room["session_id"])
+            page.goto(origin+"/")
+            page.get_by_role("button",name="读完这一页，继续").click()
+            page.get_by_role("button",name="读完这一页，继续").click()
+            page.get_by_role("button",name="选择Red",exact=True).click()
+            expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
+            original.unlink()
+            page.reload()
+            expect(page.get_by_role("alert").filter(has_text="原练习册页面暂不可用")).to_be_visible()
+            expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_disabled()
+            page.get_by_role("button",name="跳过或无法打开（未验证）").click()
+            expect(page.get_by_text("原练习册跳过或不可用（未验证）",exact=True)).to_be_visible()
+            skipped=ctx.request.get(origin+"/api/classrooms/"+new_room["session_id"]).json()
+            assert skipped["evidence"][-2:]==[{"stage":"w-understanding","result":"comprehension_other"},
+                {"stage":"w-workbook","result":"workbook_unavailable"}]
+            assert len(ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"])==4
+            original.write_bytes(original_bytes)
+            print("PASS actual 390px paired-source selection, wrong unit rejection, separate workbook authoring, pinned same physical page, local hint/reload, ungraded attempt and missing source.")
             browser.close()
 finally:
     if server:

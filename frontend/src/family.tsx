@@ -10,10 +10,10 @@ type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean};
 type Catalog={course_id:string;title:string;version:number};
-type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;resumable:boolean;scored_completion?:boolean};
+type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;resumable:boolean;scored_completion?:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
-type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
+type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
 type ReviewPage={reviews:Review[];next:string|null};
 type Progress={competencies:Competency[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null};
@@ -119,6 +119,8 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
     <small>计划时间 {new Date(r.due_at).toLocaleString()}</small>
     {r.status==='completed'&&<div><small>{r.completed_at?'实际完成 '+new Date(r.completed_at).toLocaleString():'实际完成时间未记录'}</small></div>}
     {r.status==='ended_unverified'&&<div><small>{r.ended_at?'实际结束 '+new Date(r.ended_at).toLocaleString():'实际结束时间未记录'} · 不计为已完成复习</small></div>}
+    {r.terminal_result==='workbook_unavailable'&&<p>原练习册未验证；已有阅读理解证据仍保留。</p>}
+    {r.terminal_result==='workbook_attempted'&&<p>原练习册已尝试，未评分。</p>}
     {r.status==='started'&&r.started_at&&<div><small>实际开始 {new Date(r.started_at).toLocaleString()}</small></div>}
     </div>
     {r.status==='started'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id+'/resume'))}>继续复习</button>}
@@ -181,7 +183,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
           </section>
           <section className="sfb-panel"><h2>最近课堂</h2>
             {recent?.id===selected&&recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
-              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?(r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
+              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?(r.result==='workbook_unavailable'?'已结束 · 原练习册未验证':r.result==='workbook_attempted'?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
               {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
             </article>):<p>还没有课堂记录。</p>}
           </section>

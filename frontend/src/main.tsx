@@ -71,7 +71,7 @@ const captions: Record<string,string> = {
 function Takeaways({room}: {room: Classroom}) {
   const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
   if(workflowEvidence.length){
-    const description:Record<string,string>={reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    const description:Record<string,string>={workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
     return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       {room.caption_course&&workflowEvidence.some(e=>e.result==='media_unavailable'||e.result==='caption_unverified')&&
@@ -234,7 +234,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     if (!room || sending.current) return;
     // An unreadable original page must not create a reading_viewed event.
     // Preserve an already sent event's idempotent retry after a lost response.
-    if(!pending.current&&kind==='continue'&&room.activity?.kind==='reading'&&!originalPageReady)return;
+    if(!pending.current&&((kind==='continue'&&room.activity?.kind==='reading')||(kind==='workbook_attempt'&&room.activity?.kind==='workbook'))&&!originalPageReady)return;
     sending.current = true;
     stopPlayback();
     stopCamera(); setCamera(false); setBusy(true); setStatus('');
@@ -484,6 +484,18 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         </>}
         {room.activity?.kind === 'demo' && room.phase !== 'demo' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
         {room.activity?.kind === 'reading' && !pending.current && <button disabled={busy||!originalPageReady} onClick={()=>record('continue')}>读完这一页，继续</button>}
+        {room.activity?.kind==='workbook'&&!pending.current&&<section className="studio-current" aria-label="原练习册陪伴">
+          <p>找到原练习册上的这道题，在书上或纸上做。Momo 陪着你；本次不自动评分。</p>
+          {originalPageReady&&room.activity.workbook_hint&&<details key={room.session_id+':'+room.phase}><summary>需要 Momo 的提示？</summary>
+            <p lang="en">{room.activity.workbook_hint}</p>
+            <button className="secondary" disabled={busy} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
+          </details>}
+          <div className="actions">
+            <button disabled={busy||!originalPageReady} onClick={()=>record('workbook_attempt')}>我尝试了（未评分）</button>
+            <button className="secondary" disabled={busy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
+          </div>
+        </section>}
+        {room.workbook_course&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
         {!room.caption_source_missing&&room.activity?.kind === 'exercise'&&<p>课后练习 · 根据故事回答</p>}
         {!room.caption_source_missing&&room.activity?.kind === 'comprehension'&&<p>理解检查 · 想一想刚才读过的内容</p>}
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&

@@ -47,8 +47,9 @@ function LessonImage({room,id,editorKey}: {room:Classroom;id:string;editorKey?:s
   return src ? <img src={src} alt="" style={{maxWidth:'100%',maxHeight:'14rem',objectFit:'contain'}}/> : <span>素材预览暂不可用</span>;
 }
 export function readerPageUrl(room:Classroom) {
-  return room.activity?.kind==='reading'&&room.activity.reader_page
-    ? '/api/classrooms/'+encodeURIComponent(room.session_id)+'/reader-page/'+room.activity.reader_page : null;
+  const kind=room.activity?.kind;
+  return (kind==='reading'||kind==='workbook')&&room.activity?.reader_page
+    ? '/api/classrooms/'+encodeURIComponent(room.session_id)+(kind==='workbook'?'/workbook-page/':'/reader-page/')+room.activity.reader_page : null;
 }
 
 export function readerPageIdentity(room:Classroom) {
@@ -62,15 +63,16 @@ function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onRea
   const fail=()=>{setState('failed');onReaderReady?.(null);};
   const retry=()=>{onReaderReady?.(null);setState('loading');setAttempt(n=>n+1);};
   const page=room.activity!.reader_page;
+  const workbook=room.activity?.kind==="workbook",label=workbook?"原练习册":"原书";
   return <figure style={{margin:'12px 0',width:'100%'}}>
     <img key={attempt} style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
-      src={attempt?src+'?retry='+attempt:src} alt={'原书第 '+page+' 页'}
+      src={attempt?src+'?retry='+attempt:src} alt={label+'第 '+page+' 页'}
       onLoad={e=>{if(e.currentTarget.naturalWidth>0){setState('ready');onReaderReady?.(readerPageIdentity(room));}else fail();}}
       onError={fail}/>
-    <figcaption>原书第 {page} 页 {room.activity?.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>
-    {state==='loading'&&<p role="status">正在加载原书页面…</p>}
-    {state==='failed'&&<div role="alert"><p>原书页面暂不可用。请重试，或返回家长端恢复原文件；不会记录为已阅读。</p>
-      <button className="secondary" onClick={retry}>重试加载原书页</button></div>}
+    <figcaption>{label}第 {page} 页 {workbook&&room.activity?.printed_page!=null&&<span>（印刷页 {room.activity.printed_page}）</span>} {room.activity?.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>
+    {state==='loading'&&<p role="status">正在加载{label}页面…</p>}
+    {state==='failed'&&<div role="alert"><p>{label}页面暂不可用。请重试，或返回家长端恢复原文件；{workbook?"不会记录为已尝试。":"不会记录为已阅读。"}</p>
+      <button className="secondary" onClick={retry}>重试加载{label}页</button></div>}
     {room.activity?.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}
   </figure>;
 }

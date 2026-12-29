@@ -14,7 +14,8 @@ class Attempt(BaseModel):
     step_id: Literal["S04"] | None = None
     activity_id: ActivityID | WorkflowID | None = None
     kind: Literal["vision", "picture", "camera_unavailable", "timeout", "continue", "transfer",
-                  "audio_played", "audio_fallback", "listening", "practice_done", "practice_skip", "media_skip"]
+                  "audio_played", "audio_fallback", "listening", "practice_done", "practice_skip", "media_skip",
+                  "workbook_attempt", "workbook_skip", "comprehension_skip"]
     choice: OptionID | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
     source: Literal["local","cloud"] | None = None
@@ -75,6 +76,13 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                     else:
                         raise HTTPException(409,"This question has no verified source observation.")
                     return "done","caption_unverified"
+                elif step.kind=="workbook" and event.kind in {"workbook_attempt","workbook_skip"}:
+                    _no_answer(event)
+                    result="workbook_attempted" if event.kind=="workbook_attempt" else "workbook_unavailable"
+                elif (step.kind=="comprehension" and event.kind=="comprehension_skip"
+                      and draft.workflow[-1].kind=="workbook"):
+                    _no_answer(event)
+                    result="comprehension_unverified"
                 elif step.kind == "reading" and event.kind == "continue":
                     _no_answer(event)
                     result="reading_viewed"

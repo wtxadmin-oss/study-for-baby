@@ -40,7 +40,7 @@ function SourceFields({label,value,readers,onChange,busy}:{label:string;value:Co
   </fieldset>;
 }
 
-export function UnitSources({readers}:{readers:Reader[]}){
+export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Promise<void>}){
   const [number,setNumber]=useState(1),[title,setTitle]=useState('Our new school');
   const [reading,setReading]=useState<Component>(()=>initial('9781009810029'));
   const [workbook,setWorkbook]=useState<Component>(()=>initial('9781009810081'));
@@ -59,7 +59,7 @@ export function UnitSources({readers}:{readers:Reader[]}){
   const submitSource=(v:Component)=>({...v,isbn:v.isbn||null});
   return <details className="sfb-panel" aria-label="单元原书与练习册配对">
     <summary>配对学生用书与配套练习册（可选）</summary>
-    <p>同一 ISBN 系列不代表同一个单元。这里分别核对实际单元首页并保存两个独立版本，也可记录练习册尚未取得。仅建立来源清单，不会自动生成原版习题或发布课堂；下方旧版补充练习不受影响。</p>
+    <p>同一 ISBN 系列不代表同一个单元。这里分别核对实际单元首页并保存两个独立版本，也可记录练习册尚未取得。保存来源后可选一题原练习册活动，和学生用书带读一起准备课堂；不会自动生成原版答案或发布课堂。</p>
     <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
       const result=await familyRequest<Manifest>(root,'POST',{unit_number:number,unit_title:title,pupil_book:submitSource(reading),
         activity_book:hasWorkbook?submitSource(workbook):null});
@@ -87,6 +87,51 @@ export function UnitSources({readers}:{readers:Reader[]}){
       </article>;})}
       <p>{detail.paired_available?'两个固定版本均可用，封面信息仍由家长核对。':'部分源文件未提供或不可用，不视作完整配对。'}</p>
       <small>原版习题答案及出版社授权尚未独立验证。</small>
+      {detail.paired_available&&detail.manifest.activity_book&&<PairedClassroom key={detail.id} detail={detail} onQueued={onQueued}/>}
     </section>}
   </details>;
+}
+
+type ReadingCheck={page:number;question:string;correct:string;alternate:string;evidence:string};
+function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise<void>}){
+  const pupil=detail.manifest.pupil_book,workbook=detail.manifest.activity_book!;
+  const [objective,setObjective]=useState('');
+  const [check,setCheck]=useState<ReadingCheck>({page:pupil.first_page,question:'',correct:'',alternate:'',evidence:''});
+  const [exercise,setExercise]=useState({page:workbook.first_page,printed_page:null as number|null,label:'',hint:'',confirm_reviewed:false});
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [reviewed,setReviewed]=useState(false);
+  function changeCheck(change:Partial<ReadingCheck>){setCheck(v=>({...v,...change}));setReviewed(false);}
+  function changeExercise(change:Partial<typeof exercise>){setExercise(v=>({...v,...change,confirm_reviewed:false}));setReviewed(false);}
+  async function prepare(){
+    if(busy)return;setBusy(true);setError('');setNotice('');
+    try{
+      await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
+        objective,understanding:check,workbook:exercise,confirm_reviewed:reviewed});
+      setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
+    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原书理解题的原文证据和练习册对应页的原题短语。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
+  }
+  return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
+    <h4>准备原书与原练习册课堂</h4>
+    <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的一道原练习册活动，不把绘画、手写或操作题改成选择题，不自动评分。</p>
+    <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
+    <fieldset className="sfb-form" disabled={busy}><legend>学生用书理解检查（家长核对，可计分）</legend>
+      <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck({page:Number(e.target.value)})}/></label>
+      <details><summary>核对学生用书题目依据</summary><img loading="lazy" src={'/api/family/library/readers/'+pupil.reader_id+'/page/'+check.page} alt="理解题原书页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
+      <label>理解题英语问题<input required maxLength={160} value={check.question} onChange={e=>changeCheck({question:e.target.value})}/></label>
+      <label>理解题正确选项<input required maxLength={160} value={check.correct} onChange={e=>changeCheck({correct:e.target.value})}/></label>
+      <label>理解题其他选项<input required maxLength={160} value={check.alternate} onChange={e=>changeCheck({alternate:e.target.value})}/></label>
+      <label>理解题原页证据<textarea required maxLength={160} value={check.evidence} onChange={e=>changeCheck({evidence:e.target.value})}/></label>
+    </fieldset>
+    <fieldset className="sfb-form" disabled={busy}><legend>原练习册活动（陪伴，未评分）</legend>
+      <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise({page:Number(e.target.value)})}/></label>
+      <label>该题印刷页码（如有）<input type="number" min={1} max={9999} value={exercise.printed_page??''} onChange={e=>changeExercise({printed_page:e.target.value?Number(e.target.value):null})}/></label>
+      <details><summary>查看原练习册活动页</summary><img loading="lazy" src={'/api/family/library/readers/'+workbook.reader_id+'/page/'+exercise.page} alt="原练习册活动页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
+      <label>原题编号与短语（从该页复制）<input required maxLength={160} value={exercise.label} onChange={e=>changeExercise({label:e.target.value})}/></label>
+      <label>Momo 的一条英语提示（家长核对）<textarea required maxLength={160} value={exercise.hint} onChange={e=>changeExercise({hint:e.target.value})}/></label>
+      <label className="sfb-check"><input type="checkbox" required checked={exercise.confirm_reviewed} onChange={e=>{setExercise(v=>({...v,confirm_reviewed:e.target.checked}));setReviewed(false);}}/>我核对了练习册实际题号、原文与提示。</label>
+    </fieldset>
+    <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
+    <button disabled={busy||!reviewed||!exercise.confirm_reviewed}>准备原书与练习册课堂</button>
+    {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+  </form>;
 }

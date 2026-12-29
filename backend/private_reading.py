@@ -50,6 +50,55 @@ class UnitBrief(BaseModel):
             raise ValueError("Review the complete unit and two distinct source-linked questions.")
         return self
 
+class WorkbookExercise(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    page:int=Field(ge=1,le=MAX_PAGES)
+    printed_page:int|None=Field(default=None,ge=1,le=9999)
+    label:Short
+    hint:Short
+    confirm_reviewed:StrictBool
+
+    @model_validator(mode="after")
+    def review(self):
+        if not self.confirm_reviewed or len(self.label.split())<2:
+            raise ValueError("Review the actual exercise label and hint.")
+        return self
+
+
+class PairedUnitBrief(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    request_id:UUID
+    manifest_id:UUID
+    objective:Short
+    understanding:ReviewedQuestion
+    workbook:WorkbookExercise
+    confirm_reviewed:StrictBool
+
+    @model_validator(mode="after")
+    def complete(self):
+        if not self.confirm_reviewed:
+            raise ValueError("Review the selected unit and original exercise.")
+        return self
+
+
+def paired_workbook_source(source, exercise):
+    component=source.get("workbook")
+    if (not component or component.get("role")!="activity_book"
+            or not component["first_page"]<=exercise.page<=component["last_page"]
+            or component["page"]!=exercise.page or component["label"]!=exercise.label
+            or component["hint"]!=exercise.hint or component["printed_page"]!=exercise.printed_page
+            or component["sha256"]==source["reader_sha"]):
+        raise HTTPException(422,"Workbook exercise must match its pinned component and selected page.")
+    _,data=read_revision(component["sha256"],UUID(source["reader_owner"]))
+    reader=inspect_pdf(data)
+    if exercise.page>len(reader.pages):
+        raise HTTPException(409,"Original workbook page unavailable.")
+    text=page_text(reader,exercise.page)
+    if " ".join(exercise.label.split()).casefold() not in text.casefold():
+        raise HTTPException(422,"Exercise label does not match the selected original workbook page.")
+    return component
+
+
 def _selected_pages(reader,first,last):
     if not 1<=first<=last<=len(reader.pages):
         raise HTTPException(422,"Unit page range exceeds the uploaded book.")
@@ -213,8 +262,17 @@ def prepare_private_reader(request:dict):
     owner=UUID(source["reader_owner"])
     digest=source["reader_sha"]
     _,data=read_revision(digest,owner)
-    brief=UnitBrief.model_validate(request["unit"])
-    pages=_unit_text(inspect_pdf(data),brief)
+    workbook=None
+    if source.get("workbook"):
+        brief=PairedUnitBrief.model_validate(request["unit"])
+        pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"])
+        _check_evidence(pages,(brief.understanding,))
+        workbook=paired_workbook_source(source,brief.workbook)
+        title=source["unit_label"]
+    else:
+        brief=UnitBrief.model_validate(request["unit"])
+        pages=_unit_text(inspect_pdf(data),brief)
+        title=brief.title
     def question(id,kind,q,reverse=False):
         options=[{"id":"choice-a","label":q.correct,"asset_id":"school-book"},{"id":"choice-b","label":q.alternate,"asset_id":"school-book"}]
         if reverse:
@@ -230,9 +288,15 @@ def prepare_private_reader(request:dict):
             "teacher_note":"Read along, then tell me what you understood.","teacher_action":"show"})
         if brief.understanding.page==n:
             workflow.append(question("w-understanding","comprehension",brief.understanding))
-    workflow.append(question("w-homework","exercise",brief.homework,True))
+    if workbook:
+        workflow.append({"id":"w-workbook","kind":"workbook","reader_id":"family-workbook",
+            "reader_sha":workbook["sha256"],"reader_page":workbook["page"],"printed_page":workbook["printed_page"],
+            "prompt":workbook["label"],"workbook_hint":workbook["hint"],"teacher_action":"show",
+            "teacher_note":"Find this activity in your workbook and try it on paper."})
+    else:
+        workflow.append(question("w-homework","exercise",brief.homework,True))
     opts=[{"id":"one","label":"A","asset_id":"school-book"},{"id":"two","label":"B","asset_id":"open-book"}]
-    draft=Draft.model_validate({"title":brief.title,"flow":"picture","timeout_seconds":8,
+    draft=Draft.model_validate({"title":title,"flow":"picture","timeout_seconds":8,
         "activities":{"demo":{"prompt":"Read together.","asset_id":"school-book"},
                       "picture":{"prompt":"Read together.","options":opts,"correct_option_id":"one"},
                       "transfer":{"prompt":"Read together.","options":opts[::-1],"correct_option_id":"one"}},
@@ -241,9 +305,10 @@ def prepare_private_reader(request:dict):
     # No private uploaded text, prompts or answers are passed to an external provider.
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":"private-reading",
             "mode":"template","voice_ready":0,"voice_total":len(workflow),
-            "checks_kind":"guardian-reviewed supplemental exercises; not publisher workbook answers"}
+            "checks_kind":("guardian-reviewed reading check; original workbook companion, ungraded"
+                if workbook else "guardian-reviewed supplemental exercises; not publisher workbook answers")}
 
-def authorized_room_revision(database,room,digest,page):
+def authorized_room_revision(database,room,digest,page,*,role="pupil_book"):
     # The classroom cookie proves possession of the room; bind its source to
     # the private course's recorded owner and the exact immutable source.
     with database.transaction() as db:
@@ -253,9 +318,14 @@ def authorized_room_revision(database,room,digest,page):
     if row is None:
         raise HTTPException(404,"Original reader not available for this classroom.")
     source=row["source_snapshot"]
-    if (source.get("source_kind")!="private-reader" or source.get("reader_sha")!=digest
-            or source.get("reader_owner")!=str(row["family_id"])
-            or not source.get("first_page",0)<=page<=source.get("last_page",-1)):
+    bound=(role=="pupil_book" and source.get("reader_sha")==digest
+           and source.get("first_page",0)<=page<=source.get("last_page",-1))
+    if role=="activity_book":
+        workbook=source.get("workbook") or {}
+        bound=(workbook.get("role")=="activity_book" and workbook.get("sha256")==digest
+               and workbook.get("page")==page and workbook.get("first_page",0)<=page<=workbook.get("last_page",-1))
+    if (source.get("source_kind")!="private-reader" or not bound
+            or source.get("reader_owner")!=str(row["family_id"])):
         raise HTTPException(404,"Original reader not available for this classroom.")
     path,data=read_revision(digest,row["family_id"])
     if page>len(inspect_pdf(data).pages):
@@ -355,6 +425,33 @@ def install_private_reading(router,database,guardian):
         # Never queue, approve, save or publish a course from this route.
         return {"suggestion":result.model_dump(mode="json"),"source_sha256":row["sha256"],
                 "first_page":body.first_page,"last_page":body.last_page,"requires_review":True}
+
+    @router.post("/paired-reader-authoring-jobs",status_code=202)
+    def enqueue_paired(brief:PairedUnitBrief,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=db.execute("SELECT digest,manifest FROM family_unit_sources WHERE id=%s AND family_id=%s",
+                (brief.manifest_id,fid)).fetchone()
+        if not row:
+            raise HTTPException(404,"Family unit source manifest not found.")
+        manifest=row["manifest"]
+        pupil,workbook=manifest["pupil_book"],manifest["activity_book"]
+        if not workbook:
+            raise HTTPException(422,"An original workbook is required for this course.")
+        source={"title":pupil["title"],"edition":pupil["edition"],"level":pupil["level"],
+            "source_url":None,"source_kind":"private-reader","topic":brief.objective,
+            "reader_id":pupil["reader_id"],"reader_owner":str(fid),"reader_sha":pupil["sha256"],
+            "first_page":pupil["first_page"],"last_page":pupil["last_page"],
+            "manifest_id":str(brief.manifest_id),"manifest_digest":row["digest"],
+            "unit_label":f"Unit {manifest['unit_number']} · {manifest['unit_title']}"
+                + (" · 部分原页" if pupil["coverage"]!="guardian_reviewed_full" else ""),
+            "unit_source_coverage":manifest["coverage"],
+            "workbook":{**workbook,**brief.workbook.model_dump(mode="json")},
+            "summary":"Guardian-reviewed original reading pages and one original workbook activity; workbook attempt is not graded."}
+        request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
+            "source":source,"mode":"template","unit":brief.model_dump(mode="json")}
+        # Exact source and selected exercise validated now, on worker and at approval.
+        prepare_private_reader(request)
+        return queue.enqueue(brief.request_id,request,fid)
 
     @router.post("/reader-authoring-jobs",status_code=202)
     def enqueue(brief:UnitBrief,fid:UUID=Depends(guardian)):

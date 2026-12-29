@@ -117,5 +117,33 @@ manifest can verify both bytes independently after a newer upload or after
 recovery. The existing recovery bundle already verifies all family reader
 objects; database backup includes the new table. No external provider calls,
 no child data, and no publishing or scoring are triggered by saving a
-manifest. The original single-PDF authoring flow retains its supplemental
-questions; using the second source in the classroom is a separate next step.
+manifest. The original single-PDF authoring flow retains its supplemental questions.
+
+### Original workbook companion (T02/T04/T07/T08)
+
+A usable pair can be selected for a family-private lesson. The guardian
+checks a reading comprehension question against the pupil PDF and selects
+one original workbook exercise by physical PDF page, optional printed page,
+a short exact label/phrase visible on that page, and a reviewed hint.
+The app compiles the entire selected pupil-page range, one distinct scored
+reading check and one **ungraded** workbook companion. Partial pupil sample
+coverage is labelled in the title; no claim that a selected workbook
+activity covers all unit exercises or is an official answer key. No
+automatic conversion of a drawing, handwritten or real-world observation
+exercise into a multiple-choice question.
+
+The source is validated at enqueue, worker compilation and approval.
+Both page roles are independently pinned. A room can only view its active
+workbook page; the existing reading and committed reading-question review
+routes never substitute workbook bytes, even at the same physical page
+number. Momo reads the selected label and can repeat the reviewed hint on
+the device; no external provider receives the PDF, derived prompt or hint.
+The child can report an attempt only when the page has loaded, or end the
+workbook segment unverified. The server rechecks workbook bytes before
+recording an attempt. This is self-report, not a correctness or completion
+judgment. If reading comprehension was skipped and only the workbook
+was attempted, no scored review is scheduled. An unavailable workbook
+does not erase an earlier valid reading answer. No new audio material,
+publisher answer key, handwriting assessment or real device speech
+accuracy is implied. Backup validation includes the independently pinned
+workbook revision.

@@ -149,7 +149,7 @@ def install_family(app, database, require_editor, pilot):
     def recent_rooms(learner_id:UUID,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             owned(db,fid,learner_id)
-            return {"rooms":db.execute(f"""SELECT c.session_id,c.course_id,c.version,c.phase,
+            return {"rooms":db.execute(f"""SELECT c.session_id,c.course_id,c.version,c.phase,c.result,
                 {scored_completion("c")} AS scored_completion,
                 coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
                 c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
@@ -246,7 +246,7 @@ def install_family(app, database, require_editor, pilot):
             params.extend((cursor["due_at"],cursor["id"]))
         params.append(REVIEW_PAGE_SIZE+1)
         rows=db.execute(f"""SELECT r.id,c.course_id,c.version,r.delay_days,r.due_at,
-                retake.started_at AS started_at,
+                retake.started_at AS started_at,retake.result AS terminal_result,
                 CASE WHEN retake.phase='done' THEN
                     (SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=retake.session_id)
                 END AS ended_at,

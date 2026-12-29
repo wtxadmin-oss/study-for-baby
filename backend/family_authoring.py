@@ -281,6 +281,15 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
             draft=Draft.model_validate(job["result"]["draft"])
             validate_course_template(course_id,draft)
             source=job["request"]["source"]
+            if source.get("workbook"):
+                from private_reading import prepare_private_reader
+                if source.get("reader_owner")!=str(fid):
+                    raise HTTPException(409,"Workbook source owner does not match.")
+                expected=prepare_private_reader(job["request"])
+                if Draft.model_validate(expected["draft"])!=draft:
+                    raise HTTPException(409,"Workbook draft no longer matches the reviewed source.")
+            elif any(step.kind=="workbook" for step in draft.workflow or []):
+                raise HTTPException(409,"Workbook source binding is unavailable.")
             step=draft.workflow[0] if draft.workflow and draft.workflow[0].kind=="media" else None
             if bool(step)!=bool(source.get("media_sha")):
                 raise HTTPException(409,"Media source binding is unavailable.")

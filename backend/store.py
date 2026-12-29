@@ -239,6 +239,7 @@ class PostgreSQL:
                 "course": public_course(row, draft, row["phase"]), "activity":activity,
                 **({"source_review":source_review} if source_review else {}),
                 **({"narration_local_only":True} if local_narration else {}),
+                **({"workbook_course":True} if source and source.get("workbook") else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
                 **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
@@ -327,6 +328,19 @@ class PostgreSQL:
             if caption_media_required and result=="media_viewed" and not self._caption_source_available(db,source):
                 phase,result="done","media_unavailable"
             step=next((item for item in (draft.workflow or []) if row["phase"] in {item.id,item.id+"-choice"}),None)
+            if step and step.kind=="workbook" and result=="workbook_attempted":
+                # Self-report is never a score; even that report cannot claim
+                # access to a missing or corrupt original at commit time.
+                from private_reading import paired_workbook_source,WorkbookExercise
+                try:
+                    binding=source["workbook"]
+                    if binding["sha256"]!=step.reader_sha or binding["page"]!=step.reader_page:
+                        raise ValueError("Source binding does not match.")
+                    exercise=WorkbookExercise.model_validate({k:binding[k] for k in
+                        ("page","printed_page","label","hint","confirm_reviewed")})
+                    paired_workbook_source(source,exercise)
+                except (HTTPException,KeyError,ValueError,TypeError):
+                    result="workbook_unavailable"
             ref=getattr(step,"competency_id",None) if step else None
             db.execute("INSERT INTO classroom_events (session_id,event_id,input,result,stage,competency_id) VALUES (%s,%s,%s,%s,%s,%s)",
                        (sid, event.event_id, Jsonb(payload), result, row["phase"],ref))

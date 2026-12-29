@@ -211,7 +211,9 @@ class Postgres:
             'objects', (SELECT COALESCE(json_agg(json_build_array(object_key,sha256,size_bytes)), '[]'::json) FROM public.knowledge_documents),
             'materials', (SELECT COALESCE(json_agg(json_build_array(id,size_bytes)), '[]'::json) FROM public.teaching_materials),
             'readers', (SELECT COALESCE(json_agg(json_build_array(activity->>'reader_id',activity->>'reader_sha',
-                    f.family_id,f.source_snapshot->>'reader_owner',f.source_snapshot->>'reader_sha')), '[]'::json)
+                    f.family_id,f.source_snapshot->>'reader_owner',
+                    CASE WHEN activity->>'reader_id'='family-workbook' THEN f.source_snapshot->'workbook'->>'sha256'
+                    ELSE f.source_snapshot->>'reader_sha' END)), '[]'::json)
                 FROM public.course_versions v LEFT JOIN public.family_courses f USING(course_id,version)
                 CROSS JOIN LATERAL jsonb_array_elements(
                     CASE WHEN jsonb_typeof(v.definition->'workflow')='array' THEN v.definition->'workflow' ELSE '[]'::jsonb END) activity
@@ -244,7 +246,7 @@ class Postgres:
         for reader_id, digest, owner, snapshot_owner, snapshot_sha in rows["readers"]:
             if reader_id == "i-like-to-read":
                 candidates = (f"open-readers/licensed/{digest}.pdf", "open-readers/i-like-to-read.pdf")
-            elif reader_id == "family-pdf" and owner and owner == snapshot_owner and digest == snapshot_sha:
+            elif reader_id in {"family-pdf","family-workbook"} and owner and owner == snapshot_owner and digest == snapshot_sha:
                 candidates = (f"open-readers/private/{owner.replace('-', '')}/{digest}.pdf",)
             else:
                 raise RecoveryError("A pinned reader has no valid source ownership.")

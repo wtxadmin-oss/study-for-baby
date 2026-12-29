@@ -264,6 +264,28 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     private_room_page = "/api/classrooms/" + private_room["session_id"] + "/reader-page/1"
     assert owner.get(private_room_page).content == private_page_bytes
     assert other.get(private_room_page).status_code == 404
+    from test_workbook_companion import fixture as paired_fixture
+    pair,paired_brief,paired_pupil,workbook,workbook_pdf,_ = paired_fixture(owner)
+    assert owner.post(family+"/paired-reader-authoring-jobs",json=paired_brief).status_code==202
+    paired_job=queue.claim(allow_model=False)
+    queue.succeed(paired_job,prepare_family(paired_job["request"]),[])
+    paired_course=owner.post(job_path+"/"+paired_brief["request_id"]+"/approve")
+    assert paired_course.status_code==200,paired_course.text
+    paired_room=owner.post(family+"/learners/"+child["id"]+"/classrooms",
+                           json={"course_id":paired_course.json()["course_id"]}).json()
+    paired_url="/api/classrooms/"+paired_room["session_id"]
+    for kind,choice in (("continue",None),("continue",None),("picture","choice-a")):
+        payload={"event_id":str(uuid4()),"activity_id":paired_room["phase"],"kind":kind}
+        if choice:payload["choice"]=choice
+        response=owner.post(paired_url+"/events",json=payload)
+        assert response.status_code==200,response.text
+        paired_room=response.json()
+    workbook_url=paired_url+"/workbook-page/2"
+    workbook_png=owner.get(workbook_url).content
+    assert workbook_png.startswith(b"\x89PNG") and other.get(workbook_url).status_code==404
+    pair_url=family+"/library/unit-sources/"+pair["id"]
+    assert owner.get(pair_url).json()==pair
+    workbook_path=source/"open-readers"/"private"/owner_id.hex/(workbook["sha256"]+".pdf")
     room = owner.post(family + "/learners/" + child["id"] + "/classrooms", json={"course_id": approved.json()["course_id"]}).json()
     sid = room["session_id"]
     class_url = "/api/classrooms/" + sid
@@ -315,6 +337,16 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     private_path.write_bytes(private_pdf)
     with db.transaction() as connection:
         connection.execute("INSERT INTO family_readers(id,family_id,title,sha256,size,page_count,created_at) VALUES (%(id)s,%(family_id)s,%(title)s,%(sha256)s,%(size)s,%(page_count)s,%(created_at)s)", row)
+    # The independent workbook in a published course is a durable pin even
+    # if its library index row is absent. An unrelated reader cannot satisfy it.
+    with db.transaction() as connection:
+        deleted=connection.execute("DELETE FROM family_readers WHERE id=%s RETURNING *",(workbook["id"],)).fetchone()
+    workbook_path.unlink()
+    with pytest.raises(RecoveryError,match="pinned original-reader"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    workbook_path.write_bytes(workbook_pdf)
+    with db.transaction() as connection:
+        connection.execute("INSERT INTO family_readers(id,family_id,title,sha256,size,page_count,created_at) VALUES (%(id)s,%(family_id)s,%(title)s,%(sha256)s,%(size)s,%(page_count)s,%(created_at)s)",deleted)
     manifest = snapshot(source, bundle, source_pg, REVISION, quiesced=True)
     assert manifest["revision"] == REVISION
     assert verify(bundle) == manifest
@@ -336,6 +368,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(page_url).status_code == 409
         assert negative.get(private_page_url).status_code == 409
         assert negative.get(private_room_page).status_code == 409
+        assert negative.get(workbook_url).status_code==409
+        assert not negative.get(pair_url).json()["paired_available"]
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, dest, target_pg, quiesced=True)
     assert not dest.exists()
@@ -356,6 +390,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(material_url).content == image_bytes
         assert recovered.get(private_page_url).content == private_page_bytes
         assert recovered.get(private_room_page).content == private_page_bytes
+        assert recovered.get(paired_url).json()==paired_room
+        assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.get(pair_url).json()==pair
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
         same = recovered.post(class_url + "/events", json=event)
         assert same.status_code == 200 and same.json() == next_room
@@ -363,5 +400,6 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         recovered.cookies.clear(); recovered.cookies.update(other_cookies)
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
+        assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, tmp_path / "second-target", target_pg, quiesced=True)
