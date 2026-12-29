@@ -234,12 +234,19 @@ class PostgreSQL:
                 if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
                     caption_review=check["cue"]
 
+        workbook_steps=[step.id for step in draft.workflow or [] if step.kind=="workbook"]
+        workbook_progress=None
+        if workbook_steps and source and source.get("workbook"):
+            workbook_progress={"total":len(workbook_steps),
+                "index":workbook_steps.index(row["phase"])+1 if row["phase"] in workbook_steps else None,
+                "attempted":sum(e["stage"] in workbook_steps and e["result"]=="workbook_attempted" for e in evidence),
+                "unverified":sum(e["stage"] in workbook_steps and e["result"]=="workbook_unavailable" for e in evidence)}
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
                 "feedback": None if concealed or caption_source_missing else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
                 "course": public_course(row, draft, row["phase"]), "activity":activity,
                 **({"source_review":source_review} if source_review else {}),
                 **({"narration_local_only":True} if local_narration else {}),
-                **({"workbook_course":True} if source and source.get("workbook") else {}),
+                **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
                 **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
@@ -331,14 +338,9 @@ class PostgreSQL:
             if step and step.kind=="workbook" and result=="workbook_attempted":
                 # Self-report is never a score; even that report cannot claim
                 # access to a missing or corrupt original at commit time.
-                from private_reading import paired_workbook_source,WorkbookExercise
+                from private_reading import checked_workbook_step
                 try:
-                    binding=source["workbook"]
-                    if binding["sha256"]!=step.reader_sha or binding["page"]!=step.reader_page:
-                        raise ValueError("Source binding does not match.")
-                    exercise=WorkbookExercise.model_validate({k:binding[k] for k in
-                        ("page","printed_page","label","hint","confirm_reviewed")})
-                    paired_workbook_source(source,exercise)
+                    checked_workbook_step(source,step)
                 except (HTTPException,KeyError,ValueError,TypeError):
                     result="workbook_unavailable"
             ref=getattr(step,"competency_id",None) if step else None

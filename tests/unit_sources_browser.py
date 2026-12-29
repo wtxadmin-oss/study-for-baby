@@ -79,7 +79,7 @@ try:
                 return r.json()
             pupil = upload("Synthetic pupil", ["Cover","Introduction","Unit 1 Our new school","A blue door."])
             wrong = upload("Synthetic unit five", ["Unit 5 Happy birthday","Five balloons."])
-            workbook = upload("Synthetic unit one workbook", ["1 Our new school","Practice","More practice","2 Draw a door."])
+            workbook = upload("Synthetic unit one workbook", ["1 Our new school","Practice","More practice","2 Draw a door. 3 Count the pencils.","4 Color the book."])
             page.get_by_label("课程来源").select_option("reader")
             page.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
             panel = page.locator('details[aria-label="单元原书与练习册配对"]')
@@ -133,7 +133,24 @@ try:
                 ("原题编号与短语（从该页复制）","2 Draw a door."),
                 ("Momo 的一条英语提示（家长核对）","Think about its shape.")]:
                 companion.get_by_label(label,exact=True).fill(value)
+            companion.get_by_label("原题编号与短语（从该页复制）").fill("")
+            companion.get_by_text("查看原练习册活动页",exact=True).click()
+            extracted=companion.get_by_text("2 Draw a door. 3 Count the pencils.",exact=True)
+            expect(extracted).to_be_visible()
+            extracted.evaluate("""el=>{const range=document.createRange();range.setStart(el.firstChild,0);
+                range.setEnd(el.firstChild,'2 Draw a door.'.length);const s=getSelection();s.removeAllRanges();s.addRange(range);}""")
+            companion.get_by_role("button",name="使用选中的原题短语").click()
+            expect(companion.get_by_label("原题编号与短语（从该页复制）")).to_have_value("2 Draw a door.")
             companion.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            for index,page_number,printed,label,hint in [(2,4,9,"3 Count the pencils.","Point at each pencil."),
+                                                          (3,5,10,"4 Color the book.","Pick a color.")]:
+                companion.get_by_role("button",name="添加下一道原题").click()
+                group=companion.get_by_role("group",name=f"原练习册第 {index} 题",exact=True)
+                for field,value in [("练习册 PDF 页码",str(page_number)),("该题印刷页码（如有）",str(printed)),
+                    ("原题编号与短语（从该页复制）",label),("Momo 的一条英语提示（家长核对）",hint)]:
+                    group.get_by_label(field,exact=True).fill(value)
+                group.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            expect(companion.get_by_text("已选择 3 / 12 道原题",exact=False)).to_be_visible()
             companion.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             companion.get_by_role("button",name="准备原书与练习册课堂").click()
             confirm=page.get_by_role("button",name="确认课程",exact=True)
@@ -162,10 +179,18 @@ try:
             expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
             expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_enabled()
             page.get_by_role("button",name="我尝试了（未评分）").click()
-            expect(page.get_by_text("原练习册 · 已尝试（本人报告，未评分）",exact=True)).to_be_visible()
+            expect(page.get_by_text("原练习册第 2 / 3 题",exact=True)).to_be_visible()
+            expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
+            page.get_by_text("需要 Momo 的提示？",exact=True).click()
+            expect(page.get_by_text("Point at each pencil.",exact=True)).to_be_visible()
+            expect(page.get_by_text("Think about its shape.",exact=True)).to_have_count(0)
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("原练习册第 3 / 3 题",exact=True)).to_be_visible()
+            expect(page.get_by_role("img",name="原练习册第 5 页")).to_be_visible()
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("已尝试 3 / 3 道原题",exact=False)).to_be_visible()
             final=ctx.request.get(origin+"/api/classrooms/"+sid).json()
-            assert final["evidence"][-2:]==[{"stage":"w-understanding","result":"comprehension_correct"},
-                {"stage":"w-workbook","result":"workbook_attempted"}]
+            assert [e["result"] for e in final["evidence"]][-4:]==["comprehension_correct","workbook_attempted","workbook_attempted","workbook_attempted"]
             progress=ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()
             assert len(progress["reviews"])==2
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
@@ -185,13 +210,19 @@ try:
             expect(page.get_by_role("alert").filter(has_text="原练习册页面暂不可用")).to_be_visible()
             expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_disabled()
             page.get_by_role("button",name="跳过或无法打开（未验证）").click()
-            expect(page.get_by_text("原练习册跳过或不可用（未验证）",exact=True)).to_be_visible()
-            skipped=ctx.request.get(origin+"/api/classrooms/"+new_room["session_id"]).json()
-            assert skipped["evidence"][-2:]==[{"stage":"w-understanding","result":"comprehension_other"},
-                {"stage":"w-workbook","result":"workbook_unavailable"}]
-            assert len(ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"])==4
+            expect(page.get_by_text("原练习册第 2 / 3 题",exact=True)).to_be_visible()
+            expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_disabled()
             original.write_bytes(original_bytes)
-            print("PASS actual 390px paired-source selection, wrong unit rejection, separate workbook authoring, pinned same physical page, local hint/reload, ungraded attempt and missing source.")
+            page.reload()
+            expect(page.get_by_text("原练习册第 2 / 3 题",exact=True)).to_be_visible()
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("原练习册第 3 / 3 题",exact=True)).to_be_visible()
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("已尝试 2 / 3 道原题",exact=False)).to_be_visible()
+            skipped=ctx.request.get(origin+"/api/classrooms/"+new_room["session_id"]).json()
+            assert [e["result"] for e in skipped["evidence"]][-4:]==["comprehension_other","workbook_unavailable","workbook_attempted","workbook_attempted"]
+            assert len(ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"])==4
+            print("PASS actual 390px paired-source selection, wrong unit rejection, separate workbook authoring, three ordered exercises including same-page, distinct local hints, reload, individual ungraded/failed outcomes and recovery.")
             browser.close()
 finally:
     if server:

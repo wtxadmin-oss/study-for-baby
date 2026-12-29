@@ -265,7 +265,15 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     assert owner.get(private_room_page).content == private_page_bytes
     assert other.get(private_room_page).status_code == 404
     from test_workbook_companion import fixture as paired_fixture
-    pair,paired_brief,paired_pupil,workbook,workbook_pdf,_ = paired_fixture(owner)
+    pair,paired_brief,paired_pupil,workbook,workbook_pdf,pair_body = paired_fixture(owner)
+    workbook_pdf=pdf_bytes(["Unit 1 Our new school","2 Draw a chair. 3 Count the pencils."])
+    workbook=owner.post(family+"/library/readers",data={"title":"Synthetic multi workbook","rights":"true"},
+                        files={"file":("multi.pdf",workbook_pdf,"application/pdf")}).json()
+    pair_body["activity_book"]={**pair_body["activity_book"],"reader_id":workbook["id"]}
+    pair=owner.post(family+"/library/unit-sources",json=pair_body).json()
+    first=paired_brief.pop("workbook")
+    paired_brief.update(manifest_id=pair["id"],workbook_exercises=[
+        first,{**first,"label":"3 Count the pencils.","hint":"Point to each pencil."}])
     assert owner.post(family+"/paired-reader-authoring-jobs",json=paired_brief).status_code==202
     paired_job=queue.claim(allow_model=False)
     queue.succeed(paired_job,prepare_family(paired_job["request"]),[])
@@ -280,6 +288,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         response=owner.post(paired_url+"/events",json=payload)
         assert response.status_code==200,response.text
         paired_room=response.json()
+    first_attempt={"event_id":str(uuid4()),"activity_id":paired_room["phase"],"kind":"workbook_attempt"}
+    paired_room=owner.post(paired_url+"/events",json=first_attempt).json()
+    assert paired_room["phase"]=="w-workbook-2" and paired_room["workbook_progress"]["attempted"]==1
     workbook_url=paired_url+"/workbook-page/2"
     workbook_png=owner.get(workbook_url).content
     assert workbook_png.startswith(b"\x89PNG") and other.get(workbook_url).status_code==404
@@ -392,6 +403,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(private_room_page).content == private_page_bytes
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.post(paired_url+"/events",json=first_attempt).json()==paired_room
         assert recovered.get(pair_url).json()==pair
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
         same = recovered.post(class_url + "/events", json=event)

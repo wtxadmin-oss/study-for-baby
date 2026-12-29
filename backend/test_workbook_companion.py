@@ -146,3 +146,101 @@ def test_original_workbook_companion_keeps_reading_evidence_and_pinned_revision(
     ended=submit(room,"workbook_attempt")
     assert [e["result"] for e in ended["evidence"]][-2:]==["comprehension_unverified","workbook_attempted"]
     assert a.get(unscored+"/progress").json()["reviews"]==[]
+
+
+def test_ordered_workbook_activities_have_independent_progress(database,monkeypatch,tmp_path):
+    private_env(monkeypatch,tmp_path)
+    a=guardian_client(database)
+    _,brief,pupil,_,_,body=fixture(a)
+    contents=pdf_bytes(["Unit 1 Our new school","2 Draw a chair. 3 Count the pencils.",
+                        "4 Color the book."])
+    uploaded=a.post(ROOT+"/library/readers",data={"title":"Synthetic multi workbook","rights":"true"},
+                    files={"file":("multi.pdf",contents,"application/pdf")}).json()
+    body["activity_book"]={**body["activity_book"],"reader_id":uploaded["id"],"last_page":3}
+    pair=a.post(ROOT+"/library/unit-sources",json=body).json()
+    first=brief.pop("workbook")
+    second={**first,"label":"3 Count the pencils.","hint":"Point to each pencil."}
+    last={**first,"page":3,"printed_page":8,"label":"4 Color the book.","hint":"Pick a color."}
+    exercises=[first,second,last]
+    brief.update(manifest_id=pair["id"],workbook_exercises=exercises)
+    url=ROOT+"/paired-reader-authoring-jobs"
+    for invalid in ([second,first,last],[first,first,last],[first,last,second],
+                    [first,{**second,"label":"Count the pencils."},second],
+                    [first,{**last,"page":2}],[first]*13):
+        assert a.post(url,json={**brief,"workbook_exercises":invalid}).status_code==422
+    assert a.post(url,json={**brief,"workbook":first}).status_code==422
+    queued=a.post(url,json=brief)
+    assert queued.status_code==202,queued.text
+    assert a.post(url,json=brief).json()==queued.json()
+    queue=AuthoringQueue(database)
+    job=queue.claim(allow_model=False)
+    result=prepare_family(job["request"])
+    steps=result["draft"]["workflow"]
+    assert [x["id"] for x in steps][-3:]==["w-workbook-1","w-workbook-2","w-workbook-3"]
+    assert [x["reader_page"] for x in steps][-3:]==[2,2,3]
+    assert all(x["correct_option_id"] is None and not x["options"] for x in steps[-3:])
+    queue.succeed(job,result,[])
+    approved=a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve")
+    assert approved.status_code==200,approved.text
+    learner=a.post(ROOT+"/learners",json={"label":"Synthetic multi","consent":True}).json()["id"]
+    root=ROOT+"/learners/"+learner
+    def start():
+        r=a.post(root+"/classrooms",json={"course_id":approved.json()["course_id"]})
+        assert r.status_code==201,r.text
+        return r.json()
+    def event(room,kind,choice=None,eid=None):
+        body={"event_id":eid or str(uuid4()),"activity_id":room["phase"],"kind":kind}
+        if choice:body["choice"]=choice
+        r=a.post("/api/classrooms/"+room["session_id"]+"/events",json=body)
+        assert r.status_code==200,r.text
+        return r.json()
+    room=start()
+    room=event(room,"continue")
+    room=event(room,"continue")
+    room=event(room,"picture","choice-a")
+    assert room["phase"]=="w-workbook-1"
+    assert room["workbook_progress"]=={"total":3,"index":1,"attempted":0,"unverified":0}
+    base="/api/classrooms/"+room["session_id"]
+    shared_page=a.get(base+"/workbook-page/2").content
+    assert shared_page.startswith(b"\x89PNG") and a.get(base+"/workbook-page/3").status_code==404
+    first_room=room
+    eid=str(uuid4())
+    room=event(room,"workbook_attempt",eid=eid)
+    assert room["phase"]=="w-workbook-2" and room["activity"]["workbook_hint"]==second["hint"]
+    assert a.get(base+"/workbook-page/2").content==shared_page
+    assert a.get(base).json()==room
+    assert event(first_room,"workbook_attempt",eid=eid)==room
+    assert a.post(base+"/events",json={"event_id":str(uuid4()),"activity_id":"w-workbook-1","kind":"workbook_attempt"}).status_code==409
+    with database.transaction() as db:
+        owner=db.execute("SELECT family_id FROM family_sessions WHERE token_hash=%s",
+                         (digest(a.cookies.get(COOKIE)),)).fetchone()["family_id"]
+    path=revision_path(uploaded["sha256"],owner)
+    path.unlink()
+    assert a.get(base+"/workbook-page/2").status_code==409
+    room=event(room,"workbook_attempt")
+    assert room["phase"]=="w-workbook-3" and room["result"]=="workbook_unavailable"
+    path.write_bytes(contents)
+    assert a.get(base+"/workbook-page/2").status_code==404
+    assert a.get(base+"/workbook-page/3").status_code==200
+    room=event(room,"workbook_attempt")
+    assert room["phase"]=="done"
+    assert room["workbook_progress"]=={"total":3,"index":None,"attempted":2,"unverified":1}
+    assert [e["result"] for e in room["evidence"]][-4:]==["comprehension_correct","workbook_attempted","workbook_unavailable","workbook_attempted"]
+    original=a.get(root+"/classrooms").json()["rooms"][0]
+    assert original["workbook_attempted"]==2 and original["workbook_unverified"]==1
+    progress=a.get(root+"/progress").json()
+    assert len(progress["reviews"])==2
+    due=progress["reviews"][0]
+    with database.transaction() as db:
+        db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(due["id"],))
+    retake=a.post(root+"/reviews/"+due["id"]).json()
+    assert retake["course"]["version"]==room["course"]["version"]
+    retake=event(retake,"continue");retake=event(retake,"continue")
+    retake=event(retake,"comprehension_skip")
+    retake=event(retake,"workbook_attempt");retake=event(retake,"workbook_skip");retake=event(retake,"workbook_attempt")
+    assert retake["phase"]=="done"
+    progress=a.get(root+"/progress").json()
+    assert len(progress["reviews"])==1
+    historical=progress["completed_reviews"][0]
+    assert historical["id"]==due["id"] and historical["status"]=="ended_unverified"
+    assert historical["workbook_attempted"]==2 and historical["workbook_unverified"]==1

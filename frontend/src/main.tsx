@@ -76,6 +76,7 @@ function Takeaways({room}: {room: Classroom}) {
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       {room.caption_course&&workflowEvidence.some(e=>e.result==='media_unavailable'||e.result==='caption_unverified')&&
         <p role="status">本次未完成的{room.timed_source_kind==="transcript"?'转写':'字幕'}理解题保持未验证，不计答对或答错。可在原素材恢复后重新学习。</p>}
+      {room.workbook_progress&&<p>已尝试 {room.workbook_progress.attempted} / {room.workbook_progress.total} 道原题（未评分）；{room.workbook_progress.unverified} 道未验证。</p>}
       <p>单次表现不代表长期掌握。</p></section>;
   }
 
@@ -485,6 +486,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {room.activity?.kind === 'demo' && room.phase !== 'demo' && !pending.current && <button disabled={busy} onClick={()=>record('continue')}>继续</button>}
         {room.activity?.kind === 'reading' && !pending.current && <button disabled={busy||!originalPageReady} onClick={()=>record('continue')}>读完这一页，继续</button>}
         {room.activity?.kind==='workbook'&&!pending.current&&<section className="studio-current" aria-label="原练习册陪伴">
+          {room.workbook_progress&&<strong>原练习册第 {room.workbook_progress.index} / {room.workbook_progress.total} 题</strong>}
           <p>找到原练习册上的这道题，在书上或纸上做。Momo 陪着你；本次不自动评分。</p>
           {originalPageReady&&room.activity.workbook_hint&&<details key={room.session_id+':'+room.phase}><summary>需要 Momo 的提示？</summary>
             <p lang="en">{room.activity.workbook_hint}</p>

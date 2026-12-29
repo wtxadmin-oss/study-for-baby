@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
@@ -59,7 +59,7 @@ export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Pr
   const submitSource=(v:Component)=>({...v,isbn:v.isbn||null});
   return <details className="sfb-panel" aria-label="单元原书与练习册配对">
     <summary>配对学生用书与配套练习册（可选）</summary>
-    <p>同一 ISBN 系列不代表同一个单元。这里分别核对实际单元首页并保存两个独立版本，也可记录练习册尚未取得。保存来源后可选一题原练习册活动，和学生用书带读一起准备课堂；不会自动生成原版答案或发布课堂。</p>
+    <p>同一 ISBN 系列不代表同一个单元。这里分别核对实际单元首页并保存两个独立版本，也可记录练习册尚未取得。保存来源后可按顺序选原练习册活动，和学生用书带读一起准备课堂；不会自动生成原版答案或发布课堂。</p>
     <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
       const result=await familyRequest<Manifest>(root,'POST',{unit_number:number,unit_title:title,pupil_book:submitSource(reading),
         activity_book:hasWorkbook?submitSource(workbook):null});
@@ -93,26 +93,65 @@ export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Pr
 }
 
 type ReadingCheck={page:number;question:string;correct:string;alternate:string;evidence:string};
+type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean};
+const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,printed_page:null,label:'',hint:'',confirm_reviewed:false});
+
+function WorkbookPagePreview({readerId,page,onSelect}:{readerId:string;page:number;onSelect:(label:string)=>void}){
+  const [opened,setOpened]=useState(false),[text,setText]=useState(''),[failed,setFailed]=useState(false),[selected,setSelected]=useState('');
+  const body=useRef<HTMLParagraphElement|null>(null);
+  useEffect(()=>{
+    setText('');setFailed(false);setSelected('');if(!opened)return;
+    let live=true;
+    void familyRequest<{text:string}>('family/library/readers/'+readerId+'/text/'+page)
+      .then(r=>{if(live)setText(r.text);}).catch(()=>{if(live)setFailed(true);});
+    return()=>{live=false;};
+  },[opened,readerId,page]);
+  useEffect(()=>{
+    if(!opened||!text)return;
+    function capture(){
+      const selection=window.getSelection();
+      if(!body.current||!selection?.anchorNode||!selection.focusNode
+         ||!body.current.contains(selection.anchorNode)||!body.current.contains(selection.focusNode))return;
+      const value=selection.toString().trim().replace(/\s+/g,' ');
+      setSelected(value.length>=3&&value.length<=160&&text.includes(value)?value:'');
+    }
+    document.addEventListener('selectionchange',capture);
+    return()=>document.removeEventListener('selectionchange',capture);
+  },[opened,text]);
+  return <details onToggle={e=>setOpened(e.currentTarget.open)}><summary>查看原练习册活动页</summary>
+    {opened&&<><img loading="lazy" src={'/api/family/library/readers/'+readerId+'/page/'+page} alt="原练习册活动页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/>
+      {failed?<p>当前页无法提取文字，请核对原件。</p>:text?<><p>选中该页原题编号与短语，直接填入下方。</p>
+        <p ref={body} lang="en" style={{whiteSpace:'pre-wrap',userSelect:'text'}}>{text}</p>
+        <button type="button" className="secondary" disabled={!selected} onMouseDown={e=>e.preventDefault()} onClick={()=>onSelect(selected)}>使用选中的原题短语</button>
+      </>:<p role="status">正在读取本地原页文字…</p>}
+    </>}
+  </details>;
+}
+
 function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise<void>}){
   const pupil=detail.manifest.pupil_book,workbook=detail.manifest.activity_book!;
   const [objective,setObjective]=useState('');
   const [check,setCheck]=useState<ReadingCheck>({page:pupil.first_page,question:'',correct:'',alternate:'',evidence:''});
-  const [exercise,setExercise]=useState({page:workbook.first_page,printed_page:null as number|null,label:'',hint:'',confirm_reviewed:false});
+  const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [reviewed,setReviewed]=useState(false);
   function changeCheck(change:Partial<ReadingCheck>){setCheck(v=>({...v,...change}));setReviewed(false);}
-  function changeExercise(change:Partial<typeof exercise>){setExercise(v=>({...v,...change,confirm_reviewed:false}));setReviewed(false);}
+  function changeExercise(key:string,change:Partial<Exercise>){setExercises(v=>v.map(x=>x.key===key?{...x,...change,confirm_reviewed:false}:x));setReviewed(false);}
+  function confirmExercise(key:string,value:boolean){setExercises(v=>v.map(x=>x.key===key?{...x,confirm_reviewed:value}:x));setReviewed(false);}
+  function addExercise(){setExercises(v=>v.length<12?[...v,newExercise(v[v.length-1].page)]:v);setReviewed(false);}
+  function removeExercise(key:string){setExercises(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
+  const stripKey=({key,...value}:Exercise)=>value;
   async function prepare(){
     if(busy)return;setBusy(true);setError('');setNotice('');
     try{
       await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
-        objective,understanding:check,workbook:exercise,confirm_reviewed:reviewed});
+        objective,understanding:check,...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
       setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
-    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原书理解题的原文证据和练习册对应页的原题短语。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
+    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
   }
   return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
     <h4>准备原书与原练习册课堂</h4>
-    <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的一道原练习册活动，不把绘画、手写或操作题改成选择题，不自动评分。</p>
+    <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的原练习册活动（最多 12 道，按原页顺序），不把绘画、手写或操作题改成选择题，不自动评分。</p>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
     <fieldset className="sfb-form" disabled={busy}><legend>学生用书理解检查（家长核对，可计分）</legend>
       <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck({page:Number(e.target.value)})}/></label>
@@ -122,16 +161,21 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       <label>理解题其他选项<input required maxLength={160} value={check.alternate} onChange={e=>changeCheck({alternate:e.target.value})}/></label>
       <label>理解题原页证据<textarea required maxLength={160} value={check.evidence} onChange={e=>changeCheck({evidence:e.target.value})}/></label>
     </fieldset>
-    <fieldset className="sfb-form" disabled={busy}><legend>原练习册活动（陪伴，未评分）</legend>
-      <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise({page:Number(e.target.value)})}/></label>
-      <label>该题印刷页码（如有）<input type="number" min={1} max={9999} value={exercise.printed_page??''} onChange={e=>changeExercise({printed_page:e.target.value?Number(e.target.value):null})}/></label>
-      <details><summary>查看原练习册活动页</summary><img loading="lazy" src={'/api/family/library/readers/'+workbook.reader_id+'/page/'+exercise.page} alt="原练习册活动页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
-      <label>原题编号与短语（从该页复制）<input required maxLength={160} value={exercise.label} onChange={e=>changeExercise({label:e.target.value})}/></label>
-      <label>Momo 的一条英语提示（家长核对）<textarea required maxLength={160} value={exercise.hint} onChange={e=>changeExercise({hint:e.target.value})}/></label>
-      <label className="sfb-check"><input type="checkbox" required checked={exercise.confirm_reviewed} onChange={e=>{setExercise(v=>({...v,confirm_reviewed:e.target.checked}));setReviewed(false);}}/>我核对了练习册实际题号、原文与提示。</label>
-    </fieldset>
+    <h4>原练习册活动（按出现顺序，未评分）</h4>
+    {exercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
+      <legend>原练习册第 {index+1} 题</legend>
+      <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise(exercise.key,{page:Number(e.target.value)})}/></label>
+      <label>该题印刷页码（如有）<input type="number" min={1} max={9999} value={exercise.printed_page??''} onChange={e=>changeExercise(exercise.key,{printed_page:e.target.value?Number(e.target.value):null})}/></label>
+      <WorkbookPagePreview readerId={workbook.reader_id} page={exercise.page} onSelect={label=>changeExercise(exercise.key,{label})}/>
+      <label>原题编号与短语（从该页复制）<input required maxLength={160} value={exercise.label} onChange={e=>changeExercise(exercise.key,{label:e.target.value})}/></label>
+      <label>Momo 的一条英语提示（家长核对）<textarea required maxLength={160} value={exercise.hint} onChange={e=>changeExercise(exercise.key,{hint:e.target.value})}/></label>
+      <label className="sfb-check"><input type="checkbox" required checked={exercise.confirm_reviewed} onChange={e=>confirmExercise(exercise.key,e.target.checked)}/>我核对了练习册实际题号、原文与提示。</label>
+      {exercises.length>1&&<button type="button" className="secondary" onClick={()=>removeExercise(exercise.key)}>移除第 {index+1} 题</button>}
+    </fieldset>)}
+    <button type="button" className="secondary" disabled={busy||exercises.length>=12} onClick={addExercise}>添加下一道原题</button>
+    <small>已选择 {exercises.length} / 12 道原题，不代表已覆盖整本练习册。</small>
     <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
-    <button disabled={busy||!reviewed||!exercise.confirm_reviewed}>准备原书与练习册课堂</button>
+    <button disabled={busy||!reviewed||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
     {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   </form>;
 }

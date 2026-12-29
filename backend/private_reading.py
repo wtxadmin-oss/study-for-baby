@@ -71,32 +71,79 @@ class PairedUnitBrief(BaseModel):
     manifest_id:UUID
     objective:Short
     understanding:ReviewedQuestion
-    workbook:WorkbookExercise
+    workbook:WorkbookExercise|None=None
+    workbook_exercises:list[WorkbookExercise]|None=Field(default=None,min_length=2,max_length=12)
     confirm_reviewed:StrictBool
 
     @model_validator(mode="after")
     def complete(self):
-        if not self.confirm_reviewed:
-            raise ValueError("Review the selected unit and original exercise.")
+        if not self.confirm_reviewed or (self.workbook is None)==(self.workbook_exercises is None):
+            raise ValueError("Review the selected unit and one original exercise or an ordered exercise list.")
         return self
 
+    def selected_exercises(self):
+        return self.workbook_exercises if self.workbook_exercises is not None else [self.workbook]
 
-def paired_workbook_source(source, exercise):
-    component=source.get("workbook")
-    if (not component or component.get("role")!="activity_book"
-            or not component["first_page"]<=exercise.page<=component["last_page"]
-            or component["page"]!=exercise.page or component["label"]!=exercise.label
-            or component["hint"]!=exercise.hint or component["printed_page"]!=exercise.printed_page
-            or component["sha256"]==source["reader_sha"]):
-        raise HTTPException(422,"Workbook exercise must match its pinned component and selected page.")
-    _,data=read_revision(component["sha256"],UUID(source["reader_owner"]))
-    reader=inspect_pdf(data)
+
+def workbook_bindings(source):
+    component=source.get("workbook") or {}
+    if (component.get("role")!="activity_book" or not component.get("sha256")
+            or component["sha256"]==source.get("reader_sha")):
+        raise HTTPException(422,"Workbook component is not bound to a distinct original.")
+    if "exercises" in component:
+        items=component["exercises"]
+        if not isinstance(items,list) or not 2<=len(items)<=12:
+            raise HTTPException(422,"Invalid ordered workbook activities.")
+        return [(f"w-workbook-{i}",WorkbookExercise.model_validate(item))
+                for i,item in enumerate(items,1)]
+    # Preserve already-published single-exercise source snapshots and IDs.
+    return [("w-workbook",WorkbookExercise.model_validate({key:component[key] for key in
+                 ("page","printed_page","label","hint","confirm_reviewed")}))]
+
+
+def workbook_binding(source,step_id):
+    return next((exercise for key,exercise in workbook_bindings(source) if key==step_id),None)
+
+
+def _workbook_label_location(component,reader,exercise,*,unique=False):
+    if not component["first_page"]<=exercise.page<=component["last_page"]:
+        raise HTTPException(422,"Workbook activity is outside the reviewed component range.")
     if exercise.page>len(reader.pages):
         raise HTTPException(409,"Original workbook page unavailable.")
-    text=page_text(reader,exercise.page)
-    if " ".join(exercise.label.split()).casefold() not in text.casefold():
-        raise HTTPException(422,"Exercise label does not match the selected original workbook page.")
-    return component
+    text=page_text(reader,exercise.page).casefold()
+    phrase=" ".join(exercise.label.split()).casefold()
+    index=text.find(phrase)
+    if index<0 or (unique and text.find(phrase,index+1)>=0):
+        raise HTTPException(422,"Exercise label must identify its selected original workbook activity.")
+    return index,index+len(phrase)
+
+
+def checked_workbook_exercises(source,brief):
+    component=source["workbook"]
+    bindings=workbook_bindings(source)
+    if [exercise for _,exercise in bindings]!=brief.selected_exercises():
+        raise HTTPException(422,"Workbook activities do not match their pinned component.")
+    _,data=read_revision(component["sha256"],UUID(source["reader_owner"]))
+    reader=inspect_pdf(data)
+    previous_page,previous_end=0,0
+    for _,exercise in bindings:
+        start,end=_workbook_label_location(component,reader,exercise,unique=len(bindings)>1)
+        # The list follows PDF page order and non-overlapping text positions
+        # within a page. A duplicate or ambiguous short label is not a locator.
+        if exercise.page<previous_page or (exercise.page==previous_page and start<previous_end):
+            raise HTTPException(422,"Select distinct workbook activities in original page order.")
+        previous_page,previous_end=exercise.page,end
+    return bindings
+
+
+def checked_workbook_step(source,step):
+    component=source["workbook"]
+    exercise=workbook_binding(source,step.id)
+    if (exercise is None or component["sha256"]!=step.reader_sha or exercise.page!=step.reader_page
+            or exercise.label!=step.prompt or exercise.hint!=step.workbook_hint or exercise.printed_page!=step.printed_page):
+        raise HTTPException(409,"Workbook activity source binding does not match.")
+    _,data=read_revision(component["sha256"],UUID(source["reader_owner"]))
+    _workbook_label_location(component,inspect_pdf(data),exercise,unique="exercises" in component)
 
 
 def _selected_pages(reader,first,last):
@@ -267,7 +314,7 @@ def prepare_private_reader(request:dict):
         brief=PairedUnitBrief.model_validate(request["unit"])
         pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"])
         _check_evidence(pages,(brief.understanding,))
-        workbook=paired_workbook_source(source,brief.workbook)
+        workbook=checked_workbook_exercises(source,brief)
         title=source["unit_label"]
     else:
         brief=UnitBrief.model_validate(request["unit"])
@@ -289,10 +336,11 @@ def prepare_private_reader(request:dict):
         if brief.understanding.page==n:
             workflow.append(question("w-understanding","comprehension",brief.understanding))
     if workbook:
-        workflow.append({"id":"w-workbook","kind":"workbook","reader_id":"family-workbook",
-            "reader_sha":workbook["sha256"],"reader_page":workbook["page"],"printed_page":workbook["printed_page"],
-            "prompt":workbook["label"],"workbook_hint":workbook["hint"],"teacher_action":"show",
-            "teacher_note":"Find this activity in your workbook and try it on paper."})
+        for step_id,exercise in workbook:
+            workflow.append({"id":step_id,"kind":"workbook","reader_id":"family-workbook",
+                "reader_sha":source["workbook"]["sha256"],"reader_page":exercise.page,"printed_page":exercise.printed_page,
+                "prompt":exercise.label,"workbook_hint":exercise.hint,"teacher_action":"show",
+                "teacher_note":"Find this activity in your workbook and try it on paper."})
     else:
         workflow.append(question("w-homework","exercise",brief.homework,True))
     opts=[{"id":"one","label":"A","asset_id":"school-book"},{"id":"two","label":"B","asset_id":"open-book"}]
@@ -322,8 +370,15 @@ def authorized_room_revision(database,room,digest,page,*,role="pupil_book"):
            and source.get("first_page",0)<=page<=source.get("last_page",-1))
     if role=="activity_book":
         workbook=source.get("workbook") or {}
-        bound=(workbook.get("role")=="activity_book" and workbook.get("sha256")==digest
-               and workbook.get("page")==page and workbook.get("first_page",0)<=page<=workbook.get("last_page",-1))
+        activity=room.get("activity") or {}
+        try:
+            exercise=workbook_binding(source,activity.get("id"))
+            bound=(exercise is not None and workbook.get("sha256")==digest and exercise.page==page
+                   and exercise.label==activity.get("prompt") and exercise.hint==activity.get("workbook_hint")
+                   and exercise.printed_page==activity.get("printed_page")
+                   and workbook["first_page"]<=page<=workbook["last_page"])
+        except (HTTPException,KeyError,ValueError,TypeError):
+            bound=False
     if (source.get("source_kind")!="private-reader" or not bound
             or source.get("reader_owner")!=str(row["family_id"])):
         raise HTTPException(404,"Original reader not available for this classroom.")
@@ -445,10 +500,13 @@ def install_private_reading(router,database,guardian):
             "unit_label":f"Unit {manifest['unit_number']} · {manifest['unit_title']}"
                 + (" · 部分原页" if pupil["coverage"]!="guardian_reviewed_full" else ""),
             "unit_source_coverage":manifest["coverage"],
-            "workbook":{**workbook,**brief.workbook.model_dump(mode="json")},
-            "summary":"Guardian-reviewed original reading pages and one original workbook activity; workbook attempt is not graded."}
+            "workbook":({**workbook,**brief.workbook.model_dump(mode="json")} if brief.workbook is not None
+                else {**workbook,"exercises":[exercise.model_dump(mode="json") for exercise in brief.selected_exercises()]}),
+            "summary":("Guardian-reviewed original reading pages and one original workbook activity; workbook attempt is not graded."
+                       if brief.workbook is not None else "Guardian-reviewed original reading pages and selected original workbook activities in source order; attempts are not graded.")}
         request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
-            "source":source,"mode":"template","unit":brief.model_dump(mode="json")}
+            "source":source,"mode":"template","unit":brief.model_dump(mode="json",
+                exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})}
         # Exact source and selected exercise validated now, on worker and at approval.
         prepare_private_reader(request)
         return queue.enqueue(brief.request_id,request,fid)

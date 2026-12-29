@@ -151,6 +151,8 @@ def install_family(app, database, require_editor, pilot):
             owned(db,fid,learner_id)
             return {"rooms":db.execute(f"""SELECT c.session_id,c.course_id,c.version,c.phase,c.result,
                 {scored_completion("c")} AS scored_completion,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_attempted') AS workbook_attempted,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_unavailable') AS workbook_unverified,
                 coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
                 c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
                 WHERE c.learner_id=%s ORDER BY c.started_at DESC LIMIT 20""",(learner_id,)).fetchall()}
@@ -247,6 +249,8 @@ def install_family(app, database, require_editor, pilot):
         params.append(REVIEW_PAGE_SIZE+1)
         rows=db.execute(f"""SELECT r.id,c.course_id,c.version,r.delay_days,r.due_at,
                 retake.started_at AS started_at,retake.result AS terminal_result,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='workbook_attempted') AS workbook_attempted,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='workbook_unavailable') AS workbook_unverified,
                 CASE WHEN retake.phase='done' THEN
                     (SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=retake.session_id)
                 END AS ended_at,

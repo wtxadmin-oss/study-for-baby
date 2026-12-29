@@ -148,7 +148,7 @@ class Draft(BaseModel):
     flow: Flow
     timeout_seconds: int = Field(ge=1, le=60)
     activities: dict[ActivityID, Activity]
-    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=42)
+    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=53)
     order: list[Literal["listening", "demo", "picture", "transfer"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="after")
@@ -161,19 +161,23 @@ class Draft(BaseModel):
             # contiguous private reading unit may exceed it.
             private=[s for s in self.workflow if s.reader_id=="family-pdf"]
             workbooks=[s for s in self.workflow if s.kind=="workbook"]
-            if workbooks and (not private or len(workbooks)!=1 or self.workflow[-1]!=workbooks[0]
-                              or workbooks[0].reader_sha==private[0].reader_sha):
-                raise ValueError("One distinct workbook page must follow the private reading unit.")
+            if workbooks and (not private or not 1<=len(workbooks)<=12
+                              or self.workflow[-len(workbooks):]!=workbooks
+                              or len({s.reader_sha for s in workbooks})!=1
+                              or workbooks[0].reader_sha==private[0].reader_sha
+                              or [s.reader_page for s in workbooks]!=sorted(s.reader_page for s in workbooks)
+                              or len({(s.reader_page,s.prompt.casefold()) for s in workbooks})!=len(workbooks)):
+                raise ValueError("Ordered distinct workbook activities must follow the private reading unit.")
             if private:
                 pages=[s.reader_page for s in private]
                 if ([s.reader_id for s in self.workflow if s.kind=="reading"]!=["family-pdf"]*len(private)
                         or len({s.reader_sha for s in private})!=1
                         or pages!=list(range(pages[0],pages[-1]+1))
-                        or len(self.workflow)!=len(private)+2
+                        or len(self.workflow)!=len(private)+1+(len(workbooks) or 1)
                         or sum(s.kind=="comprehension" for s in self.workflow)!=1
                         or self.workflow[-1].kind not in {"exercise","workbook"}
                         or any(s.on_correct or s.on_other or s.on_skip for s in self.workflow)):
-                    raise ValueError("Private reader must cover its complete ordered unit, one understanding check and final exercise.")
+                    raise ValueError("Private reader must cover its complete ordered unit, one understanding check and final exercise sequence.")
             elif len(self.workflow)>16:
                 raise ValueError("General workflows are limited to 16 steps.")
             ids = [step.id for step in self.workflow]

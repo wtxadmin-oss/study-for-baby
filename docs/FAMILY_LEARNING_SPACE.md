@@ -123,10 +123,10 @@ manifest. The original single-PDF authoring flow retains its supplemental questi
 
 A usable pair can be selected for a family-private lesson. The guardian
 checks a reading comprehension question against the pupil PDF and selects
-one original workbook exercise by physical PDF page, optional printed page,
+one to twelve original workbook exercises by physical PDF page, optional printed page,
 a short exact label/phrase visible on that page, and a reviewed hint.
 The app compiles the entire selected pupil-page range, one distinct scored
-reading check and one **ungraded** workbook companion. Partial pupil sample
+reading check and the selected sequence of **ungraded** workbook companions. Partial pupil sample
 coverage is labelled in the title; no claim that a selected workbook
 activity covers all unit exercises or is an official answer key. No
 automatic conversion of a drawing, handwritten or real-world observation
@@ -141,9 +141,21 @@ the device; no external provider receives the PDF, derived prompt or hint.
 The child can report an attempt only when the page has loaded, or end the
 workbook segment unverified. The server rechecks workbook bytes before
 recording an attempt. This is self-report, not a correctness or completion
-judgment. If reading comprehension was skipped and only the workbook
+judgment. Multiple selected exercises must have unique non-overlapping exact
+labels in PDF text order; same-page tasks have separate immutable step IDs,
+separate hints and independent outcomes. Each skip/unavailable activity
+advances only that step; exact bytes may be restored before a later task.
+The parent sees counts of attempted and unverified activities, not a
+workbook score. Existing single-exercise snapshots retain their original
+step ID and request shape. If reading comprehension was skipped and only the workbook
 was attempted, no scored review is scheduled. An unavailable workbook
 does not erase an earlier valid reading answer. No new audio material,
 publisher answer key, handwriting assessment or real device speech
 accuracy is implied. Backup validation includes the independently pinned
 workbook revision.
+
+The authoring UI shows selectable local extracted page text to avoid
+retyping the original exercise label. Selection is optional; the server
+checks every label against its own pinned page. The initial release is
+bounded to 12 selected activities per lesson, not a claim of exhaustive
+workbook coverage.
