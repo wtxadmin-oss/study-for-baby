@@ -181,10 +181,28 @@ class PostgreSQL:
         draft = definition(row)
         concealed=any(step.kind=="listening" and row["phase"] in {step.id,step.id+"-choice"} for step in (draft.workflow or []))
         source_review=committed_source_review(draft,evidence)
+        local_narration=False
+        caption_review=None
+        if row["release_channel"]=="family":
+            # Missing source provenance must not grant access to cached provider audio.
+            local_narration=True
+            family=db.execute("SELECT source_snapshot FROM family_courses WHERE course_id=%s AND version=%s",
+                              (row["course_id"],row["version"])).fetchone()
+            if family:
+                source=family["source_snapshot"]
+                local_narration=source.get("source_kind")=="private-reader" or bool(source.get("caption_track"))
+                if evidence and source.get("caption_track"):
+                    last=evidence[-1]
+                    check=source.get("caption_checks",{}).get(last["stage"])
+                    if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
+                        caption_review=check["cue"]
+
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
                 "feedback": None if concealed else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
                 "course": public_course(row, draft, row["phase"]), "activity": activity_view(draft, row["phase"]),
-                **({"source_review":source_review} if source_review else {})}
+                **({"source_review":source_review} if source_review else {}),
+                **({"narration_local_only":True} if local_narration else {}),
+                **({"caption_review":caption_review} if caption_review else {})}
 
     def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None):
         if not token:

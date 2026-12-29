@@ -78,7 +78,7 @@ def _input(path: Path, mime: str) -> list[str]:
 def _probe(path: Path, mime: str) -> dict:
     data = _run("ffprobe", ["-v", "error", "-max_alloc", "67108864",
                            "-max_pixels", str(MAX_PIXELS), *_input(path, mime), "-show_entries",
-                           "format=duration:stream=index,codec_type,width,height:stream_disposition=attached_pic",
+                           "format=duration:stream=index,codec_type,codec_name,width,height:stream_disposition=attached_pic:stream_tags=language",
                            "-of", "json"])
     try:
         result = json.loads(data)
@@ -98,7 +98,11 @@ def _probe(path: Path, mime: str) -> dict:
         raise HTTPException(422, "Media duration or stream metadata is unsupported.") from exc
     return {"duration_seconds": duration, "has_video": video is not None,
             "has_audio": audio is not None, "video_index": video_index,
-            "audio_index": audio_index}
+            "audio_index": audio_index,
+            "caption_tracks":[{"index":int(s["index"]),"codec":s.get("codec_name","unknown"),
+                "language":str(s.get("tags",{}).get("language","und"))[:24],
+                "supported":s.get("codec_name") in {"mov_text","webvtt","subrip"}}
+                for s in streams if s.get("codec_type")=="subtitle"]}
 
 
 def _acquire():
@@ -117,7 +121,7 @@ def analyze(path: Path, mime: str) -> dict:
         timestamps = [x for x in timestamps if x < duration]
         return {key: result[key] for key in ("duration_seconds", "has_video", "has_audio")} | {
             "preview_timestamps_seconds": timestamps, "transcript_status": "not_generated",
-            "processing": "local_only",
+            "processing": "local_only", "caption_tracks":result["caption_tracks"],
         }
     finally:
         SLOT.release()

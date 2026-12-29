@@ -1,0 +1,129 @@
+"""Actual local FFmpeg extraction and private caption authoring boundary."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from test_main import database
+from test_family_library import guardian_client
+
+import ai_draft
+import family_authoring
+import family_caption
+import family_narration
+from authoring_queue import AuthoringQueue
+from family_media_analysis import analyze
+
+
+def caption_fixture(tmp_path):
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        pytest.skip("FFmpeg / FFprobe required.")
+    english=tmp_path/"en.vtt"
+    french=tmp_path/"fr.vtt"
+    english.write_text("WEBVTT\n\n00:02.000 --> 00:04.000\nThis is a blue kite.\n\n00:29.500 --> 00:31.000\nNow find the green boat.\n",encoding="utf8")
+    french.write_text("WEBVTT\n\n00:02.000 --> 00:04.000\nBonjour.\n",encoding="utf8")
+    source=tmp_path/"captions.webm"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=c=red:s=160x120:r=5:d=32",
+        "-i",str(english),"-i",str(french),"-map","0:v","-map","1:s","-map","2:s",
+        "-c:v","libvpx","-c:s","webvtt","-metadata:s:s:0","language=eng","-metadata:s:s:1","language=fra",
+        "-threads","1",str(source)],check=True,timeout=20)
+    return source
+
+
+def test_caption_parser_complete_and_bounds(tmp_path):
+    source=caption_fixture(tmp_path)
+    meta=analyze(source,"video/webm")
+    assert not meta["has_audio"] and meta["preview_timestamps_seconds"]==[0,8,16,24]
+    assert [(t["index"],t["language"]) for t in meta["caption_tracks"]]==[(1,"eng"),(2,"fra")]
+    track=family_caption.extract_track(source,"video/webm",1)
+    assert [(c["start_ms"],c["end_ms"]) for c in track["cues"]]==[(2000,4000),(29500,31000)]
+    assert track["caption_covered_ms"]==3500 and track["duration_ms"]==32000
+    assert "red" not in str(track["cues"])  # underlying visual content not inferred
+    assert track["transcript_status"]=="not_generated" and track["coverage_kind"]=="caption_text_only"
+    assert [q["correct"] for q in track["suggestions"]]==["blue","the green boat"]
+    assert family_caption.extract_track(source,"video/webm",2)["track_sha"]!=track["track_sha"]
+    with pytest.raises(HTTPException) as exc:
+        family_caption.extract_track(source,"video/webm",0)
+    assert exc.value.status_code==422
+    for bad in [b"",b"1\n00:00:02,000 --> 00:00:34,000\nFake",b"1\n00:00:03,000 --> 00:00:02,000\nFake"]:
+        with pytest.raises(HTTPException):
+            family_caption.parse_srt(bad,32000)
+
+
+def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch,tmp_path):
+    source=caption_fixture(tmp_path)
+    storage=tmp_path/"owned"
+    if os.name=="nt" and storage.drive.lower()!="e:":
+        storage=Path("E:/study-for-baby-knowledge")/("caption-test-"+uuid4().hex)
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(storage))
+    monkeypatch.setattr(ai_draft,"_configuration",lambda:("https://example.com","fake-model","fake-key"))
+    def forbidden(*args,**kwargs):
+        raise AssertionError("Private caption must not enter a provider or cache lookup")
+    monkeypatch.setattr(family_authoring,"request_family_plan",forbidden)
+    monkeypatch.setattr(family_narration,"prepare_narration",forbidden)
+    monkeypatch.setattr(family_narration,"_path",forbidden)
+    a,b=guardian_client(database),guardian_client(database)
+    route="/api/family/library/media"
+    uploaded=a.post(route,files={"file":("fixture.webm",source.read_bytes(),"video/webm")})
+    assert uploaded.status_code==201,uploaded.text
+    mid=uploaded.json()["id"]
+    root=route+"/"+mid
+    assert b.post(root+"/captions",json={"confirm":True,"track":1}).status_code==404
+    assert a.post(root+"/captions",json={"confirm":False,"track":1}).status_code==422
+    response=a.post(root+"/captions",json={"confirm":True,"track":1})
+    assert response.status_code==200,response.text
+    assert "no-store" in response.headers["cache-control"]
+    track=response.json()
+    body={"request_id":str(uuid4()),"media_sha":track["media_sha"],"track":1,"track_sha":track["track_sha"],
+          "understanding":track["suggestions"][0],"homework":track["suggestions"][1],"confirm_reviewed":True}
+    enqueue=root+"/caption-authoring-jobs"
+    assert b.post(enqueue,json=body).status_code==404
+    assert a.post(enqueue,json={**body,"track":2}).status_code==409
+    assert a.post(enqueue,json={**body,"media_sha":"f"*64}).status_code==409
+    assert a.post(enqueue,json={**body,"understanding":{**body["understanding"],"correct":"red"}}).status_code==422
+    assert a.post(enqueue,json={**body,"homework":body["understanding"]}).status_code==422
+    assert a.post(enqueue,json={**body,"confirm_reviewed":False}).status_code==422
+    # Private generated wording sentinel never reaches the fake provider or narration.
+    body["homework"]={**body["homework"],"question":"What does the late caption PRIVATE-CAPTION-FIXTURE ask you to find?"}
+    queued=a.post(enqueue,json=body)
+    assert queued.status_code==202,queued.text
+    queue=AuthoringQueue(database);job=queue.claim(allow_model=False)
+    result=family_authoring.prepare_family(job["request"])
+    assert result["draft"]["workflow"][1]["prompt"]=="What color is the kite in the caption?"
+    assert result["draft"]["workflow"][2]["options"][1]["label"]=="the green boat"
+    assert result["source"]["caption_checks"]["w-caption-homework"]["cue"]["start_ms"]==29500
+    queue.succeed(job,result,[])
+    path="/api/family/authoring-jobs/"+body["request_id"]+"/approve"
+    assert b.post(path).status_code==404
+    original=next(p for p in storage.rglob("*") if p.is_file())
+    data=original.read_bytes()
+    original.write_bytes(data[:-1]+bytes([data[-1]^1]))
+    assert a.post(path).status_code==409
+    original.write_bytes(data)
+    approved=a.post(path)
+    assert approved.status_code==200,approved.text
+    learner=a.post("/api/family/learners",json={"label":"Synthetic learner","consent":True}).json()["id"]
+    started=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":approved.json()["course_id"]})
+    assert started.status_code==201,started.text
+    room=started.json();url="/api/classrooms/"+room["session_id"]
+    assert room["narration_local_only"] is True and "caption_review" not in room
+    assert a.get(url+"/source-media").content==data
+    def event(room,kind,choice=None):
+        body={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":kind}
+        if choice:body["choice"]=choice
+        response=a.post(url+"/events",json=body);assert response.status_code==200,response.text
+        return response.json()
+    room=event(room,"continue")
+    assert room["narration_local_only"] is True and "caption_review" not in room
+    assert a.get(url+"/narration/"+room["phase"]).status_code==404
+    assert room["activity"]["prompt"]=="What color is the kite in the caption?"
+    room=event(room,"picture","choice-b")
+    assert room["caption_review"]["start_ms"]==2000 and "blue kite" in room["caption_review"]["text"]
+    assert a.get(url+"/narration/"+room["phase"]).status_code==404
+    room=event(room,"picture","choice-a")
+    assert room["phase"]=="done" and room["caption_review"]["start_ms"]==29500
+    assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_other","exercise_correct"]
+    assert b.get(url).status_code==404

@@ -35,6 +35,7 @@ def test_local_video_analysis_and_frame(synthetic_video):
     assert info["duration_seconds"]==pytest.approx(2,abs=.1)
     assert info["has_audio"] and info["has_video"]
     assert info["transcript_status"]=="not_generated"
+    assert info["caption_tracks"]==[]
     frame,mime=processing.preview(synthetic_video,"video/mp4",
         processing.PreviewRequest(confirm=True,kind="frame",start_seconds=.5))
     assert mime=="image/jpeg" and frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9")
@@ -59,6 +60,7 @@ def test_audio_preview_has_real_wav_lengths(tmp_path,ffmpeg_tools):
     info=processing.analyze(path,"audio/wav")
     assert info["has_audio"] and not info["has_video"]
     assert info["duration_seconds"]==12
+    assert info["caption_tracks"]==[]
     capture,mime=processing.preview(path,"audio/wav",
         processing.PreviewRequest(confirm=True,kind="audio",start_seconds=1))
     assert mime=="audio/wav"

@@ -323,7 +323,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     // The immutable rendered page is still the source of truth.
     const privateText=room.activity?.reader_id==='family-pdf'&&'reader_text' in room.activity
       &&typeof room.activity.reader_text==='string'?room.activity.reader_text:null;
-    if(room.activity?.reader_id==='family-pdf'){void teacherAudio.local(privateText||displayedPrompt);return;}
+    if(room.narration_local_only||room.activity?.reader_id==='family-pdf'){void teacherAudio.local(privateText||displayedPrompt);return;}
     const url=familyCourse&&room.activity?.id?
       '/api/classrooms/'+encodeURIComponent(room.session_id)+'/narration/'+encodeURIComponent(room.activity.id):
       asset&&/^[a-z0-9-]+$/i.test(asset)?classroomAudioUrl(room,asset):null;
@@ -508,6 +508,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {(room.phase === 'picture' || room.phase === 'transfer') && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record(room.phase === 'transfer' ? 'transfer' : 'picture',id)}/>}
         {room.feedback&&!sourceReview&&<p className="status" role="status">{room.feedback}</p>}
+        {room.caption_review&&<aside className="studio-current" aria-label="本题字幕依据">
+          <strong>刚才问题的原字幕依据 · {(room.caption_review.start_ms/1000).toFixed(3)}–{(room.caption_review.end_ms/1000).toFixed(3)} 秒</strong>
+          <p lang="en">{room.caption_review.text}</p><small>这是家长审核的字幕，不代表已验证发音或画面。</small>
+        </aside>}
         {room.phase === 'done' && (full || pictureOnly) && <Takeaways room={room} />}
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
         {room.phase === 'done' && room.course.course_id.startsWith('family-')&&<a className="secondary" href="?mode=family&tab=learning" onClick={e=>{e.preventDefault();onFamily(true);}}>回家长端查看学习记录</a>}
