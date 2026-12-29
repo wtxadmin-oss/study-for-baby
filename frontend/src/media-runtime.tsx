@@ -1,6 +1,9 @@
 import {useEffect,useRef,useState,type RefObject} from 'react';
 
-export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:string;activityId:string;onTranscript?:(value:string)=>void}) {
+export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead,onCaptureChange}:{
+  sessionId:string;activityId:string;onTranscript?:(value:string)=>void;
+  onRead:(text:string)=>void;onStopRead:()=>void;onCaptureChange:(active:boolean)=>void
+}) {
   const [enabled,setEnabled]=useState(false);
   const [recording,setRecording]=useState(false);
   const [capturing,setCapturing]=useState(false);
@@ -17,11 +20,13 @@ export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:strin
   const base='/api/classrooms/'+encodeURIComponent(sessionId)+'/media';
   const resetCapture=()=>{
     speechRun.current++;
+    const wasActive=captureActive.current;
     captureActive.current=false;
     const release=cleanup.current;
     cleanup.current=()=>{};
     stop.current=()=>{};
     try{release();}catch{/* Generation has already been invalidated. */}
+    if(wasActive)onCaptureChange(false);
   };
   const cancelCapture=()=>{
     resetCapture();
@@ -36,7 +41,7 @@ export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:strin
   },[base]);
   useEffect(()=>{
     setCapturing(false);setRecording(false);setNotice('');setText('');setFeedback('');setWaiting(false);
-    return ()=>{run.current++;resetCapture();};
+    return ()=>{run.current++;resetCapture();onStopRead();};
   },[base,activityId]);
   useEffect(()=>{
     const pause=()=>{if(captureActive.current)cancelCapture();};
@@ -56,6 +61,7 @@ export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:strin
     resetCapture();
     const current=speechRun.current;
     captureActive.current=true;
+    onCaptureChange(true);
     setCapturing(true);setNotice('正在请求麦克风权限…');
     const live=()=>speechRun.current===current&&!document.hidden;
     const finish=(message:string)=>{
@@ -63,7 +69,6 @@ export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:strin
       resetCapture();
       setCapturing(false);setRecording(false);setNotice(message);
     };
-    window.speechSynthesis?.cancel();
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
       if(!live()){stream.getTracks().forEach(t=>t.stop());return;}
@@ -136,23 +141,23 @@ export function SpeechPanel({sessionId,activityId,onTranscript}:{sessionId:strin
     finally{if(current===run.current)setWaiting(false);}
   }
   function readText(value=text){
-    const engine=window.speechSynthesis;
-    const voice=engine?.getVoices().find(v=>v.localService&&v.lang.startsWith('en'));
-    if(!engine||!voice){setNotice('没有可用的本地英语语音。');return;}
-    engine.cancel();
-    const utterance=new SpeechSynthesisUtterance(value.trim());
-    utterance.voice=voice;engine.speak(utterance);
+    if(!captureActive.current&&!document.hidden&&value.trim())onRead(value.trim());
   }
-  return <details><summary>语音与文字练习</summary>
+  return <details onToggle={e=>{
+    if(!e.currentTarget.open){
+      onStopRead();
+      if(captureActive.current)cancelCapture();
+    }
+  }}><summary>语音与文字练习</summary>
     {enabled&&<div className="actions"><button type="button" disabled={capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':'开始录音'}</button>
       {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
     {!enabled&&<small>语音服务未启用，可进行文字练习。</small>}
     <label>练习文字<input maxLength={300} value={text} onChange={e=>setText(e.target.value)}/></label>
-    <button type="button" onClick={()=>readText()} disabled={!text.trim()}>本地朗读</button>
-    <button type="button" onClick={()=>window.speechSynthesis?.cancel()}>停止朗读</button>
-    {dialogue&&<button type="button" disabled={waiting||!text.trim()} onClick={()=>void askTeacher()}>请求老师反馈</button>}
-    {feedback&&<p aria-live="polite" lang="en">{feedback} <button type="button" onClick={()=>readText(feedback)}>朗读反馈</button></p>}
-    {onTranscript&&<button type="button" disabled={!text.trim()} onClick={()=>onTranscript(text.trim())}>确认文字</button>}
+    <button type="button" onClick={()=>readText()} disabled={capturing||!text.trim()}>本地朗读</button>
+    <button type="button" onClick={onStopRead}>停止朗读</button>
+    {dialogue&&<button type="button" disabled={capturing||waiting||!text.trim()} onClick={()=>void askTeacher()}>请求老师反馈</button>}
+    {feedback&&<p aria-live="polite" lang="en">{feedback} <button type="button" disabled={capturing} onClick={()=>readText(feedback)}>朗读反馈</button></p>}
+    {onTranscript&&<button type="button" disabled={capturing||!text.trim()} onClick={()=>onTranscript(text.trim())}>确认文字</button>}
     {notice&&<p role="status">{notice}</p>}
   </details>;
 }

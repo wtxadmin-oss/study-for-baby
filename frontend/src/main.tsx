@@ -261,18 +261,36 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
 
   const cue=useSyncExternalStore(teacherAudio.subscribe,teacherAudio.snapshot);
   const audioOperation=useRef(0);
+  const practiceOperation=useRef<number|null>(null);
+  const micActive=useRef(false);
+  const [micBusy,setMicBusy]=useState(false);
+  function captureChanged(active:boolean){
+    micActive.current=active;
+    if(active)stopPlayback();
+    setMicBusy(active);
+  }
+  function stopPractice(){
+    if(practiceOperation.current===audioOperation.current)stopPlayback('paused');
+  }
+  function readPractice(text:string){
+    if(micActive.current||document.hidden||sending.current)return;
+    stopPlayback();
+    practiceOperation.current=audioOperation.current;
+    void teacherAudio.local(text);
+  }
   const [initialGreeting]=useState(()=>initialRoom?takeFamilyGreeting():null);
   const greeting=useRef(initialGreeting);
   function stopPlayback(next:AudioCue='idle') {
     audioOperation.current++;
+    practiceOperation.current=null;
     teacherAudio.stop(next);
   }
   useEffect(()=>{
     const pauseHidden = () => {
-      if(document.hidden&&activeCue(teacherAudio.snapshot()))stopPlayback('paused');
+      if(document.hidden)stopPlayback(activeCue(teacherAudio.snapshot())?'paused':'idle');
     };
     const pausePage = () => {
-      if(activeCue(teacherAudio.snapshot()))stopPlayback('paused');
+      stopPlayback(activeCue(teacherAudio.snapshot())?'paused':'idle');
     };
     document.addEventListener('visibilitychange',pauseHidden);
     window.addEventListener('pagehide',pausePage);
@@ -281,7 +299,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   },[room?.session_id,room?.phase]);
 
   function playListening() {
-    if (!room || !isListening(room) || sending.current) return;
+    if (!room || !isListening(room) || sending.current || micActive.current || document.hidden) return;
     stopPlayback();setStatus('');
     const operation=audioOperation.current;
     const asset=room.activity?.audio_asset_id;
@@ -297,7 +315,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   }
 
   function speak(){
-    if(!room||!displayedPrompt)return;
+    if(!room||!displayedPrompt||micActive.current||document.hidden||sending.current)return;
     stopPlayback();const operation=audioOperation.current;
     const asset=room.activity?.audio_asset_id;
     const familyCourse=room.course.course_id.startsWith('family-');
@@ -438,10 +456,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
           <ReaderSourceReview key={reviewIdentity} room={room} source={sourceReview}
             onSpeak={()=>{stopPlayback();void teacherAudio.local(sourceReview.reader_text);}}
             onClose={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(null);}}/></>:<>
-        <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={room.activity?.kind==='speaking'||isListeningChoice(room)} cue={cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(cue,room.phase==='done'?'我们做完啦':isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
+        <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy?'idle':cue,micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
-          <button className="secondary" onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
+          <button className="secondary" disabled={micBusy||busy} onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
         </>}
         {!displayedPrompt && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
@@ -466,9 +484,11 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
-          <SpeechPanel sessionId={room.session_id} activityId={room.activity.id} onTranscript={()=>record('practice_done')}/>
-          <button disabled={busy} onClick={()=>record('practice_done')}>我练习了</button>
-          <button disabled={busy} onClick={()=>record('practice_skip')}>跳过跟读</button>
+          <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
+            onRead={readPractice} onStopRead={stopPractice} onCaptureChange={captureChanged}
+            onTranscript={()=>record('practice_done')}/>
+          <button disabled={busy||micBusy} onClick={()=>record('practice_done')}>我练习了</button>
+          <button disabled={busy||micBusy} onClick={()=>record('practice_skip')}>跳过跟读</button>
         </div>}
         {room.phase === 'demo' && !pending.current && <div className="actions">
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
@@ -491,7 +511,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
         </>}
-        <footer>课程 V{room.course.version} · 不上传摄像头画面或录音</footer>
+        <footer>课程 V{room.course.version} · 默认在设备本地识别；可选语音和视觉服务仅在本次明确授权后传输</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}
       </div>
