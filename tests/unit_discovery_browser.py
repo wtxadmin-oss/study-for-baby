@@ -102,6 +102,7 @@ try:
             result=search("Power Up 第二版 Level 1 Unit 5")
             expect(result.get_by_text("尚未核实该单元",exact=False)).to_be_visible()
             expect(result.get_by_role("link",name="学生用书 · Unit 1")).to_have_count(0)
+            expect(result.get_by_role("region",name="公开学生用书原页样章")).to_have_count(0)
             result.get_by_role("button",name="加入我的教材架").click()
             author=page.get_by_role("region",name="家庭专属课程")
             expect(author.get_by_label("参考单元")).to_have_value("unverified")
@@ -110,8 +111,11 @@ try:
             expect(author.get_by_role("button",name="使用标准课程模板")).to_be_disabled()
             shelf=page.get_by_role("region",name="家庭教材架")
             expect(shelf.get_by_role("link",name="学生用书 · Unit 1")).to_have_count(0)
+            result=search("Power Up 初版 Level 1 Unit 1")
+            expect(result.get_by_role("region",name="公开学生用书原页样章")).to_have_count(0)
             result=search("Power Up 初版 Level 1 Unit 5")
             expect(result.get_by_text("仅核实该单元教学目录",exact=False)).to_be_visible()
+            expect(result.get_by_role("region",name="公开学生用书原页样章")).to_have_count(0)
             result.get_by_role("button",name="加入我的教材架").click()
             expect(author.get_by_label("参考单元")).to_have_value("1") # Unit 5's actual curated topic index, NOT Unit 1.
             expect(author.get_by_role("paragraph").filter(has_text="Unit 5：识别玩具")).to_be_visible()
@@ -175,6 +179,49 @@ try:
             assert room["evidence"]==[]
             page.get_by_role("button",name="读完这一页，继续").click()
             expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
+            pinned_before=ctx.request.get(origin+"/api/classrooms/"+sid).json()
+            assert len(pinned_before["evidence"])==1
+            page.get_by_role("link",name="家长端",exact=True).click()
+            result=search("Power Up 第二版 Level 1 Unit 1")
+            sample=result.get_by_role("region",name="公开学生用书原页样章")
+            expect(sample).to_be_visible()
+            link=sample.get_by_role("link",name="直接看公开样章 · Unit 1 部分原页（印刷页 6–13）")
+            pdf="https://assets.cambridge.org/97810098/10029/excerpt/9781009810029_excerpt.pdf"
+            expect(link).to_have_attribute("href",pdf+"#page=3")
+            expect(link).to_have_attribute("target","_blank")
+            expect(link).to_have_attribute("rel","noopener noreferrer")
+            expect(link).to_have_attribute("referrerpolicy","no-referrer")
+            expect(sample).to_contain_text("不是完整单元")
+            expect(result).to_contain_text("公开练习册样章为 Unit 5")
+            expect(result.get_by_role("link",name="已有授权？在 Cambridge One 查看")).to_be_visible()
+            expect(result.get_by_role("link",name="学生用书 · Unit 1")).to_be_visible()
+            # Intercept only the verified destination to test the external
+            # navigation contract without downloading any protected content.
+            # Publisher PDF page range was separately verified; this is not
+            # a claim of actual phone PDF rendering or entitlement.
+            requested=[]
+            def external_sample(route):
+                requested.append((route.request.url,route.request.headers.get("referer")))
+                route.fulfill(content_type="text/html",body="<p>Synthetic external navigation fixture</p>")
+            ctx.route(pdf,external_sample)
+            with ctx.expect_page() as popup_info:
+                link.click()
+            popup=popup_info.value
+            popup.wait_for_url(pdf+"#page=3")
+            assert popup.evaluate("window.opener===null")
+            assert requested==[(pdf,None)],requested
+            popup.close()
+            ctx.unroute(pdf,external_sample)
+            assert ctx.request.get(origin+"/api/classrooms/"+sid).json()==pinned_before
+            assert len(ctx.request.get(base+"/learners/"+learner+"/classrooms").json()["rooms"])==1
+            assert len(ctx.request.get(base+"/authoring-jobs").json()["jobs"])==1
+            result=search("Power Up 第二版 Level 1 Unit 2")
+            expect(result.get_by_role("region",name="公开学生用书原页样章")).to_have_count(0)
+            matches=result.get_by_role("region",name="本家庭匹配单元")
+            matches.get_by_role("button",name="继续这一版课堂").click()
+            expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
+            assert page.evaluate("sessionStorage.getItem('study-for-baby-s04')")==sid
+            assert ctx.request.get(origin+"/api/classrooms/"+sid).json()==pinned_before
             with database.transaction() as db:
                 family_id=db.execute("SELECT family_id FROM learners WHERE id=%s",(learner,)).fetchone()["family_id"]
             exact_path=object_path(family_id,UUID(media_id))
@@ -200,7 +247,7 @@ try:
             assert [e["result"] for e in ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"]]==["reading_viewed","pupil_audio_unavailable","reading_viewed","comprehension_correct","workbook_attempted"]
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             browser.close()
-            print("PASS exact Unit 5 source warnings, exact unit draft focus/review, committed start response lost, learner switch, explicit resume and retained page/evidence at 390px")
+            print("PASS exact Unit 1 public PDF external destination, no referrer/opener, wrong unit/edition denied, no writes, original room resumed; actual mobile-width discovery and retained evidence.")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

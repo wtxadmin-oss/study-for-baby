@@ -51,6 +51,9 @@ function TextbookInfo({book}:{book:UnitTextbook}) {
     book.source_url==='https://shop.cambridge.org/english/product/2700248230'&&
     book.publisher_resources?.some(resource=>resource.role==='pupil_book'&&resource.isbn==='9781009810029'&&resource.unit===1)&&
     book.publisher_resources?.some(resource=>resource.role==='activity_book'&&resource.isbn==='9781009810081'&&resource.unit===1);
+  // Public PDF metadata is a separate affordance, not an authorized
+  // full textbook source. Only show the exact verified Unit 1 resource.
+  const publicPupilSample=cambridgeOne&&(unit===undefined||unit===1);
   return <div className="sfb-book-info">
     <h3>{book.title}</h3><p>{edition} · {level}</p>
     {unit!==undefined&&<p className="sfb-alert"><strong>请求 Unit {unit}：</strong>{unitStatus==='publisher_login_required'?'出版社列有该单元入口，仍需核对家庭授权和实际原页。':unitStatus==='syllabus_only'?'仅核实该单元教学目录；未取得原书。':'尚未核实该单元，以下仅为书目级参考。'}</p>}
@@ -69,6 +72,12 @@ function TextbookInfo({book}:{book:UnitTextbook}) {
           <div><dt>原练习册页面（Activity Book）</dt><dd>未取得原页</dd></div>
         </dl>
         <small>在线练习不等于纸质练习册原页。练习册 Digital Pack 提供在线练习和学习资料，不能据此认定已取得电子练习册。<a href="https://cambridgeonehelp.cambridge.org/hc/en-gb/articles/41606489238034-What-is-the-difference-between-the-Student-s-Book-code-and-the-Workbook-code" target="_blank" rel="noopener noreferrer">查看官方授权说明</a></small>
+      </section>}
+      {publicPupilSample&&<section className="sfb-publisher-access" aria-label="公开学生用书原页样章">
+        <a className="sfb-publisher-entry" href="https://assets.cambridge.org/97810098/10029/excerpt/9781009810029_excerpt.pdf#page=3"
+          target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">直接看公开样章 · Unit 1 部分原页（印刷页 6–13）</a>
+        <p>出版社公开的学生用书 PDF，无需登录。PDF 第 3–10 页为 Unit 1 部分原页；如手机未跳到第 3 页，请翻到印刷页 6。</p>
+        <small>仅供外部阅读核对，不是完整单元，不包含已验证可播放的原音或对应练习册。打开不生成课堂、不记录学习结果。</small>
       </section>}
       <p><strong>官方样章 · 登录后核对</strong></p>
       <ul>{book.publisher_resources.map(resource=><li key={resource.role}>

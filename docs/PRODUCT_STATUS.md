@@ -142,3 +142,6 @@ Independent E-drive PostgreSQL 18.7 and actual verified Whisper CPU: 3 targeted 
 
 
 2026-12-30: T01/T04/T09 Windows E 盘本机 OCR 依赖真实安装替代方案与验收完成：官方 Tesseract 5.5.3.20260724 发布包和 7-Zip 26.06 发布摘要固定，使用已核对的解包工具仅提取程序/DLL/许可文档到个人 E 盘，英语模型 tessdata_fast 4.1.0 核对 Git blob、SHA-256 与大小；不执行安装器、不注册服务、不更改全局 PATH。固定 60 个运行文件摘要，启动和每次启用锁的 OCR 复核；未知 DLL、同尺寸替换、锁摘要篡改均拒绝。默认关闭，新增显式 -UseLocalOCR 启动参数（尚未切换正式 E 服务）。真实 Windows Tesseract 成功识别合成扫描 PDF 英文，扫描练习册出现实际一字误识别 (“chatr”) 后，由家长原页校对、确认和保存正确文字，再固定原题区域、发布、刷新与未评分练习通过。4 项专项、168 后端、9 控制器、14 恢复及 390px 浏览器通过（4 后端跳过、1 缺 Flite 的测试未选、1 Windows 符号链接权限跳过）。从独立新目录重放提取脚本、锁校验通过；全程无真实教材/儿童数据、付费 API 或公司服务；实际设备、原教材授权及持久 HTTPS 仍待验。见 LOCAL_OCR_WINDOWS.md。
+
+
+2026-12-30: 精确 Power Up 第二版 Level 1 Unit 1 教材发现卡同时提供[出版社公开学生用书部分样章](https://assets.cambridge.org/97810098/10029/excerpt/9781009810029_excerpt.pdf#page=3)。匿名访问出版社 PDF 已核验：ISBN 9781009810029，PDF 第 3–10 页对应印刷页 6–13，仅部分 Unit 1 原页；公开练习册 ISBN 9781009810081 为 Unit 5 印刷页 56–67，不是 Unit 1 配套。仅外链另页打开，no-referrer/no-opener，不下载、复制或嵌入教材，不生成教师朗读/练习、不写学习证据；保留 BlinkLearning 与 Cambridge One 授权入口。如手机阅读器未跳页，按印刷页号定位；完整单元、配套练习册及原音仍未核实授权。独立 Windows E 盘 PostgreSQL 18.7 和真实 390px 浏览器通过：精确版次/单元范围、外链目标和无 referrer/opener（拦截为合成导航页，不复制教材）、无课堂/备课/证据写入、返回同一课堂同一页；168 后端、9 控制器、14 恢复及 TypeScript/Vite 通过（4 后端跳过、1 Flite 未选、1 Windows 符号链接权限跳过）。真实手机网络 PDF 渲染及正式 E 应用切换未验证。
