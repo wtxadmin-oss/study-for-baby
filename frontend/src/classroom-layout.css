@@ -62,3 +62,7 @@
 /* Preparing/buffering are visibly different from actual speech. */
 .classroom-page .teacher-ready .owl-hover{animation:none}
 .classroom-page .class-question .class-lesson-label{line-height:1.35;max-width:100%;white-space:normal}
+.caption-teaching-card{padding:.8rem;margin:.6rem 0;background:#f0faf7;border:2px solid transparent;border-radius:12px}
+.caption-teaching-card p{font-size:1.18rem;font-weight:600;overflow-wrap:anywhere;margin:.35rem 0 .6rem}
+.caption-teaching-card.is-current{border-color:#219b85;background:#def6ed}
+.caption-teaching-card .actions{flex-wrap:wrap}

@@ -5,7 +5,7 @@ import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import HTTPException
@@ -171,6 +171,30 @@ class PostgreSQL:
             raise HTTPException(404, "Classroom expired or missing.")
 
     @staticmethod
+    def _family_source(db, row):
+        if row["release_channel"]!="family":
+            return None
+        family=db.execute("SELECT source_snapshot FROM family_courses WHERE course_id=%s AND version=%s",
+                          (row["course_id"],row["version"])).fetchone()
+        return family["source_snapshot"] if family else None
+
+    @staticmethod
+    def _caption_source_available(db, source):
+        # Check the already-pinned family revision again before committing
+        # an observation. This cannot establish attention or audibility.
+        from family_media import checked_media
+        try:
+            owner=UUID(source["media_owner"])
+            media=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                             (UUID(source["media_id"]),owner)).fetchone()
+            if not media or media["mime"]!=source["mime"] or media["size"]!=source["size"]:
+                return False
+            checked_media(owner,media,source["media_sha"])
+            return True
+        except (HTTPException,KeyError,ValueError,TypeError):
+            return False
+
+    @staticmethod
     def _snapshot(db, sid, token, *, require_browser_token=False):
         row = db.execute("""SELECT s.session_id,s.phase,s.result,s.browser_token_hash,v.*
                          FROM classrooms s JOIN course_versions v USING (course_id,version)
@@ -181,28 +205,42 @@ class PostgreSQL:
         draft = definition(row)
         concealed=any(step.kind=="listening" and row["phase"] in {step.id,step.id+"-choice"} for step in (draft.workflow or []))
         source_review=committed_source_review(draft,evidence)
-        local_narration=False
+        source=PostgreSQL._family_source(db,row)
+        # Missing family source provenance must not grant cached audio access.
+        local_narration=(row["release_channel"]=="family" and source is None) or bool(
+            source and (source.get("source_kind")=="private-reader" or source.get("caption_track")))
         caption_review=None
-        if row["release_channel"]=="family":
-            # Missing source provenance must not grant access to cached provider audio.
-            local_narration=True
-            family=db.execute("SELECT source_snapshot FROM family_courses WHERE course_id=%s AND version=%s",
-                              (row["course_id"],row["version"])).fetchone()
-            if family:
-                source=family["source_snapshot"]
-                local_narration=source.get("source_kind")=="private-reader" or bool(source.get("caption_track"))
-                if evidence and source.get("caption_track"):
-                    last=evidence[-1]
-                    check=source.get("caption_checks",{}).get(last["stage"])
-                    if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
-                        caption_review=check["cue"]
+        caption_teaching=None
+        caption_source_missing=False
+        activity=activity_view(draft,row["phase"])
+        caption_checks=source.get("caption_checks",{}) if source and source.get("caption_track") else {}
+        if caption_checks:
+            if activity.get("kind")=="media":
+                # Only the selected, reviewed cues, not the full text track
+                # or any answer key, are projected during the teaching phase.
+                caption_teaching=sorted((item["cue"] for item in caption_checks.values()),
+                                        key=lambda cue:(cue["start_ms"],cue["index"]))
+            caption_source_missing=(row["phase"] in caption_checks and
+                not any(e["stage"]=="w-original-media" and e["result"]=="media_viewed" for e in evidence))
+            if caption_source_missing:
+                # A room paused on an old, source-skipped question can finish
+                # unverified without presenting choices or suggesting failure.
+                activity={**activity,"prompt":None,"options":[]}
+            elif evidence:
+                last=evidence[-1]
+                check=caption_checks.get(last["stage"])
+                if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
+                    caption_review=check["cue"]
 
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
-                "feedback": None if concealed else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
-                "course": public_course(row, draft, row["phase"]), "activity": activity_view(draft, row["phase"]),
+                "feedback": None if concealed or caption_source_missing else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
+                "course": public_course(row, draft, row["phase"]), "activity":activity,
                 **({"source_review":source_review} if source_review else {}),
                 **({"narration_local_only":True} if local_narration else {}),
-                **({"caption_review":caption_review} if caption_review else {})}
+                **({"caption_review":caption_review} if caption_review else {}),
+                **({"caption_course":True} if caption_checks else {}),
+                **({"caption_teaching":caption_teaching} if caption_teaching else {}),
+                **({"caption_source_missing":True} if caption_source_missing else {})}
 
     def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None):
         if not token:
@@ -275,7 +313,16 @@ class PostgreSQL:
                     raise HTTPException(409, "Event ID already used with a different payload.")
                 return self._snapshot(db, sid, token)
             draft=definition(row)
-            phase, result = transition(draft, row["phase"], event, allow_legacy=row["definition"] is None)
+            source=self._family_source(db,row)
+            caption_checks=source.get("caption_checks",{}) if source and source.get("caption_track") else {}
+            caption_media_required=bool(caption_checks and row["phase"]=="w-original-media")
+            caption_source_missing=bool(row["phase"] in caption_checks and not db.execute(
+                "SELECT 1 FROM classroom_events WHERE session_id=%s AND stage='w-original-media' AND result='media_viewed' LIMIT 1",
+                (sid,)).fetchone())
+            phase, result = transition(draft,row["phase"],event,allow_legacy=row["definition"] is None,
+                caption_media_required=caption_media_required,caption_source_missing=caption_source_missing)
+            if caption_media_required and result=="media_viewed" and not self._caption_source_available(db,source):
+                phase,result="done","media_unavailable"
             step=next((item for item in (draft.workflow or []) if row["phase"] in {item.id,item.id+"-choice"}),None)
             ref=getattr(step,"competency_id",None) if step else None
             db.execute("INSERT INTO classroom_events (session_id,event_id,input,result,stage,competency_id) VALUES (%s,%s,%s,%s,%s,%s)",

@@ -98,9 +98,34 @@ try:
             expect(page.get_by_role("heading",name="和 Momo 看原素材")).to_be_visible()
             video=page.locator("video[aria-label=家庭原素材]")
             page.wait_for_function("document.querySelector('video[aria-label=家庭原素材]').readyState>=1")
-            video.evaluate("el=>{el.playbackRate=8;return el.play()}")
+            teaching=page.get_by_role("region",name="Momo 原字幕带读")
+            expect(teaching).to_contain_text("This is a blue kite.")
+            expect(teaching).to_contain_text("Now find the green boat.")
+            expect(teaching).not_to_contain_text("Bonjour")
+            expect(teaching).to_contain_text("2.000–4.000")
+            click("定位第 1 句")
+            assert video.evaluate("el=>el.paused&&Math.abs(el.currentTime-2)<.15")
+            click("听 Momo 读第 1 句")
+            page.wait_for_function("captionSpeech.spoken.includes('This is a blue kite.')")
+            assert video.evaluate("el=>el.paused")
+            click("定位第 2 句")
+            assert video.evaluate("el=>el.paused&&Math.abs(el.currentTime-29.5)<.15")
+            click("听 Momo 读第 2 句")
+            page.wait_for_function("captionSpeech.spoken.includes('Now find the green boat.')")
+            # Restore the same pinned classroom and present the same cues;
+            # nothing is recorded until the original media is completed.
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            assert ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"]==[]
+            page.reload()
+            expect(teaching).to_contain_text("This is a blue kite.")
+            expect(teaching).to_contain_text("Now find the green boat.")
+            video.evaluate("el=>{el.currentTime=0;el.playbackRate=8;return el.play()}")
+
             expect(page.get_by_role("button",name="看完了，继续练习")).to_be_enabled(timeout=12000);click("看完了，继续练习")
             expect(page.get_by_text("What color is the kite in the caption?",exact=True)).to_be_visible()
+            expect(teaching).to_have_count(0)
+            expect(page.get_by_text("This is a blue kite.",exact=True)).to_have_count(0)
+            expect(page.get_by_text("Now find the green boat.",exact=True)).to_have_count(0)
             expect(page.get_by_role("complementary",name="本题字幕依据")).to_have_count(0)
             page.wait_for_function("captionSpeech.spoken.includes('What color is the kite in the caption?')")
             click("选择red")
@@ -116,8 +141,29 @@ try:
             assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_other","exercise_correct"]
             assert not any("/narration/" in url for url in requests)
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            # A second room with the same approved course but missing original
+            # bytes finishes unverified instead of presenting any answer.
+            learner=ctx.request.get(origin+"/api/family/learners").json()["learners"][0]["id"]
+            course=room["course"]["course_id"]
+            new_room=ctx.request.post(origin+f"/api/family/learners/{learner}/classrooms",data={"course_id":course}).json()
+            original=next(p for p in media.rglob("*") if p.is_file());held=tmp/"held";original.rename(held)
+            try:
+                page.goto(origin+"/?mode=family")
+                page.evaluate("(sid)=>sessionStorage.setItem('study-for-baby-s04',sid)",new_room["session_id"])
+                page.goto(origin+"/")
+                expect(page.get_by_role("alert").filter(has_text="原素材暂不可用")).to_be_visible()
+                expect(page.get_by_role("button",name="看完了，继续练习")).to_be_disabled()
+                expect(teaching).to_have_count(0)
+                click("结束本次课堂（字幕未验证）")
+                expect(page.get_by_text("本次未完成的字幕理解题保持未验证",exact=False)).to_be_visible()
+                skipped=ctx.request.get(origin+"/api/classrooms/"+new_room["session_id"]).json()
+                assert skipped["phase"]=="done" and skipped["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
+                expect(page.get_by_role("button",name="选择blue")).to_have_count(0)
+                assert not ctx.request.get(origin+f"/api/family/learners/{learner}/progress").json()["competencies"]
+            finally:
+                held.rename(original)
             browser.close()
-            print("PASS 390px actual caption track selection, late cue seek, guardian review, original playback, exact questions and timed feedback, local speech, refresh preserves evidence")
+            print("PASS 390px actual caption track selection, late cue seek, guardian review, pinned cue teaching/local speech, independent question concealment, timed feedback, restored evidence and missing-source unverified finish")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

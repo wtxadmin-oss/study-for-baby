@@ -110,6 +110,7 @@ def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch
     assert started.status_code==201,started.text
     room=started.json();url="/api/classrooms/"+room["session_id"]
     assert room["narration_local_only"] is True and "caption_review" not in room
+    assert room["caption_teaching"]==track["cues"] and room["caption_course"] is True
     assert a.get(url+"/source-media").content==data
     def event(room,kind,choice=None):
         body={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":kind}
@@ -117,7 +118,7 @@ def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch
         response=a.post(url+"/events",json=body);assert response.status_code==200,response.text
         return response.json()
     room=event(room,"continue")
-    assert room["narration_local_only"] is True and "caption_review" not in room
+    assert room["narration_local_only"] is True and "caption_review" not in room and "caption_teaching" not in room
     assert a.get(url+"/narration/"+room["phase"]).status_code==404
     assert room["activity"]["prompt"]=="What color is the kite in the caption?"
     room=event(room,"picture","choice-b")
@@ -127,3 +128,66 @@ def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch
     assert room["phase"]=="done" and room["caption_review"]["start_ms"]==29500
     assert [e["result"] for e in room["evidence"]]==["media_viewed","comprehension_other","exercise_correct"]
     assert b.get(url).status_code==404
+    assert not a.get(f"/api/family/learners/{learner}/progress").json()["competencies"]
+
+    def new_room():
+        created=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":approved.json()["course_id"]})
+        assert created.status_code==201,created.text
+        new=created.json()
+        return new,"/api/classrooms/"+new["session_id"]
+    # Source-skipped caption lesson has no independent question or score.
+    skip,skip_url=new_room()
+    attempt={"event_id":str(uuid4()),"activity_id":skip["phase"],"kind":"media_skip"}
+    skipped=a.post(skip_url+"/events",json=attempt)
+    assert skipped.status_code==200 and skipped.json()["phase"]=="done"
+    assert skipped.json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
+    assert a.post(skip_url+"/events",json=attempt).json()==skipped.json()
+    assert a.post(skip_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-caption-check","kind":"picture","choice":"choice-a"}).status_code==409
+    # If bytes disappear between playback and commit, do not accept a new
+    # observation merely because a client asks to Continue.
+    missing,missing_url=new_room()
+    original.unlink()
+    try:
+        missing_result=a.post(missing_url+"/events",json={"event_id":str(uuid4()),"activity_id":missing["phase"],"kind":"continue"})
+        assert missing_result.status_code==200 and missing_result.json()["phase"]=="done"
+        assert missing_result.json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
+    finally:
+        original.write_bytes(data)
+    # Reproduce a room paused after a historical skip, as if the old domain
+    # transition had been used. Do not mutate the saved evidence afterwards.
+    import store
+    original_transition=store.transition
+    def legacy_transition(draft,phase,event,**kwargs):
+        return original_transition(draft,phase,event,allow_legacy=kwargs.get("allow_legacy",False))
+    legacy,legacy_url=new_room()
+    with monkeypatch.context() as old:
+        old.setattr(store,"transition",legacy_transition)
+        old_skip=a.post(legacy_url+"/events",json={"event_id":str(uuid4()),"activity_id":legacy["phase"],"kind":"media_skip"})
+        assert old_skip.json()["phase"]=="w-caption-check"
+    restored=a.get(legacy_url).json()
+    assert restored["caption_source_missing"] and restored["activity"]["options"]==[] and restored["activity"]["prompt"] is None
+    assert restored["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
+    # Even a valid choice-a (the correct answer) sent by a stale client is
+    # not accepted as correct/incorrect when the source was never observed.
+    stale=a.post(legacy_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-caption-check","kind":"picture","choice":"choice-a"})
+    assert stale.status_code==200 and stale.json()["phase"]=="done"
+    assert stale.json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"},
+                                     {"stage":"w-caption-check","result":"caption_unverified"}]
+    assert "caption_review" not in stale.json()
+    assert not a.get(f"/api/family/learners/{learner}/progress").json()["competencies"]
+    # Existing committed historical outcomes are not rewritten. Only the
+    # next response under the new gate remains unverified.
+    legacy2,legacy2_url=new_room()
+    with monkeypatch.context() as old:
+        old.setattr(store,"transition",legacy_transition)
+        assert a.post(legacy2_url+"/events",json={"event_id":str(uuid4()),"activity_id":legacy2["phase"],"kind":"media_skip"}).json()["phase"]=="w-caption-check"
+        prior_id=str(uuid4())
+        prior=a.post(legacy2_url+"/events",json={"event_id":prior_id,"activity_id":"w-caption-check","kind":"picture","choice":"choice-b"})
+        assert prior.json()["phase"]=="w-caption-homework"
+    historical=a.get(legacy2_url).json()
+    assert historical["caption_source_missing"] and historical["evidence"][-1]["result"]=="comprehension_other"
+    assert "caption_review" not in historical and historical["feedback"] is None
+    repaired=a.post(legacy2_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-caption-homework","kind":"media_skip"})
+    assert repaired.status_code==200 and repaired.json()["phase"]=="done"
+    assert [e["result"] for e in repaired.json()["evidence"]]==["media_unavailable","comprehension_other","caption_unverified"]
+    assert not a.get(f"/api/family/learners/{learner}/progress").json()["competencies"]

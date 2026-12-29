@@ -36,7 +36,8 @@ def decide(phase, event: Attempt, flow="single"):
                       phase, event, allow_legacy=True)
 
 
-def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=False):
+def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=False,
+               caption_media_required=False, caption_source_missing=False):
     if event.activity_id != phase and not (allow_legacy and event.activity_id is None and event.step_id == "S04"):
         raise HTTPException(409, "Event does not match the active classroom phase.")
     if draft.workflow is not None:
@@ -61,6 +62,19 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                 elif step.kind == "media" and event.kind in {"continue","media_skip"}:
                     _no_answer(event)
                     result="media_viewed" if event.kind=="continue" else "media_unavailable"
+                    if caption_media_required and event.kind=="media_skip":
+                        return "done",result
+                elif caption_source_missing and step.kind in {"comprehension","exercise"}:
+                    # A pre-upgrade room may already be at a question after
+                    # skipping its source. Record no scored response, even
+                    # when an old client submits a valid choice.
+                    if event.kind=="picture":
+                        _score_choice(step,event)
+                    elif event.kind=="media_skip":
+                        _no_answer(event)
+                    else:
+                        raise HTTPException(409,"This question has no verified source observation.")
+                    return "done","caption_unverified"
                 elif step.kind == "reading" and event.kind == "continue":
                     _no_answer(event)
                     result="reading_viewed"
