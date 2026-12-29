@@ -123,6 +123,34 @@ def install_classroom_media(app,database,cookie_name):
         return FileResponse(path,media_type=row["mime"],content_disposition_type="inline",
                             headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
+    @app.get("/api/classrooms/{sid}/source-scene/{index}")
+    def classroom_scene(sid:UUID,index:int,request:Request):
+        from family_scenes import decode_frame
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        projected=room.get("caption_teaching",[]) if room["phase"]=="w-original-media" else [room.get("caption_review")]
+        cue=next((item for item in projected if item and item.get("index")==index and item.get("frame_sha")),None)
+        if room.get("timed_source_kind")!="scene" or not cue:
+            raise HTTPException(404,"No reviewed video frame for this activity.")
+        with database.transaction() as db:
+            owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
+                JOIN classrooms c USING(course_id,version) JOIN learners l ON l.id=c.learner_id
+                WHERE c.session_id=%s AND l.family_id=f.family_id AND c.phase=%s
+                AND c.expires_at>now() FOR SHARE OF c""",(sid,room["phase"])).fetchone()
+            if not owner:raise HTTPException(404,"No reviewed video frame for this activity.")
+            source=owner["source_snapshot"]
+            if (source.get("media_owner")!=str(owner["family_id"]) or source.get("scene_recipe")!="ffmpeg-preview-jpeg-v1"
+                    or not any(item["cue"]==cue for item in source.get("scene_checks",{}).values())):
+                raise HTTPException(404,"No reviewed video frame for this activity.")
+            row=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                (UUID(source["media_id"]),owner["family_id"])).fetchone()
+            if not row or row["mime"]!=source["mime"] or row["size"]!=source["size"]:
+                raise HTTPException(409,"Original family video unavailable.")
+            path,digest=checked_media(owner["family_id"],row,source["media_sha"])
+            data,_=decode_frame(path,row["mime"],cue["start_ms"],cue["frame_sha"])
+            checked_media(owner["family_id"],row,digest)
+        return Response(data,media_type="image/jpeg",headers={"Cache-Control":"private, no-store",
+                        "X-Content-Type-Options":"nosniff"})
+
     def original_audio(sid,step_id,request,kind):
         from private_reading import workbook_binding,checked_workbook_audio
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)

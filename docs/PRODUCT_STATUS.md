@@ -10,7 +10,7 @@ Three separate audiences use the same React/FastAPI modular backend: teaching St
 
 | ID | Implemented scope (current dev) | Remaining gates / gaps |
 |---|---|---|
-| T01 | Words, patterns, relationships, competency entries, versioned sources and approved publisher references; owned PDF native text or reviewed local English OCR, private media and English ASR selected windows (up to 90 s), corrected or confirmed transcript cues, original bytes pinned | Licensed complete requested publisher unit, original pupil-recording exercise support, complex page layout / handwriting, multilingual and long multi-segment visual semantic analysis |
+| T01 | Words, patterns, relationships, competency entries, versioned sources and approved publisher references; owned PDF native text or reviewed local English OCR, private media and English ASR selected windows (up to 90 s), corrected or confirmed transcript cues, selected verified video frames and guardian descriptions, original bytes pinned | Licensed complete requested publisher unit, original pupil-recording exercise support, complex page layout / handwriting, multilingual and long multi-segment visual semantic analysis |
 | T02 | Versioned ordered classroom workflow, guarded choices, reading every selected reviewed PDF page, referenced comprehension, ordered original-workbook activity list with scan region and optional pinned original audio; supplemental media-based exercises remain separate | Broader whole-unit types and competency mappings; no automatic publisher answer verification or pronunciation score |
 | T03 | Teaching Studio step editor/rehearsal, approved assets, draft persistence and source preview; guardian paired unit editor with source evidence and original audio/scan review | Richer teaching authoring UX, animation assets, lesson simulator depth and teacher workflow evaluation |
 | T04 | Durable bounded async authoring queue, optional consent-scoped model suggestions, guardian-reviewed private sources, deterministic template preparation and per-version source bindings; local OCR/ASR without providers | Automatic full-unit model plans for arbitrary verified materials, multi-segment lesson preparation, wider reviewed course set |
@@ -99,3 +99,10 @@ T02/T04/T06/T08 学生用书原音与练习册音频分开编排：家长可按�
 T02/T08 已有单元恢复的原音缺失降级：家长从教材架继续同一未完成、未过期的普通课堂时，如果两份固定原书仍有效、每条原音所有权与固定摘要元数据完整，而且注册文件所在家庭目录仍在、只有精确叶文件明确不存在，可显式选“继续这一版课堂（原音缺失）”。原课堂 ID、版本、进度和已提交证据不变，轮换令牌；到缺失原音所在活动时仍需明确跳过，绝不替换文件或增加评分。精确单元新开课堂、审核发布仍严格检查所有已绑定原音；同尺寸篡改、失效所有权、无效摘要、缺原书、指向缺失文件的链接或无法确认的文件系统状态均不允许这种恢复。普通到期/完成课堂及复习课不在该恢复入口。真实手机和 E 盘正式运行版待验。
 
 T01/T02/T04/T06 原影音课从两条固定依据扩展为可审核的多段课程：家长从内嵌字幕或签名的离线转写稿选择最多 12 个不同原始时间段，其中 1–7 道理解检查、一道末尾补充练习，其余可只作带读。按原始时间线显示全部审核段落，Momo 可定位或在本机逐段朗读；理解题按原时间排序，独立提交后才展示该题原始依据，末尾补充练习保留。转写带读段同样支持逐段校对、保留模型原稿和时间戳；未选段不进入发布来源或课堂，旧两段课不变。未播放原素材不开始计分问题，不能把所选段落或原素材播放当作全片理解、发音验证或掌握。现仍限制单个 ASR 选段最长 90 秒，复杂视频画面、多个独立选段及实机听感仍待验。
+
+
+### 2026-12-30: 无字幕原视频的审核画面课堂
+
+T01/T02/T04/T06：家长选 2–4 个不同的实际解码原视频画面，核对英文描述、独立理解题和最后的补充练习。精确原文件与 JPEG 摘要固定；教室按原图再解码并校验，只有教学阶段或已提交对应题才能读取。删除或更换原视频、解码结果变化时不会从其他素材补图。没有保存派生截图、没有语义识别或外部模型调用；Momo 带学和播放完成/画面显示只是观察，独立问题才记补充题结果。原视频和所有所选画面实际加载后，界面才开放理解检查；事件提交时服务器再次验证源文件和全部固定截图，解码繁忙可重试，原素材跳过保持未验证。T09 恢复额外核验已发布且仍登记的原影音文件摘要，原视频恢复后可重新得到相同截图。无法自动识别任意无字幕视频内容、静态图片的审核题编排、真实手机及正式 E 盘服务仍待验证。
+
+验收：独立 PostgreSQL 等真实后端 165 项（含已校验 Whisper CPU）、15 项完整备份恢复、9 项前端控制器、TypeScript/Vite 生产构建、390px 原画面/多字幕/实际多段 ASR 共三个浏览器流程通过。原画面测试使用合成红/绿/蓝无声视频，通过像素与摘要核验、不同家庭权限、原文件替换、解码结果不一致、繁忙重试、历史错题回顾及恢复。未使用真实儿童数据、教材受限原件、外部付费服务或实际 E 盘数据库。

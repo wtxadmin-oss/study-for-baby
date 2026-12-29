@@ -208,6 +208,12 @@ class Postgres:
         """Cross-check durable asset references, not just whatever files exist."""
         raw = self.query("""SELECT json_build_object(
             'media', (SELECT COALESCE(json_agg(json_build_array(family_id,id,size)), '[]'::json) FROM public.family_media),
+            'pinned_media', (SELECT COALESCE(json_agg(json_build_array(
+                f.family_id,f.source_snapshot->>'media_owner',f.source_snapshot->>'media_id',
+                f.source_snapshot->>'media_sha',f.source_snapshot->'size',f.source_snapshot->>'mime',m.id,m.size,m.mime)), '[]'::json)
+                FROM public.family_courses f LEFT JOIN public.family_media m
+                ON m.family_id=f.family_id AND m.id::text=f.source_snapshot->>'media_id'
+                WHERE f.source_snapshot->>'media_sha' IS NOT NULL),
             'workbook_audio', (SELECT COALESCE(json_agg(json_build_array(
                 f.family_id,f.source_snapshot->>'reader_owner',pin.value->>'media_id',
                 pin.value->>'sha256',pin.value->'size',pin.value->>'mime',m.id,m.size,m.mime)), '[]'::json)
@@ -234,6 +240,18 @@ class Postgres:
             filename = f"family-media/{family.replace('-', '')}/{asset.replace('-', '')}"
             if files.get(filename, {}).get("size") != size:
                 raise RecoveryError("Referenced family media is missing or has a mismatching size.")
+        for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["pinned_media"]:
+            if (owner!=snapshot_owner or not asset or not re.fullmatch(r"[a-f0-9-]{36}",asset)
+                    or not digest or not re.fullmatch(r"[a-f0-9]{64}",digest)
+                    or type(size) is not int or not 0<size<=30*1024*1024
+                    or mime not in {"video/mp4","video/webm","audio/wav","audio/mpeg","image/jpeg","image/png","image/webp"}):
+                raise RecoveryError("A pinned family media source has invalid ownership or metadata.")
+            # Deliberately deleted media remains unavailable, not reconstructed.
+            if registered is None:
+                continue
+            key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
+            if registered_size!=size or registered_mime!=mime or files.get(key)!={"sha256":digest,"size":size}:
+                raise RecoveryError("A pinned family media revision is missing or damaged.")
         for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["workbook_audio"]:
             if owner!=snapshot_owner or not asset or not digest or type(size) is not int or mime not in {"audio/wav","audio/mpeg"}:
                 raise RecoveryError("A pinned workbook audio has no valid source ownership.")

@@ -129,7 +129,7 @@ def _phonics_document(target:str,plan:FamilyPlan) -> dict:
 def prepare_family(request: dict) -> dict:
     """The model proposes wording; fixed materials and the server define all answers."""
     target=request["target"]
-    if target in {"caption-reading","transcript-reading"}:
+    if target in {"caption-reading","transcript-reading","scene-reading"}:
         from family_caption import prepare_caption
         return prepare_caption(request)
     if target=="private-reading":
@@ -197,6 +197,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     install_family_captions(router,database,guardian)
     from family_transcript import install_family_transcripts
     install_family_transcripts(router,database,guardian)
+    from family_scenes import install_family_scenes
+    install_family_scenes(router,database,guardian)
 
     @router.get("/courses")
     def courses(fid: UUID=Depends(guardian)):
@@ -282,7 +284,7 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
             draft=Draft.model_validate(job["result"]["draft"])
             validate_course_template(course_id,draft)
             source=job["request"]["source"]
-            if job["request"].get("target") in {"caption-reading","transcript-reading"}:
+            if job["request"].get("target") in {"caption-reading","transcript-reading","scene-reading"}:
                 from family_caption import prepare_caption
                 expected=prepare_caption(job["request"])
                 if (Draft.model_validate(expected["draft"])!=draft or job["result"].get("source")!=source):
@@ -317,7 +319,13 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                     (UUID(source["media_id"]),fid)).fetchone()
                 if not media or media["mime"]!=source["mime"] or media["size"]!=source["size"]:
                     raise HTTPException(409,"Original family media unavailable.")
-                checked_media(fid,media,source["media_sha"])
+                path,digest=checked_media(fid,media,source["media_sha"])
+                if source.get("scene_recipe"):
+                    from family_scenes import decode_frame
+                    for check in source["scene_checks"].values():
+                        cue=check["cue"]
+                        decode_frame(path,media["mime"],cue["start_ms"],cue["frame_sha"])
+                    checked_media(fid,media,digest)
             database._insert_version(db,course_id,1,draft.activities["picture"].prompt,
                 draft.timeout_seconds,draft.flow,draft,"family")
             return db.execute("""INSERT INTO family_courses(family_id,course_id,version,job_id,source_snapshot)

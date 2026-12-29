@@ -211,7 +211,7 @@ class PostgreSQL:
             source_review["text_origin"]="guardian_reviewed_scan"
         # Missing family source provenance must not grant cached audio access.
         local_narration=(row["release_channel"]=="family" and source is None) or bool(
-            source and (source.get("source_kind")=="private-reader" or source.get("caption_track") or source.get("transcript_track")))
+            source and (source.get("source_kind")=="private-reader" or source.get("caption_track") or source.get("transcript_track") or source.get("scene_recipe")))
         caption_review=None
         caption_teaching=None
         caption_source_missing=False
@@ -234,7 +234,8 @@ class PostgreSQL:
                 last=evidence[-1]
                 check=caption_checks.get(last["stage"])
                 if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
-                    caption_review=check["cue"]
+                    if not source.get("scene_recipe") or PostgreSQL._caption_source_available(db,source):
+                        caption_review=check["cue"]
 
         if activity.get("kind")=="reading" and source and source.get("pupil_audio"):
             from private_reading import pupil_audio_binding,checked_pupil_audio
@@ -289,6 +290,8 @@ class PostgreSQL:
                 if last["stage"] in missed and last["result"] in INCORRECT:
                     if source_review and source_review["question_id"]==last["stage"]:
                         coaching={"stage":last["stage"],"kind":"reader"}
+                    elif source and source.get("scene_recipe") and last["stage"] in caption_checks and not caption_review:
+                        coaching={"stage":last["stage"],"kind":"unavailable"}
                     elif caption_review:
                         if PostgreSQL._caption_source_available(db,source):
                             coaching={"stage":last["stage"],"kind":"timed"}
@@ -304,7 +307,7 @@ class PostgreSQL:
                 **({"review_coaching":coaching} if coaching else {}),
                 **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
-                **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
+                **({"caption_course":True,"timed_source_kind":"scene" if source.get("scene_recipe") else "transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
                 **({"transcript_window":source["transcript_window"]} if caption_teaching and source.get("transcript_window") else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
@@ -425,8 +428,14 @@ class PostgreSQL:
             phase, result = transition(draft,row["phase"],event,allow_legacy=row["definition"] is None,
                 caption_media_required=caption_media_required,caption_source_missing=caption_source_missing,
                 workbook_audio_required=audio_required,pupil_audio_required=bool(pupil_audio))
-            if caption_media_required and result=="media_viewed" and not self._caption_source_available(db,source):
-                phase,result="done","media_unavailable"
+            if caption_media_required and result=="media_viewed":
+                if source.get("scene_recipe"):
+                    from family_scenes import scene_source_available
+                    available=scene_source_available(db,source)
+                else:
+                    available=self._caption_source_available(db,source)
+                if not available:
+                    phase,result="done","media_unavailable"
             if step and step.kind=="workbook" and result in {"workbook_attempted","workbook_audio_completed"}:
                 from private_reading import checked_workbook_step,checked_workbook_audio
                 try:

@@ -416,6 +416,44 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     assert owner.get(media).content == upload_bytes
     assert owner.get(material_url).content == image_bytes
     assert other.get(page_url).status_code == other.get(media).status_code == 404
+    # Reviewed original video frames are regenerated from exact restored bytes;
+    # no copied frame file is required for a complete recovery.
+    import shutil
+    scene_room=None
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        from test_family_scenes import scene_fixture
+        video=scene_fixture(tmp_path)
+        video_bytes=video.read_bytes()
+        uploaded=owner.post(family+"/library/media",files={"file":(video.name,video_bytes,"video/webm")})
+        assert uploaded.status_code==201,uploaded.text
+        mid=uploaded.json()["id"]
+        scene_root=family+"/library/media/"+mid
+        scenes=[]
+        for at,color in ((200,"red"),(2200,"blue")):
+            preview=owner.post(scene_root+"/scene-preview",json={"confirm":True,"at_ms":at}).json()
+            scenes.append({"at_ms":at,"frame_sha":preview["frame_sha"],"description":"The screen is "+color+".",
+                "question":f"What color is screen {at}?","correct":color,"alternate":"yellow"})
+        # Advance one already completed synthetic fixture job outside the
+        # rolling daily quota; production quota remains unchanged.
+        with db.transaction() as connection:
+            connection.execute("UPDATE authoring_jobs SET created_at=now()-interval '25 hours' WHERE id=%s",(private_job_id,))
+        scene_id=str(uuid4())
+        brief={"request_id":scene_id,"media_sha":preview["media_sha"],"understanding":[scenes[0]],
+               "homework":scenes[1],"confirm_reviewed":True}
+        assert owner.post(scene_root+"/scene-authoring-jobs",json=brief).status_code==202
+        scene_job=queue.claim(allow_model=False);queue.succeed(scene_job,prepare_family(scene_job["request"]),[])
+        scene_course=owner.post(job_path+"/"+scene_id+"/approve").json()["course_id"]
+        scene_room=owner.post(child_path+"/classrooms",json={"course_id":scene_course}).json()
+        scene_url="/api/classrooms/"+scene_room["session_id"]
+        for kind,choice in (("continue",None),("picture","choice-b")):
+            payload={"event_id":str(uuid4()),"activity_id":scene_room["phase"],"kind":kind}
+            if choice:payload["choice"]=choice
+            scene_room=owner.post(scene_url+"/events",json=payload).json()
+        frame_url=scene_url+"/source-scene/0"
+        frame_bytes=owner.get(frame_url).content
+        assert hashlib.sha256(frame_bytes).hexdigest()==scenes[0]["frame_sha"]
+        assert owner.get(scene_url+"/source-scene/1").status_code==404
+        video_path=source/"family-media"/owner_id.hex/mid.replace("-","")
     before_hash = hashlib.sha256(page.content).hexdigest()
     owner_cookies, other_cookies = dict(owner.cookies), dict(other.cookies)
     owner.close(); other.close()
@@ -465,6 +503,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
     pupil_path.write_bytes(pupil_bytes)
+    if scene_room:
+        video_path.write_bytes(video_bytes[:-1]+bytes([video_bytes[-1]^1]))
+        with pytest.raises(RecoveryError,match="pinned family media revision"):
+            snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+        video_path.write_bytes(video_bytes)
     manifest = snapshot(source, bundle, source_pg, REVISION, quiesced=True)
     assert manifest["revision"] == REVISION
     assert verify(bundle) == manifest
@@ -492,6 +535,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(pupil_audio_url).status_code==409
         assert not negative.get(pupil_url).json()["activity"]["pupil_audio"]["played"]
         assert not negative.get(pair_url).json()["paired_available"]
+        if scene_room:
+            assert negative.get(frame_url).status_code==404
+            assert "caption_review" not in negative.get(scene_url).json()
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, dest, target_pg, quiesced=True)
     assert not dest.exists()
@@ -517,6 +563,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(scan_text_url).json()==scan_text
         assert recovered.get(scan_page_url).content==scan_png
         assert recovered.get(retake_url).json()==retake
+        if scene_room:
+            assert recovered.get(scene_url).json()==scene_room
+            assert recovered.get(frame_url).content==frame_bytes
+            assert recovered.get(scene_url+"/source-scene/1").status_code==404
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
         assert recovered.get(pupil_url).json()==pupil_room
@@ -547,5 +597,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
         assert recovered.get(scan_workbook_url).status_code==404
         assert recovered.get(retake_url).status_code==404
+        if scene_room:
+            assert recovered.get(frame_url).status_code==404
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, tmp_path / "second-target", target_pg, quiesced=True)

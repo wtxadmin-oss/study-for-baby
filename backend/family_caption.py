@@ -211,6 +211,8 @@ def teaching_cues(source):
 
 
 def timed_checks(source):
+    if source and source.get("scene_recipe")=="ffmpeg-preview-jpeg-v1":
+        return source.get("scene_checks",{})
     if source and source.get("transcript_track"):
         return source.get("transcript_checks",{})
     return source.get("caption_checks",{}) if source and source.get("caption_track") else {}
@@ -219,6 +221,7 @@ def timed_checks(source):
 def prepare_caption(request):
     source=request["source"]
     transcript=request["target"]=="transcript-reading"
+    visual=request["target"]=="scene-reading"
     checks=timed_checks(source)
     opts=[{"id":"one","label":"A","asset_id":"school-book"},{"id":"two","label":"B","asset_id":"open-book"}]
     workflow=[{"id":"w-original-media","kind":"media","prompt":"Let's look at or listen to your material.",
@@ -240,8 +243,8 @@ def prepare_caption(request):
         if kind=="exercise" or i%2:choices.reverse()
         workflow.append({"id":step,"kind":kind,"prompt":question.question,"options":choices,
             "correct_option_id":"choice-a","teacher_action":"listen",
-            "feedback_correct":"That's right!","feedback_other":"Let's review the text again."})
-    draft=Draft.model_validate({"title":("语音转写共学 · 原素材选段 + 补充练习" if source.get("transcript_window") else "语音转写共学 · 原素材 + 补充练习") if transcript else "字幕共学 · 原素材 + 补充练习","flow":"picture","timeout_seconds":8,
+            "feedback_correct":"That's right!","feedback_other":"Let's look at the scene again." if visual else "Let's review the text again."})
+    draft=Draft.model_validate({"title":"原视频画面共学 · 家长审核 + 补充练习" if visual else ("语音转写共学 · 原素材选段 + 补充练习" if source.get("transcript_window") else "语音转写共学 · 原素材 + 补充练习") if transcript else "字幕共学 · 原素材 + 补充练习","flow":"picture","timeout_seconds":8,
         "activities":{"demo":{"prompt":"Let's learn together.","asset_id":"school-book"},
             "picture":{"prompt":"Read together.","options":opts,"correct_option_id":"one"},
             "transfer":{"prompt":"Read together.","options":opts[::-1],"correct_option_id":"one"}},
@@ -250,7 +253,7 @@ def prepare_caption(request):
     # No drafting provider or narration preparation call; exact private text
     # stays in the family's local source snapshot and local-device speech.
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":request["target"],
-            "mode":"template","voice_ready":0,"voice_total":len(checks),"checks_kind":"reviewed local ASR draft; supplemental checks" if transcript else "reviewed caption text; supplemental checks"}
+            "mode":"template","voice_ready":0,"voice_total":len(checks),"checks_kind":"guardian-reviewed video frames; supplemental checks" if visual else "reviewed local ASR draft; supplemental checks" if transcript else "reviewed caption text; supplemental checks"}
 
 
 def install_family_captions(router,database,guardian):
