@@ -229,3 +229,32 @@ def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch
     assert repaired.status_code==200 and repaired.json()["phase"]=="done"
     assert [e["result"] for e in repaired.json()["evidence"]]==["media_unavailable","comprehension_other","caption_unverified"]
     assert not a.get(f"/api/family/learners/{learner}/progress").json()["competencies"]
+
+    # The remaining due retake is focused on A; B is independent.
+    due=a.get(path+"/progress").json()["reviews"][0]["id"]
+    with database.transaction() as db:
+        db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(due,))
+    room=a.post(path+"/reviews/"+due).json()
+    url="/api/classrooms/"+room["session_id"]
+    assert "review_coaching" not in room
+    room=event(room,"continue")
+    assert room["review_guidance"]["current_focus"] and "review_coaching" not in room
+    assert "caption_review" not in room
+    attempt={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":"picture","choice":"choice-b"}
+    room=a.post(url+"/events",json=attempt).json()
+    assert room["phase"]=="w-caption-homework" and not room["review_guidance"]["current_focus"]
+    assert room["review_coaching"]=={"stage":"w-caption-check","kind":"timed"}
+    assert room["caption_review"]==track["cues"][0]
+    assert a.get(url).json()==room and a.post(url+"/events",json=attempt).json()==room
+    assert b.get(url).status_code==404
+    original.unlink()
+    try:
+        missing=a.get(url).json()
+        assert missing["review_coaching"]=={"stage":"w-caption-check","kind":"unavailable"}
+        assert "caption_review" not in missing and missing["evidence"]==room["evidence"]
+    finally:
+        original.write_bytes(data)
+    assert a.get(url).json()==room
+    room=event(room,"picture","choice-a")
+    assert room["phase"]=="done" and "review_coaching" not in room
+    assert room["caption_review"]==track["cues"][1]

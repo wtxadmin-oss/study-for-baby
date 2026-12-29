@@ -126,6 +126,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const [camera, setCamera] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [openSourceReview,setOpenSourceReview]=useState<string|null>(null);
+  const [openTimedReview,setOpenTimedReview]=useState<string|null>(null);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
   const [catalogError, setCatalogError] = useState(false);
   const [restoreId, setRestoreId] = useState<string|null>(()=>initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
@@ -255,6 +256,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const sourceReview=room?.source_review;
   const reviewIdentity=sourceReview&&room?room.session_id+':'+room.phase+':'+sourceReview.question_id:null;
   const reviewing=!!reviewIdentity&&openSourceReview===reviewIdentity;
+  const coaching=room?.review_coaching;
+  const timedReviewIdentity=room&&coaching?.kind==='timed'&&room.caption_review
+    ?room.session_id+':'+coaching.stage+':'+room.caption_review.index:null;
+  const reviewingTimed=!!timedReviewIdentity&&openTimedReview===timedReviewIdentity;
   const full = room?.course.flow === 'full';
   const displayedPrompt = room ? roomPrompt(room) : null;
   const pictureOnly = room?.course.flow === 'picture';
@@ -344,7 +349,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     const operation=audioOperation.current;
     const auto=()=>{
       if(live&&operation===audioOperation.current&&room&&(pending||room.course.course_id.startsWith('family-'))&&
-        room.phase!=='done'&&displayedPrompt&&!document.hidden)speak();
+        room.phase!=='done'&&displayedPrompt&&!document.hidden&&!reviewing&&!reviewingTimed)speak();
     };
     if(room?.activity?.kind==='media'){stopPlayback();return;}
     if(pending){
@@ -459,7 +464,16 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {reviewing&&sourceReview?<><div className="class-instruction"><TeacherAvatar action="show" cue={cue}/><p role="status">{cueLabel(cue,'一起找答案，不计分。',false)}</p></div>
           <ReaderSourceReview key={reviewIdentity} room={room} source={sourceReview}
             onSpeak={()=>{stopPlayback();void teacherAudio.local(sourceReview.reader_text);}}
-            onClose={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(null);}}/></>:<>
+            onClose={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(null);}}/></>:reviewingTimed&&room.caption_review?<section className="studio-current" aria-label="Momo 错题陪讲">
+        <TeacherAvatar action="show" cue={cue}/>
+        <h2>和 Momo 回顾刚才的题</h2>
+        <p>再读一遍刚才题目的审核依据，找一找线索。这次回顾不计分。</p>
+        <p>{room.timed_source_kind==='transcript'?'转写依据':'原字幕依据'} · {(room.caption_review.start_ms/1000).toFixed(3)}–{(room.caption_review.end_ms/1000).toFixed(3)} 秒</p>
+        <p lang="en">{room.caption_review.text}</p>
+        <small>依据来自家长审核的文本，不代表验证了发音或画面。</small>
+        <div className="actions"><button className="secondary" onClick={()=>readPractice(room.caption_review!.text)}>听 Momo 读这一段</button>
+          <button onClick={()=>{stopPlayback();setOpenTimedReview(null);}}>返回课堂（不计分）</button></div>
+        </section>:<>
         <div className="class-instruction"><TeacherAvatar action={room.caption_source_missing?"show":room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy?'idle':cue,micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':room.caption_source_missing?(room.timed_source_kind==='transcript'?'本次转写未验证':'本次字幕未验证'):isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && !room.caption_source_missing && room.activity?.kind!=='media' && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
@@ -469,6 +483,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         </div></div>
         {sourceReview&&reviewIdentity&&!pending.current&&<div className="class-feedback">
           <p>{room.feedback||'我们一起看看刚才的原书依据。'}</p>
+          {coaching?.kind==='reader'&&<p role="status">Momo：刚才这道题仍需练习。我们回到原书找线索吧，不再计分。</p>}
           <button disabled={busy} className="secondary" onClick={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(reviewIdentity);}}>和 Momo 回看原书第 {sourceReview.page} 页</button>
         </div>}
         {room.activity?.kind==='media'&&!pending.current?<OriginalMedia key={room.session_id+':'+room.phase}
@@ -528,7 +543,12 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {room.caption_source_missing&&!pending.current&&<div className="studio-current"><p>原素材曾跳过，本次不进行独立{room.timed_source_kind==="transcript"?'转写':'字幕'}理解检查。</p>
           <button disabled={busy} onClick={()=>record('media_skip')}>{room.timed_source_kind==="transcript"?'结束本次课堂（转写未验证）':'结束本次课堂（字幕未验证）'}</button></div>}
         {room.feedback&&!sourceReview&&<p className="status" role="status">{room.feedback}</p>}
-        {room.caption_review&&<aside className="studio-current" aria-label={room.timed_source_kind==="transcript"?"本题转写依据":"本题字幕依据"}>
+        {coaching?.kind==='timed'&&timedReviewIdentity&&!pending.current&&<aside className="studio-current" aria-label="Momo 错题陪讲邀请">
+          <p role="status">Momo：刚才这道题仍需练习。我们回到刚才的依据找线索吧，不再计分。</p>
+          <button disabled={busy||micBusy} className="secondary" onClick={()=>{stopPlayback();setOpenTimedReview(timedReviewIdentity);}}>和 Momo 回顾刚才的题</button>
+        </aside>}
+        {coaching?.kind==='unavailable'&&<p role="status">原素材暂不可用，先继续课堂；恢复原素材后可以回看。不会增加新成绩。</p>}
+        {room.caption_review&&coaching?.kind!=='timed'&&<aside className="studio-current" aria-label={room.timed_source_kind==="transcript"?"本题转写依据":"本题字幕依据"}>
           <strong>刚才问题的{room.timed_source_kind==="transcript"?'转写依据':'原字幕依据'} · {(room.caption_review.start_ms/1000).toFixed(3)}–{(room.caption_review.end_ms/1000).toFixed(3)} 秒</strong>
           <p lang="en">{room.caption_review.text}</p><small>这是家长审核的{room.timed_source_kind==="transcript"?'离线语音转写草稿':'字幕'}，不代表已验证发音或画面。</small>
         </aside>}

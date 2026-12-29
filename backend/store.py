@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 from curriculum import (TITLE, activity_view, colors_draft, definition, public_course, start_phase,
                         validate_course_template, workflow_feedback, committed_source_review)
 from domain import transition
-from analytics import scored_completion
+from analytics import INCORRECT, scored_completion
 from assets import validate_material_refs
 
 COURSE = json.loads(Path(__file__).with_name("course.json").read_text(encoding="utf-8"))
@@ -243,17 +243,33 @@ class PostgreSQL:
                 "unverified":sum(e["stage"] in workbook_steps and e["result"]=="workbook_unavailable" for e in evidence)}
         review=db.execute("SELECT focus_plan FROM learner_reviews WHERE retake_session_id=%s",(sid,)).fetchone()
         guidance=None
+        coaching=None
         if review and review["focus_plan"]:
             focus=review["focus_plan"]
             missed=focus.get("missed_stages",[])
             guidance={"focus_count":len(missed),"current_focus":row["phase"] in missed,
                       "scored_stages":focus.get("scored_stages",0)}
+            # The phase already points to the NEXT activity. Only the last
+            # committed, scored miss can justify remedial feedback. No event
+            # or score is emitted by reviewing the previous source.
+            if evidence and not caption_source_missing:
+                last=evidence[-1]
+                if last["stage"] in missed and last["result"] in INCORRECT:
+                    if source_review and source_review["question_id"]==last["stage"]:
+                        coaching={"stage":last["stage"],"kind":"reader"}
+                    elif caption_review:
+                        if PostgreSQL._caption_source_available(db,source):
+                            coaching={"stage":last["stage"],"kind":"timed"}
+                        else:
+                            caption_review=None
+                            coaching={"stage":last["stage"],"kind":"unavailable"}
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
                 "feedback": None if concealed or caption_source_missing else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
                 "course": public_course(row, draft, row["phase"]), "activity":activity,
                 **({"source_review":source_review} if source_review else {}),
                 **({"narration_local_only":True} if local_narration else {}),
                 **({"review_guidance":guidance} if guidance else {}),
+                **({"review_coaching":coaching} if coaching else {}),
                 **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
                 **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),

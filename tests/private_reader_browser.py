@@ -185,6 +185,37 @@ try:
             assert browser.new_context().request.get(origin+f'/api/classrooms/{sid}/reader-page/3').status==404
             page.get_by_role('link',name='回家长端查看学习记录').click()
             expect(page.get_by_text('第 1 天',exact=False)).to_be_visible()
+            learner=ctx.request.get(origin+'/api/family/learners').json()['learners'][0]['id']
+            path=origin+'/api/family/learners/'+learner
+            due=ctx.request.get(path+'/progress').json()['reviews'][0]['id']
+            with database.transaction() as db:
+                db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(due,))
+            retake=ctx.request.post(path+'/reviews/'+due).json()
+            review_url=origin+'/api/classrooms/'+retake['session_id']
+            page.evaluate("(sid)=>sessionStorage.setItem('study-for-baby-s04',sid)",retake['session_id'])
+            page.goto(origin+'/')
+            original(1);click('读完这一页，继续');original(2);click('读完这一页，继续')
+            expect(page.get_by_text('这一步上次需要练习',exact=False)).to_be_visible()
+            expect(page.get_by_text('刚才这道题仍需练习',exact=False)).to_have_count(0)
+            click('选择Under the chair');original(3)
+            expect(page.get_by_text('刚才这道题仍需练习',exact=False)).to_be_visible()
+            committed=ctx.request.get(review_url).json()
+            assert committed['review_coaching']=={'stage':'w-understanding','kind':'reader'}
+            page.reload();original(3)
+            expect(page.get_by_text('刚才这道题仍需练习',exact=False)).to_be_visible()
+            click('和 Momo 回看原书第 2 页')
+            expect(page.get_by_role('img',name='回看原书第 2 页')).to_be_visible()
+            expect(page.get_by_role('button',name='读完这一页，继续')).to_have_count(0)
+            expect(page.get_by_role('button',name='听 Momo 读这一页')).to_be_enabled()
+            page.evaluate("privateSpeechTest.voices=[{localService:true,lang:'en-GB'}]")
+            click('听 Momo 读这一页')
+            assert page.evaluate('privateSpeechTest.spoken.at(-1).text')=='The book is on the table.'
+            assert ctx.request.get(review_url).json()==committed
+            click('返回课堂（不计分）');original(3)
+            click('读完这一页，继续');click('选择Blue')
+            expect(page.get_by_role('link',name='回家长端查看学习记录')).to_be_visible()
+            expect(page.get_by_text('刚才这道题仍需练习',exact=False)).to_have_count(0)
+            assert 'review_coaching' not in ctx.request.get(review_url).json()
             browser.close()
         print('PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, missing-page gate/recovery, exact local narration with late voice and remote-only rejection, 3 original pages, refresh, 2 distinct source reviews, evidence, isolation, review')
 finally:

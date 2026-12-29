@@ -177,6 +177,31 @@ def test_family_pdf_complete_unit_and_pinned_page(database,monkeypatch,tmp_path)
     assert a.get(review_url+"w-understanding").status_code==404
     assert [e["result"] for e in room["evidence"]]==["reading_viewed","reading_viewed","comprehension_other","reading_viewed","exercise_correct"]
     assert a.get(f"/api/classrooms/{sid}").json()==room
+    assert "review_coaching" not in room
+    # Repeat the missed question on the exact pinned original, then return
+    # to the next reading activity. Coaching refers to the committed miss,
+    # not the advanced phase, and cannot create new evidence.
+    route=ROOT+"/learners/"+learner
+    due=a.get(route+"/progress").json()["reviews"][0]["id"]
+    with database.transaction() as db:
+        db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(due,))
+    room=a.post(route+"/reviews/"+due).json()
+    sid=room["session_id"]
+    review_url=f"/api/classrooms/{sid}/reader-review/"
+    submit("continue");submit("continue")
+    assert room["review_guidance"]["current_focus"] and "review_coaching" not in room
+    body=submit("picture","choice-b")
+    assert room["phase"]=="w-read-3" and not room["review_guidance"]["current_focus"]
+    assert room["review_coaching"]=={"stage":"w-understanding","kind":"reader"}
+    assert a.get(review_url+"w-understanding").content==page2
+    assert b.get(review_url+"w-understanding").status_code==404
+    assert a.get(review_url+"w-homework").status_code==404
+    assert a.post(f"/api/classrooms/{sid}/events",json=body).json()==room
+    assert a.get(f"/api/classrooms/{sid}").json()==room
+    submit("continue")
+    assert "review_coaching" not in room
+    submit("picture","choice-a")
+    assert room["phase"]=="done" and "review_coaching" not in room
 
 
 def test_private_ai_suggestions_explicit_local_consent_and_review(database,monkeypatch,tmp_path):

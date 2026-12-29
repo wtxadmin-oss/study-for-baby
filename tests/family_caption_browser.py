@@ -173,6 +173,57 @@ try:
                 expect(page.get_by_text("不计为已完成复习",exact=False)).to_be_visible()
             finally:
                 held.rename(original)
+            # The next actual due retake: repeat the previous missed A,
+            # verify the feedback follows committed A rather than next B.
+            next_due=ctx.request.get(path+"/progress").json()["reviews"][0]["id"]
+            with db.transaction() as conn:
+                conn.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(next_due,))
+            retake=ctx.request.post(path+"/reviews/"+next_due).json()
+            review_url=origin+"/api/classrooms/"+retake["session_id"]
+            page.evaluate("(sid)=>sessionStorage.setItem('study-for-baby-s04',sid)",retake["session_id"])
+            page.goto(origin+"/")
+            video=page.locator("video[aria-label=家庭原素材]")
+            expect(page.get_by_role("button",name="看完了，继续练习")).to_be_visible()
+            video.evaluate("el=>{el.currentTime=0;el.playbackRate=8;return el.play()}")
+            expect(page.get_by_role("button",name="看完了，继续练习")).to_be_enabled(timeout=12000)
+            click("看完了，继续练习")
+            expect(page.get_by_text("这一步上次需要练习",exact=False)).to_be_visible()
+            expect(page.get_by_role("button",name="和 Momo 回顾刚才的题")).to_have_count(0)
+            click("选择red")
+            expect(page.get_by_text("What does the caption ask you to find?",exact=True)).to_be_visible()
+            offer=page.get_by_role("complementary",name="Momo 错题陪讲邀请")
+            expect(offer).to_be_visible()
+            assert page.get_by_text("Now find the green boat.",exact=True).count()==0
+            committed=ctx.request.get(review_url).json()
+            assert committed["review_coaching"]=={"stage":"w-caption-check","kind":"timed"}
+            page.reload()
+            expect(offer).to_be_visible()
+            assert offer.count()==1
+            click("和 Momo 回顾刚才的题")
+            coaching=page.get_by_role("region",name="Momo 错题陪讲")
+            expect(coaching).to_contain_text("This is a blue kite.")
+            expect(coaching).to_contain_text("2.000–4.000")
+            expect(page.get_by_role("button",name="选择the green boat")).to_have_count(0)
+            click("听 Momo 读这一段")
+            page.wait_for_function("captionSpeech.spoken.includes('This is a blue kite.')")
+            assert ctx.request.get(review_url).json()==committed
+            click("返回课堂（不计分）")
+            expect(page.get_by_role("button",name="选择the green boat")).to_be_visible()
+            original.rename(held)
+            try:
+                page.reload()
+                expect(page.get_by_text("原素材暂不可用，先继续课堂",exact=False)).to_be_visible()
+                expect(offer).to_have_count(0)
+            finally:
+                held.rename(original)
+            page.reload()
+            expect(offer).to_be_visible()
+            click("选择the green boat")
+            expect(page.get_by_role("link",name="回家长端查看学习记录")).to_be_visible()
+            expect(offer).to_have_count(0)
+            done=ctx.request.get(review_url).json()
+            assert [e["result"] for e in done["evidence"]]==["media_viewed","comprehension_other","exercise_correct"]
+            assert not any("/narration/" in url for url in requests)
             browser.close()
             print("PASS 390px actual caption track selection, late cue seek, guardian review, pinned cue teaching/local speech, independent question concealment, timed feedback, restored evidence and missing-source unverified finish")
 finally:
