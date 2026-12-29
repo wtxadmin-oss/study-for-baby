@@ -10,7 +10,11 @@ type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
-type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;resumable:boolean;scored_completion?:boolean};
+type UnitProgress={series:string;edition:string;level:string;unit_number:string;unit_title:string;coverage:string;review_days:number|null;
+  reading:{total:number;viewed:number;audio_played:number;audio_skipped:number};
+  understanding:{total:number;correct:number;incorrect:number;unverified:number};
+  workbook:{total:number;attempted:number;unverified:number;audio_played:number}};
+type RecentRoom={unit_progress?:UnitProgress;started_at?:string;session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;resumable:boolean;scored_completion?:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
 type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
@@ -24,6 +28,29 @@ type PracticeRecovery={learnerId:string;course_id:string;version:number;knownRoo
 type AlternatePractice={course_id:string;version:number;title:string;competency_id:string;term:string};
 type Progress={alternate_practice?:AlternatePractice[];competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null};
+
+function UnitProgressCard({unit}:{unit:UnitProgress}) {
+  const {reading,understanding,workbook}=unit;
+  const pendingChecks=understanding.total-understanding.correct-understanding.incorrect-understanding.unverified;
+  const pendingWorkbook=workbook.total-workbook.attempted-workbook.unverified;
+  return <section className="sfb-unit-progress" aria-label="原书单元学习证据">
+    <div className="sfb-unit-heading">
+      <div><small>{unit.series} · {unit.edition} · Level {unit.level}</small>
+        <h3>Unit {unit.unit_number} · {unit.unit_title}</h3></div>
+      <span>{unit.review_days===null?'常规课堂':`计划第 ${unit.review_days} 天复习`}</span>
+    </div>
+    <p>{unit.coverage==='guardian_reviewed_full'?'家长已核对教材单元范围':'部分原书范围'} · 本次课堂选定活动，不代表全部原书习题</p>
+    <div className="sfb-unit-metrics">
+      <div><small>原页共读</small><strong>{reading.viewed} / {reading.total} 页</strong><progress max={Math.max(1,reading.total)} value={reading.viewed} aria-label="原页浏览"/></div>
+      <div><small>独立理解题</small><strong>{understanding.correct} / {understanding.total} 题答对</strong>
+        <p>答错 {understanding.incorrect} · 未验证 {understanding.unverified} · 未答 {pendingChecks}</p></div>
+      <div><small>原练习册</small><strong>{workbook.attempted} / {workbook.total} 道尝试（未评分）</strong>
+        <p>未验证 {workbook.unverified} · 未尝试 {pendingWorkbook}</p></div>
+    </div>
+    {(reading.audio_played>0||reading.audio_skipped>0||workbook.audio_played>0)&&<p>原音观察：学生用书播放结束 {reading.audio_played} 页、仅跳过 {reading.audio_skipped} 页；练习册播放结束 {workbook.audio_played} 道。</p>}
+    <small>仅本次固定发布版本的已记录事实。浏览、播放和纸面尝试不代表听懂或掌握。</small>
+  </section>;
+}
 
 export function FamilyProvision({editorKey}:{editorKey?:string}) {
   const [key,setKey]=useState('');
@@ -244,12 +271,14 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
               {courses.map(c=><option key={c.course_id} value={c.course_id}>{c.title} · V{c.version}</option>)}
             </select></label><button disabled={busy||!course} onClick={()=>void run(()=>open(path+'/classrooms',{course_id:course}))}>开始关联课堂</button></div>
           </section>
-          <section className="sfb-panel"><h2>最近课堂</h2>
+          <section className="sfb-panel"><h2>最近课堂</h2><p>最近 20 次，每次课堂独立记录，复习与不同版本不合并。</p>
             {recent?.id!==selected||recent.refresh!==progressVersion?<p>最近课堂尚未加载。可点击“查看学习记录”重新加载。</p>:recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
               <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
-              {!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。</p>}
-              {(!!r.pupil_audio_played||!!r.pupil_audio_unverified)&&<p>学生用书原音：播放结束 {r.pupil_audio_played||0} 次，跳过 {r.pupil_audio_unverified||0} 次（非听懂或掌握证据）。</p>}
-    {!!r.workbook_audio_played&&<p>原音播放结束：{r.workbook_audio_played} 道（观察记录，不代表听懂）。</p>}
+              {r.started_at&&<small>{new Date(r.started_at).toLocaleString()}</small>}
+              {r.unit_progress&&<UnitProgressCard unit={r.unit_progress}/>}
+              {!r.unit_progress&&!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。</p>}
+              {!r.unit_progress&&(!!r.pupil_audio_played||!!r.pupil_audio_unverified)&&<p>学生用书原音：播放结束 {r.pupil_audio_played||0} 次，跳过 {r.pupil_audio_unverified||0} 次（非听懂或掌握证据）。</p>}
+    {!r.unit_progress&&!!r.workbook_audio_played&&<p>原音播放结束：{r.workbook_audio_played} 道（观察记录，不代表听懂）。</p>}
               {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
             </article>):<p>还没有课堂记录。</p>}
           </section>

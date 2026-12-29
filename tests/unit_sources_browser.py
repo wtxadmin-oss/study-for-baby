@@ -222,6 +222,58 @@ try:
             skipped=ctx.request.get(origin+"/api/classrooms/"+new_room["session_id"]).json()
             assert [e["result"] for e in skipped["evidence"]][-4:]==["comprehension_other","workbook_unavailable","workbook_attempted","workbook_attempted"]
             assert len(ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"])==4
+            recent_url=origin+"/api/family/learners/"+learner+"/classrooms"
+            rows=ctx.request.get(recent_url).json()["rooms"]
+            by_id={r["session_id"]:r["unit_progress"] for r in rows}
+            first=by_id[sid]; second=by_id[new_room["session_id"]]
+            assert first["unit_number"]=="1" and first["series"]=="Power Up"
+            assert first["reading"]=={"total":2,"viewed":2,"audio_played":0,"audio_skipped":0}
+            assert first["understanding"]=={"total":1,"correct":1,"incorrect":0,"unverified":0}
+            assert first["workbook"]=={"total":3,"attempted":3,"unverified":0,"audio_played":0}
+            assert second["understanding"]["incorrect"]==1 and second["understanding"]["correct"]==0
+            assert second["workbook"]["attempted"]==2 and second["workbook"]["unverified"]==1
+            assert first["review_days"] is None and second["review_days"] is None
+            assert "source_snapshot" not in rows[0] and "workflow" not in rows[0]
+            # Start a real scheduled retake, preserving the independent prior records.
+            review=ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"][0]
+            with database.transaction() as db:
+                db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s", (review["id"],))
+            retake=ctx.request.post(origin+"/api/family/learners/"+learner+"/reviews/"+review["id"])
+            assert retake.status==201,retake.text()
+            retake_id=retake.json()["session_id"]
+            rows=ctx.request.get(recent_url).json()["rooms"]
+            ret=next(r["unit_progress"] for r in rows if r["session_id"]==retake_id)
+            assert ret["review_days"]==review["delay_days"]
+            assert ret["reading"]["viewed"]==0 and ret["workbook"]["attempted"]==0
+            assert ret["understanding"]["correct"]==0
+            sibling=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic sibling","consent":True}).json()["id"]
+            assert not ctx.request.get(origin+"/api/family/learners/"+sibling+"/classrooms").json()["rooms"]
+            other=browser.new_context()
+            other_key=other.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
+            assert other.request.post(origin+"/api/family/login",data={"key":other_key}).status==200
+            assert other.request.get(recent_url).status==404
+            other.close()
+            page.goto(origin+"/?mode=family")
+            page.get_by_role("button",name="学习记录",exact=True).click()
+            profile=page.get_by_role("button",name="Synthetic learner",exact=True)
+            if profile.get_attribute("aria-pressed")!="true":
+                profile.click()
+            cards=page.get_by_role("region",name="原书单元学习证据")
+            expect(cards).to_have_count(3)
+            expect(cards.filter(has_text="3 / 3 道尝试（未评分）")).to_be_visible()
+            expect(cards.filter(has_text="2 / 3 道尝试（未评分）")).to_be_visible()
+            expect(cards.filter(has_text="计划第 "+str(review["delay_days"])+" 天复习")).to_contain_text("0 / 2 页")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            page.get_by_role("button",name="Synthetic sibling",exact=True).click()
+            expect(cards).to_have_count(0)
+            profile.click()
+            expect(cards).to_have_count(3)
+            page.reload()
+            page.get_by_role("button",name="学习记录",exact=True).click()
+            if profile.get_attribute("aria-pressed")!="true":
+                profile.click()
+            expect(cards).to_have_count(3)
+            print("PASS parent unit evidence cards: separate original/retake, correct/other/ungraded/skipped/unanswered, private sibling/family, reload and 390px.")
             print("PASS actual 390px paired-source selection, wrong unit rejection, separate workbook authoring, three ordered exercises including same-page, distinct local hints, reload, individual ungraded/failed outcomes and recovery.")
             browser.close()
 finally:

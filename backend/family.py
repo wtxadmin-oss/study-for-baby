@@ -10,6 +10,7 @@ from analytics import classify, scored_completion
 from review_policy import recommended_review
 from retention import same_item_review_intervals
 from alternate_practice import alternatives
+from unit_progress import attach_unit_progress
 
 COOKIE = "sfb_guardian"
 REVIEW_PAGE_SIZE = 20
@@ -204,8 +205,9 @@ def install_family(app, database, require_editor, pilot):
     @router.get("/learners/{learner_id}/classrooms")
     def recent_rooms(learner_id:UUID,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             owned(db,fid,learner_id)
-            return {"rooms":db.execute(f"""SELECT c.session_id,c.course_id,c.version,c.phase,c.result,
+            rooms=db.execute(f"""SELECT c.session_id,c.course_id,c.version,c.phase,c.result,
                 {scored_completion("c")} AS scored_completion,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_attempted') AS workbook_attempted,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_audio_completed') AS workbook_audio_played,
@@ -214,7 +216,9 @@ def install_family(app, database, require_editor, pilot):
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_unavailable') AS workbook_unverified,
                 coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
                 c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
-                WHERE c.learner_id=%s ORDER BY c.started_at DESC LIMIT 20""",(learner_id,)).fetchall()}
+                WHERE c.learner_id=%s ORDER BY c.started_at DESC,c.session_id DESC LIMIT 20""",(learner_id,)).fetchall()
+            attach_unit_progress(db,fid,learner_id,rooms)
+            return {"rooms":rooms}
 
     @router.post("/learners/{learner_id}/classrooms/{sid}/resume")
     def resume_room(learner_id:UUID,sid:UUID,response:Response,fid:UUID=Depends(guardian)):
