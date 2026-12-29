@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import type {Classroom,SourceReview,CaptionReview} from './api';
 import {Asset} from './toys';
+import {MultiTranscriptMedia} from './multi-transcript-media';
 
 export const isListening = (room: Classroom) => room.phase === 'listening' || room.phase === 'listening_choice' || room.activity?.kind === 'listening';
 export const isListeningChoice = (room: Classroom) => room.phase === 'listening_choice' ||
@@ -124,7 +125,11 @@ export function ReviewedScene({room,cue,onReady}:{room:Classroom;cue:CaptionRevi
   </div>;
 }
 
-export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,onSkip}:{
+export function OriginalMedia(props:Parameters<typeof SingleOriginalMedia>[0]){
+  return props.room.transcript_windows?.length?<MultiTranscriptMedia {...props}/>:<SingleOriginalMedia {...props}/>;
+}
+
+function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,onSkip}:{
   room:Classroom;busy:boolean;onStopPlayback:()=>void;onReadCaption:(text:string)=>void;onContinue:()=>void;onSkip:()=>void
 }){
   const [attempt,setAttempt]=useState(0);

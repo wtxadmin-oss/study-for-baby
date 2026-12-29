@@ -234,7 +234,7 @@ class PostgreSQL:
                 last=evidence[-1]
                 check=caption_checks.get(last["stage"])
                 if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
-                    if not source.get("scene_recipe") or PostgreSQL._caption_source_available(db,source):
+                    if not (source.get("scene_recipe") or source.get("transcript_windows")) or PostgreSQL._caption_source_available(db,source):
                         caption_review=check["cue"]
 
         if activity.get("kind")=="reading" and source and source.get("pupil_audio"):
@@ -290,7 +290,7 @@ class PostgreSQL:
                 if last["stage"] in missed and last["result"] in INCORRECT:
                     if source_review and source_review["question_id"]==last["stage"]:
                         coaching={"stage":last["stage"],"kind":"reader"}
-                    elif source and source.get("scene_recipe") and last["stage"] in caption_checks and not caption_review:
+                    elif source and (source.get("scene_recipe") or source.get("transcript_windows")) and last["stage"] in caption_checks and not caption_review:
                         coaching={"stage":last["stage"],"kind":"unavailable"}
                     elif caption_review:
                         if PostgreSQL._caption_source_available(db,source):
@@ -310,6 +310,8 @@ class PostgreSQL:
                 **({"caption_course":True,"timed_source_kind":"image" if source.get("scene_recipe")=="original-image-v1" else "scene" if source.get("scene_recipe") else "transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
                 **({"transcript_window":source["transcript_window"]} if caption_teaching and source.get("transcript_window") else {}),
+                **({"transcript_windows":[{"start_ms":w["start_ms"],"end_ms":w["end_ms"]} for w in source["transcript_windows"]]}
+                   if caption_teaching and source.get("transcript_windows") else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
 
     def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None, unit_selection=None):
@@ -432,6 +434,9 @@ class PostgreSQL:
                 if source.get("scene_recipe"):
                     from family_scenes import scene_source_available
                     available=scene_source_available(db,source)
+                elif source.get("transcript_windows"):
+                    from family_transcript import transcript_windows_available
+                    available=transcript_windows_available(db,source)
                 else:
                     available=self._caption_source_available(db,source)
                 if not available:

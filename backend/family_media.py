@@ -110,6 +110,8 @@ def install_classroom_media(app,database,cookie_name):
             if not owner:
                 raise HTTPException(404,"Media not available for this classroom.")
             source=owner["source_snapshot"]
+            if source.get("transcript_windows"):
+                raise HTTPException(404,"Only reviewed original audio segments are available for this lesson.")
             if (source.get("source_kind")!="private-media" or source.get("media_sha")!=activity.get("media_sha")
                     or source.get("media_owner")!=str(owner["family_id"])):
                 raise HTTPException(404,"Media not available for this classroom.")
@@ -122,6 +124,30 @@ def install_classroom_media(app,database,cookie_name):
             path,_=checked_media(owner["family_id"],row,source["media_sha"])
         return FileResponse(path,media_type=row["mime"],content_disposition_type="inline",
                             headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+    @app.get("/api/classrooms/{sid}/source-transcript-segment/{index}")
+    def classroom_segment(sid:UUID,index:int,request:Request):
+        from family_transcript import exact_segment
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        if room["phase"]!="w-original-media" or not 0<=index<len(room.get("transcript_windows",[])):
+            raise HTTPException(404,"No reviewed original audio segment for this activity.")
+        with database.transaction() as db:
+            owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
+                JOIN classrooms c USING(course_id,version) JOIN learners l ON l.id=c.learner_id
+                WHERE c.session_id=%s AND l.family_id=f.family_id AND c.phase='w-original-media'
+                AND c.expires_at>now() FOR SHARE OF c""",(sid,)).fetchone()
+            if not owner:raise HTTPException(404,"No reviewed original audio segment for this activity.")
+            source=owner["source_snapshot"]
+            if source.get("media_owner")!=str(owner["family_id"]) or not 0<=index<len(source.get("transcript_windows",[])):
+                raise HTTPException(404,"No reviewed original audio segment for this activity.")
+            row=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                           (UUID(source["media_id"]),owner["family_id"])).fetchone()
+            if not row or row["mime"]!=source["mime"] or row["size"]!=source["size"]:
+                raise HTTPException(409,"Original family media unavailable.")
+            path,digest=checked_media(owner["family_id"],row,source["media_sha"])
+            data=exact_segment(path,row["mime"],source["transcript_track"]["index"],source["transcript_windows"][index])
+            checked_media(owner["family_id"],row,digest)
+        return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
     @app.get("/api/classrooms/{sid}/source-scene/{index}")
     def classroom_scene(sid:UUID,index:int,request:Request):

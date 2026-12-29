@@ -7,6 +7,7 @@ returned in an expiring signed receipt, not written to the database.
 import base64
 from hashlib import sha256
 import hmac
+import io
 import json
 import math
 import os
@@ -27,6 +28,8 @@ from family_caption import TimedLessonBrief,MAX_LESSON_CUES,reviewed_extra_teach
 from family_media_analysis import _acquire, _input, _probe, _run, SLOT, MAX_SECONDS
 
 MAX_ASR_SECONDS=90
+MAX_ASR_WINDOWS=3
+MAX_ASR_TOTAL_MS=180000
 RATE=16000
 MAX_PCM=(MAX_ASR_SECONDS+1)*RATE*2
 ASR_TIMEOUT=120
@@ -205,6 +208,7 @@ def transcribe(path,mime,index,config,window=None):
                  "transcript_status":status,"coverage_kind":"local_ASR_draft"}
         if window is not None:
             payload["selected_window"]={"start_ms":window[0],"end_ms":window[1]}
+            payload["pcm_sha"]=sha256(pcm).hexdigest()
             payload["coverage_kind"]="local_ASR_selected_window_draft"
         payload["track_sha"]=_canonical(payload)
         return payload
@@ -252,6 +256,112 @@ class TranscribeRequest(BaseModel):
         if self.start_ms is None or self.end_ms is None or not 100<=self.end_ms-self.start_ms<=MAX_ASR_SECONDS*1000:
             raise ValueError("Provide both window bounds, between 0.1 and 90 seconds.")
         return self
+
+
+class CombineWindowsRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm:Literal[True]
+    receipts:list[str]=Field(min_length=2,max_length=MAX_ASR_WINDOWS)
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if any(not 20<=len(receipt)<=MAX_RECEIPT or not re.fullmatch(r"[A-Za-z0-9_-]+",receipt)
+               for receipt in self.receipts):
+            raise ValueError("Invalid bounded transcript receipt.")
+        return self
+
+
+class SegmentPreviewRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    receipt:str=Field(min_length=20,max_length=MAX_RECEIPT,pattern=r"^[A-Za-z0-9_-]+$")
+    index:int=Field(strict=True,ge=0,lt=MAX_ASR_WINDOWS)
+    confirm:Literal[True]
+
+
+def combine_windows(signed,config):
+    """Union individually authenticated drafts, never transcribe gaps."""
+    try:
+        rows=sorted(signed,key=lambda r:r["draft"]["selected_window"]["start_ms"])
+        first=rows[0];base=first["draft"]
+        total=base["duration_ms"]
+        previous=-1;cues=[];windows=[];audio_ms=0
+        for row in rows:
+            draft=row["draft"];window=draft["selected_window"]
+            start,end=window["start_ms"],window["end_ms"]
+            if (row["media_sha"]!=first["media_sha"] or draft["track"]!=base["track"]
+                    or draft["engine"]!=base["engine"] or draft["duration_ms"]!=total
+                    or draft["engine"]["executable_sha"]!=config[0][1]
+                    or draft["engine"]["model_sha"]!=config[1][1]):
+                raise HTTPException(409,"Transcripts must use the same source, track and model revision.")
+            if (not 0<=start<end<=total or previous>start or not 100<=end-start<=MAX_ASR_SECONDS*1000
+                    or draft["offset_ms"]!=start or draft["audio_ms"]!=end-start
+                    or not re.fullmatch(r"[a-f0-9]{64}",draft["pcm_sha"])
+                    or not draft["cues"] or draft["transcript_status"]!="draft"):
+                raise HTTPException(422,"Choose non-overlapping fully decoded windows with reviewed speech.")
+            previous=end
+            audio_ms+=end-start
+            windows.append({**window,"audio_ms":draft["audio_ms"],"pcm_sha":draft["pcm_sha"],
+                            "track_sha":draft["track_sha"]})
+            for cue in draft["cues"]:
+                if not start<=cue["start_ms"]<cue["end_ms"]<=end:
+                    raise HTTPException(422,"Transcript cue is outside its selected window.")
+                cues.append({**cue,"index":len(cues)})
+        if (not 2<=len(windows)<=MAX_ASR_WINDOWS or audio_ms>MAX_ASR_TOTAL_MS
+                or len(cues)>MAX_CUES or sum(len(c["text"]) for c in cues)>MAX_CHARS):
+            raise HTTPException(422,"Selected windows or transcript exceed the lesson budget.")
+        draft={"track":base["track"],"engine":base["engine"],"cues":cues,"duration_ms":total,
+               "audio_ms":audio_ms,"transcript_status":"draft","coverage_kind":"local_ASR_selected_windows_draft",
+               "selected_windows":windows}
+        draft["track_sha"]=_canonical(draft)
+        return draft
+    except (KeyError,TypeError,ValueError,IndexError) as exc:
+        raise HTTPException(422,"Explicit independently transcribed source windows are required.") from exc
+
+
+def exact_segment(path,mime,track,window):
+    """Decode the identical signed PCM used by the local speech recognizer."""
+    _acquire()
+    try:
+        _,pcm,ms,offset,_=decode_audio(path,mime,track,(window["start_ms"],window["end_ms"]))
+        if (offset!=window["start_ms"] or ms!=window["audio_ms"]
+                or not hmac.compare_digest(sha256(pcm).hexdigest(),window["pcm_sha"])):
+            raise HTTPException(409,"Selected original audio no longer matches the reviewed revision.")
+        raw=io.BytesIO()
+        with wave.open(raw,"wb") as out:
+            out.setparams((1,2,RATE,0,"NONE","not compressed"))
+            out.writeframes(pcm)
+        return raw.getvalue()
+    finally:
+        SLOT.release()
+
+
+def checked_transcript_windows(path,mime,source):
+    windows=source["transcript_windows"]
+    if (not 2<=len(windows)<=MAX_ASR_WINDOWS or
+            sum(w["end_ms"]-w["start_ms"] for w in windows)>MAX_ASR_TOTAL_MS or
+            any(i and windows[i-1]["end_ms"]>w["start_ms"] for i,w in enumerate(windows))):
+        raise HTTPException(409,"Invalid reviewed original audio windows.")
+    for window in windows:
+        exact_segment(path,mime,source["transcript_track"]["index"],window)
+
+
+def transcript_windows_available(db,source):
+    from family_media import checked_media
+    try:
+        owner=UUID(source["media_owner"])
+        row=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                       (UUID(source["media_id"]),owner)).fetchone()
+        if not row or row["mime"]!=source["mime"] or row["size"]!=source["size"]:
+            return False
+        path,digest=checked_media(owner,row,source["media_sha"])
+        checked_transcript_windows(path,row["mime"],source)
+        checked_media(owner,row,digest)
+        return True
+    except HTTPException as exc:
+        if exc.status_code==429:raise
+        return False
+    except (KeyError,ValueError,TypeError):
+        return False
 
 
 class ReviewedCueText(BaseModel):
@@ -320,7 +430,7 @@ def install_family_transcripts(router,database,guardian):
 
     @router.get("/library/transcription-capability")
     def capability(fid:UUID=Depends(guardian)):
-        return {"available":configuration() is not None,"max_seconds":MAX_ASR_SECONDS,"language":"en","selected_windows":True}
+        return {"available":configuration() is not None,"max_seconds":MAX_ASR_SECONDS,"language":"en","selected_windows":True,"max_windows":MAX_ASR_WINDOWS,"max_total_seconds":MAX_ASR_TOTAL_MS//1000}
 
     @router.post("/library/media/{asset_id}/transcriptions")
     def transcription(asset_id:UUID,body:TranscribeRequest,response:Response,fid:UUID=Depends(guardian)):
@@ -339,6 +449,38 @@ def install_family_transcripts(router,database,guardian):
                                   "expires_at":int(time.time())+RECEIPT_SECONDS,"draft":draft},config[2])
         response.headers["Cache-Control"]="private, no-store"
         return {**draft,"receipt":receipt,"suggestions":[q for c in draft["cues"] if (q:=suggest(c,"transcript")) is not None]}
+
+    @router.post("/library/media/{asset_id}/combine-transcriptions")
+    def combine(asset_id:UUID,body:CombineWindowsRequest,response:Response,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=owned(db,fid,asset_id)
+            config=configuration()
+            if not config:
+                raise HTTPException(503,"Local speech transcription is not enabled.")
+            signed=[read_receipt(v,config[2],fid,asset_id) for v in body.receipts]
+            draft=combine_windows(signed,config)
+            _,digest=checked_media(fid,row,signed[0]["media_sha"])
+        receipt=issue_receipt({"family_id":str(fid),"media_id":str(asset_id),"media_sha":digest,
+            "expires_at":min(r["expires_at"] for r in signed),"draft":draft},config[2])
+        response.headers["Cache-Control"]="private, no-store"
+        return {**draft,"receipt":receipt,"suggestions":[q for c in draft["cues"] if (q:=suggest(c,"transcript")) is not None]}
+
+    @router.post("/library/media/{asset_id}/transcription-segment")
+    def preview_segment(asset_id:UUID,body:SegmentPreviewRequest,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=owned(db,fid,asset_id)
+            config=configuration()
+            if not config:
+                raise HTTPException(503,"Local speech transcription is not enabled.")
+            signed=read_receipt(body.receipt,config[2],fid,asset_id)
+            draft=signed["draft"]
+            windows=draft.get("selected_windows",[])
+            if body.index>=len(windows):
+                raise HTTPException(404,"Reviewed audio segment not found.")
+            path,digest=checked_media(fid,row,signed["media_sha"])
+            data=exact_segment(path,row["mime"],draft["track"]["index"],windows[body.index])
+            checked_media(fid,row,digest)
+        return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
     @router.post("/library/media/{asset_id}/transcript-authoring-jobs",status_code=202)
     def enqueue(asset_id:UUID,brief:TranscriptBrief,fid:UUID=Depends(guardian)):
@@ -368,6 +510,16 @@ def install_family_transcripts(router,database,guardian):
                 source["transcript_window"]=draft["selected_window"]
                 source["topic"]="Reviewed selected source segment"
                 source["summary"]=("Selected time window only; guardian-reviewed speech texts; approximate timestamps." if brief.additional_checks or brief.additional_teaching_cues else "Selected time window only; two guardian-reviewed speech texts; approximate timestamps.")
+            if "selected_windows" in draft:
+                # Every played segment needs at least one reviewed teaching cue;
+                # do not silently include a window without guardian-reviewed content.
+                selected=[item["reviewed"] for item in audit.values()]
+                if any(not any(w["start_ms"]<=c["start_ms"]<c["end_ms"]<=w["end_ms"] for c in selected)
+                       for w in draft["selected_windows"]):
+                    raise HTTPException(422,"Review at least one teaching cue in every selected window.")
+                source["transcript_windows"]=draft["selected_windows"]
+                source["topic"]="Reviewed selected source segments"
+                source["summary"]="Only selected non-overlapping audio windows from the same track; gaps excluded. Guardian-reviewed text and approximate timestamps."
             source["sha256"]=_canonical({k:v for k,v in source.items() if k!="sha256"})
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,
             "target":"transcript-reading","source":source,"mode":"template"},fid)

@@ -324,6 +324,10 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                     from family_scenes import checked_visual
                     checked_visual(path,media["mime"],source)
                     checked_media(fid,media,digest)
+                if source.get("transcript_windows"):
+                    from family_transcript import checked_transcript_windows
+                    checked_transcript_windows(path,media["mime"],source)
+                    checked_media(fid,media,digest)
             database._insert_version(db,course_id,1,draft.activities["picture"].prompt,
                 draft.timeout_seconds,draft.flow,draft,"family")
             return db.execute("""INSERT INTO family_courses(family_id,course_id,version,job_id,source_snapshot)

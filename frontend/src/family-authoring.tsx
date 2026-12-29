@@ -12,7 +12,7 @@ export type UnitObjective={index:number;unit_number?:number|null;topic:string;go
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
 type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:string|null}};
-type Source={scene_recipe?:string;scene_checks?:Record<string,{cue:{index:number;start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
+type Source={transcript_windows?:{start_ms:number;end_ms:number;audio_ms:number}[];scene_recipe?:string;scene_checks?:Record<string,{cue:{index:number;start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -140,7 +140,7 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
       <div className="sfb-book-info">
         <h3>{job.result?.draft.title||targets[job.request.target]}</h3>
         <p>{job.request.source.title} · {job.request.source.edition} · {job.request.source.level}</p>
-        <p>{job.request.source.media_sha?'先播放原素材，再做自主补充练习':job.request.source.topic||'自主补充练习'}</p>
+        <p>{job.request.source.transcript_windows?'只播放已审核的原音选段，再做独立练习':job.request.source.media_sha?'先播放原素材，再做自主补充练习':job.request.source.topic||'自主补充练习'}</p>
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details open={jobSelection?.id===job.id?true:undefined}><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
           <p>{['private-reading','caption-reading','transcript-reading','scene-reading','image-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
@@ -152,6 +152,10 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
             </div>)}</section>}
           {!!job.result.source.extra_teaching_cues?.length&&<section aria-label="补充带读依据"><h4>补充带读（不出题）</h4>
             {[...job.result.source.extra_teaching_cues].sort((a,b)=>a.start_ms-b.start_ms||a.index-b.index).map(c=><p key={c.index}>{(c.start_ms/1000).toFixed(3)}–{(c.end_ms/1000).toFixed(3)} 秒 · <span lang="en">{c.text}</span></p>)}
+          </section>}
+          {job.result.source.transcript_windows&&<section aria-label="已固定的原音选段">
+            <h4>本课原音范围（未选时段不播放）</h4>
+            {job.result.source.transcript_windows.map((w,i)=><p key={w.start_ms}>选段 {i+1} · {(w.start_ms/1000).toFixed(3)}–{(w.end_ms/1000).toFixed(3)} 秒</p>)}
           </section>}
           {job.result.source.transcript_review_audit&&<section aria-label="已固定的转写校对记录">
             <h4>原音校对记录（本课固定版本）</h4>
