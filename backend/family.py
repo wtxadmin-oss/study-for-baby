@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from analytics import classify, scored_completion
+from review_policy import recommended_review
 
 COOKIE = "sfb_guardian"
 REVIEW_PAGE_SIZE = 20
@@ -296,7 +297,7 @@ def install_family(app, database, require_editor, pilot):
                 (learner_id,)).fetchall()
             return {"evidence":results,"reviews":active["reviews"],"reviews_next":active["next"],
                     "completed_reviews":history["reviews"],"completed_reviews_next":history["next"],
-                    "competencies":competency_memory(memory)}
+                    "competencies":competency_memory(memory),"next_review":recommended_review(db,learner_id)}
 
     @router.delete("/learners/{learner_id}")
     def delete(learner_id:UUID,body:Delete,fid:UUID=Depends(guardian)):

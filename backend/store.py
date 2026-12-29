@@ -241,11 +241,19 @@ class PostgreSQL:
                 "index":workbook_steps.index(row["phase"])+1 if row["phase"] in workbook_steps else None,
                 "attempted":sum(e["stage"] in workbook_steps and e["result"]=="workbook_attempted" for e in evidence),
                 "unverified":sum(e["stage"] in workbook_steps and e["result"]=="workbook_unavailable" for e in evidence)}
+        review=db.execute("SELECT focus_plan FROM learner_reviews WHERE retake_session_id=%s",(sid,)).fetchone()
+        guidance=None
+        if review and review["focus_plan"]:
+            focus=review["focus_plan"]
+            missed=focus.get("missed_stages",[])
+            guidance={"focus_count":len(missed),"current_focus":row["phase"] in missed,
+                      "scored_stages":focus.get("scored_stages",0)}
         return {"evidence": evidence, "session_id": str(sid), "phase": row["phase"], "result": row["result"],
                 "feedback": None if concealed or caption_source_missing else workflow_feedback(draft,evidence[-1]["stage"] if evidence else None,row["result"]),
                 "course": public_course(row, draft, row["phase"]), "activity":activity,
                 **({"source_review":source_review} if source_review else {}),
                 **({"narration_local_only":True} if local_narration else {}),
+                **({"review_guidance":guidance} if guidance else {}),
                 **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
                 **({"caption_course":True,"timed_source_kind":"transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
@@ -266,9 +274,9 @@ class PostgreSQL:
             if review_id is not None:
                 if learner_id is None or invitation or require_invitation:
                     raise HTTPException(422,"A review requires its guardian-owned learner.")
-                review=db.execute(f"""SELECT r.id,c.course_id,c.version FROM learner_reviews r JOIN classrooms c
+                review=db.execute(f"""SELECT r.id,r.session_id,c.course_id,c.version FROM learner_reviews r JOIN classrooms c
                     ON c.session_id=r.session_id WHERE r.id=%s AND r.learner_id=%s AND r.due_at<=now()
-                    AND r.retake_session_id IS NULL AND {scored_completion("c")} FOR UPDATE OF r""",(review_id,learner_id)).fetchone()
+                    AND c.learner_id=r.learner_id AND r.retake_session_id IS NULL AND {scored_completion("c")} FOR UPDATE OF r""",(review_id,learner_id)).fetchone()
                 if not review or review["course_id"]!=course_id:
                     raise HTTPException(409,"Review is not due or has already been started.")
                 selected_version=review["version"]
@@ -301,7 +309,10 @@ class PostgreSQL:
                        VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s,%s)""",
                        (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token),learner_id))
             if review_id is not None:
-                db.execute("UPDATE learner_reviews SET retake_session_id=%s WHERE id=%s",(sid,review_id))
+                from review_policy import focus_for_original
+                plan=focus_for_original(db,learner_id,review["session_id"])
+                db.execute("UPDATE learner_reviews SET retake_session_id=%s,focus_plan=%s WHERE id=%s",
+                           (sid,Jsonb(plan),review_id))
             return self._snapshot(db, sid, token)
 
     def restore(self, sid, token=None, *, require_browser_token=False):

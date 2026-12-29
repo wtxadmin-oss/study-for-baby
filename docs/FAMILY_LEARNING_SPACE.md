@@ -159,3 +159,32 @@ retyping the original exercise label. Selection is optional; the server
 checks every label against its own pinned page. The initial release is
 bounded to 12 selected activities per lesson, not a claim of exhaustive
 workbook coverage.
+
+### Evidence-guided review recommendation and pinned Momo focus (T08/T09)
+
+The guardian's learning tab now recommends one next actionable review.
+First resume an already-started retake, including expired unfinished rooms
+that the existing authorized resume route can reopen. Otherwise choose from
+the 20 oldest eligible pending review tasks: a task more than seven days
+overdue takes priority; among other currently due tasks, prefer one with
+recent scored mistakes, then the oldest due task. Future due tasks are
+shown as a schedule only, never launched early.
+
+Focus is derived from the latest scored response **per stage** in the exact
+original classroom and its eligible completed retakes (same learner, course
+and version). Correct and incorrect scored responses count; reading
+observations, unverified sensing, skipped source and ungraded workbook
+attempts do not change a scored response. This is a small deterministic
+instructional choice, not a mastery classification. No other child's
+evidence, unrelated course or newer version is substituted.
+
+Migration 024 adds an optional pinned focus plan to new retakes. At launch,
+the server stores which previously scored stages need practice. Later
+answers in other sessions do not rewrite the retake's plan. When Momo
+reaches one of those stages, a gentle reminder invites the learner to try
+independently before checking. It reveals no answer and changes neither
+the published original pages nor the independently scored questions,
+objectives, feedback rules or scheduled review slots. Existing historical
+retakes without a plan remain usable. The recommendation is recalculated on
+the next family-page read. A separate adaptive coached-practice lane and
+new example selection are future work, not implied by this cue.

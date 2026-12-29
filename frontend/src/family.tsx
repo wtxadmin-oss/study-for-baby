@@ -15,8 +15,10 @@ type Competency={competency_id:string;term:string;review_days:number|null;latest
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
 type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;workbook_attempted?:number;workbook_unverified?:number;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
 type ReviewPage={reviews:Review[];next:string|null};
+type NextReview={review_id:string;title:string;course_id:string;version:number;delay_days:number;due_at:string;
+  action:"start"|"resume"|"wait";reason:"unfinished"|"recent_missed"|"scheduled_due"|"long_overdue"|"not_due";focus_count:number};
 type Progress={competencies:Competency[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
-  reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null};
+  reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null};
 
 export function FamilyProvision({editorKey}:{editorKey?:string}) {
   const [key,setKey]=useState('');
@@ -113,6 +115,11 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
       return {id:current.id,data:{...current.data,[listKey]:[...current.data[listKey],...page.reviews.filter(r=>!existing.has(r.id))],[nextKey]:page.next}};
     });
   }
+  async function openRecommended(r:NextReview){
+    if(r.action==='wait')return;
+    try{await open(path+'/reviews/'+r.review_id+(r.action==='resume'?'/resume':''));}
+    catch(error){setProgressVersion(v=>v+1);throw error;}
+  }
   const reviewRows=(rows:Review[])=><ul className="sfb-review-list">{rows.map(r=><li key={r.id}><div>
     <strong>{r.course_id} · V{r.version}</strong>
     <div>计划第 {r.delay_days} 天复习 · {r.status==='completed'?'已完成':r.status==='ended_unverified'?'已结束 · 未验证':r.status==='started'?'已开始':r.due?'现在可复习':'待复习'}</div>
@@ -165,6 +172,16 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
           <section className="sfb-panel"><div className="sfb-section-head"><div><span className="sfb-kicker">当前学习档案 · {learner.label}</span><h2>学习与复习</h2><p>未验证不等于答错；单次表现不能判定掌握。</p></div>
             <button className="secondary" disabled={busy||progressLoading} onClick={()=>{setStatus('');setProgressVersion(v=>v+1);}}>查看学习记录</button></div>
             {!data?<p role="status">{progressLoading?'正在加载学习记录…':'点击查看学习记录重试。'}</p>:<>
+              {data.next_review&&<section className="sfb-result" aria-label="Momo 推荐的下一步">
+                <strong>下一步：{data.next_review.title} · V{data.next_review.version}</strong>
+                <p>{data.next_review.reason==='unfinished'?'先继续未完成的复习。':
+                    data.next_review.reason==='recent_missed'?'根据最近可计分回答，优先复习仍有答错记录的活动。':
+                    data.next_review.reason==='long_overdue'?'这次复习逾期较久，优先补做。':
+                    data.next_review.reason==='not_due'?'下次计划复习 '+new Date(data.next_review.due_at).toLocaleString():
+                    '按计划进行下一次复习。'}</p>
+                {data.next_review.action!=='wait'&&<button disabled={busy||progressLoading}
+                  onClick={()=>void run(()=>openRecommended(data.next_review!))}>{data.next_review.action==='resume'?'继续推荐复习':'开始推荐复习'}</button>}
+              </section>}
               <h3>复习任务</h3><p>计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。</p>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程且有可计分的回答后，会生成计划第 1 天和第 7 天的复习任务。未验证不计为完成。'}</p>}
               {reviewRows(data.reviews)}
               {data.reviews_next&&<button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>moreReviews(false,data.reviews_next!))}>加载更多未完成复习</button>}

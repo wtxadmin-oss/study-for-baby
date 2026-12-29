@@ -500,6 +500,8 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {room.workbook_course&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
         {!room.caption_source_missing&&room.activity?.kind === 'exercise'&&<p>课后练习 · 根据故事回答</p>}
         {!room.caption_source_missing&&room.activity?.kind === 'comprehension'&&<p>理解检查 · 想一想刚才读过的内容</p>}
+        {room.review_guidance?.current_focus&&!pending.current&&!room.caption_source_missing&&
+          <p role="status" className="class-feedback">Momo：这一步上次需要练习。慢慢想，先自己试一试，再一起核对。</p>}
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">

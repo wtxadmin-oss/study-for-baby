@@ -297,6 +297,23 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     pair_url=family+"/library/unit-sources/"+pair["id"]
     assert owner.get(pair_url).json()==pair
     workbook_path=source/"open-readers"/"private"/owner_id.hex/(workbook["sha256"]+".pdf")
+    # A new retake's adaptive focus is an immutable private checkpoint.
+    child_path=family+"/learners/"+child["id"]
+    scored=owner.post(child_path+"/classrooms",json={"course_id":"my-toys"}).json()
+    scored_url="/api/classrooms/"+scored["session_id"]
+    for kind,choice in (("camera_unavailable",None),("picture","other")):
+        payload={"event_id":str(uuid4()),"step_id":"S04","kind":kind}
+        if choice:payload["choice"]=choice
+        response=owner.post(scored_url+"/events",json=payload)
+        assert response.status_code==200,response.text
+    review=owner.get(child_path+"/progress").json()["reviews"][0]
+    with db.transaction() as connection:
+        connection.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(review["id"],))
+    retake=owner.post(child_path+"/reviews/"+review["id"]).json()
+    retake_url="/api/classrooms/"+retake["session_id"]
+    retake=owner.post(retake_url+"/events",json={"event_id":str(uuid4()),"step_id":"S04",
+                       "kind":"camera_unavailable"}).json()
+    assert retake["review_guidance"]["current_focus"] and retake["phase"]=="picture"
     room = owner.post(family + "/learners/" + child["id"] + "/classrooms", json={"course_id": approved.json()["course_id"]}).json()
     sid = room["session_id"]
     class_url = "/api/classrooms/" + sid
@@ -401,6 +418,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(material_url).content == image_bytes
         assert recovered.get(private_page_url).content == private_page_bytes
         assert recovered.get(private_room_page).content == private_page_bytes
+        assert recovered.get(retake_url).json()==retake
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
         assert recovered.post(paired_url+"/events",json=first_attempt).json()==paired_room
@@ -413,5 +431,6 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
+        assert recovered.get(retake_url).status_code==404
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, tmp_path / "second-target", target_pg, quiesced=True)
