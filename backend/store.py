@@ -239,6 +239,11 @@ class PostgreSQL:
         workbook_steps=[step.id for step in draft.workflow or [] if step.kind=="workbook"]
         workbook_progress=None
         if workbook_steps and source and source.get("workbook"):
+            if activity.get("kind")=="workbook":
+                from private_reading import workbook_binding
+                activity_binding=workbook_binding(source,activity["id"])
+                if activity_binding and activity_binding.scan_region:
+                    activity["workbook_region"]=activity_binding.scan_region.model_dump()
             workbook_progress={"total":len(workbook_steps),
                 "index":workbook_steps.index(row["phase"])+1 if row["phase"] in workbook_steps else None,
                 "attempted":sum(e["stage"] in workbook_steps and e["result"]=="workbook_attempted" for e in evidence),

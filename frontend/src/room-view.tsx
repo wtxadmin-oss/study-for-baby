@@ -64,11 +64,18 @@ function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onRea
   const retry=()=>{onReaderReady?.(null);setState('loading');setAttempt(n=>n+1);};
   const page=room.activity!.reader_page;
   const workbook=room.activity?.kind==="workbook",label=workbook?"原练习册":"原书";
+  const region=workbook?room.activity?.workbook_region:undefined;
   return <figure style={{margin:'12px 0',width:'100%'}}>
-    <img key={attempt} style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
+    <div style={{position:'relative',display:region?'inline-block':'block',maxWidth:'100%',lineHeight:0}}>
+    <img key={attempt} style={{display:'block',width:region?'auto':'100%',maxWidth:'100%',height:'auto',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
       src={attempt?src+'?retry='+attempt:src} alt={label+'第 '+page+' 页'}
       onLoad={e=>{if(e.currentTarget.naturalWidth>0){setState('ready');onReaderReady?.(readerPageIdentity(room));}else fail();}}
       onError={fail}/>
+    {region&&state==='ready'&&<span aria-label="家长核对的原题范围" style={{position:'absolute',pointerEvents:'none',boxSizing:'border-box',
+      border:'3px solid #e89b15',background:'#f5b83b22',left:region.left/10+'%',top:region.top/10+'%',
+      width:(region.right-region.left)/10+'%',height:(region.bottom-region.top)/10+'%'}}/>}
+    </div>
+    {region&&state==='ready'&&<p>黄色框是家长核对的原练习位置。</p>}
     <figcaption>{label}第 {page} 页 {workbook&&room.activity?.printed_page!=null&&<span>（印刷页 {room.activity.printed_page}）</span>} {room.activity?.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>
     {state==='loading'&&<p role="status">正在加载{label}页面…</p>}
     {state==='failed'&&<div role="alert"><p>{label}页面暂不可用。请重试，或返回家长端恢复原文件；{workbook?"不会记录为已尝试。":"不会记录为已阅读。"}</p>

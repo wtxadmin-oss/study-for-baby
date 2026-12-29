@@ -311,6 +311,34 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     pair_url=family+"/library/unit-sources/"+pair["id"]
     assert owner.get(pair_url).json()==pair
     workbook_path=source/"open-readers"/"private"/owner_id.hex/(workbook["sha256"]+".pdf")
+    # Restore the exact scanned workbook locator and reviewed transcript,
+    # independently of the current editable scan review.
+    from test_scan_workbook import mixed_pdf,REGION
+    mixed=mixed_pdf(["Unit 1 Our new school"],["2 Draw a chair."])
+    scanned_workbook=owner.post(family+"/library/readers",data={"title":"Scanned workbook recovery","rights":"true"},
+        files={"file":("mixed.pdf",mixed,"application/pdf")}).json()
+    scan_pair=owner.post(family+"/library/unit-sources",json={**pair_body,
+        "activity_book":{**pair_body["activity_book"],"reader_id":scanned_workbook["id"]}}).json()
+    scan_review=family+"/library/readers/"+scanned_workbook["id"]+"/scan-text/2"
+    assert owner.put(scan_review,json={"text":"2 Draw a chair.","confirm":True}).status_code==200
+    scan_brief={k:v for k,v in paired_brief.items() if k!="workbook_exercises"}
+    scan_brief.update(request_id=str(uuid4()),manifest_id=scan_pair["id"],workbook={**first,"scan_region":REGION})
+    assert owner.post(family+"/paired-reader-authoring-jobs",json=scan_brief).status_code==202
+    scan_job=queue.claim(allow_model=False)
+    queue.succeed(scan_job,prepare_family(scan_job["request"]),[])
+    scan_course=owner.post(job_path+"/"+scan_brief["request_id"]+"/approve")
+    assert scan_course.status_code==200,scan_course.text
+    scan_room=owner.post(family+"/learners/"+child["id"]+"/classrooms",json={"course_id":scan_course.json()["course_id"]}).json()
+    scan_room_url="/api/classrooms/"+scan_room["session_id"]
+    for kind,choice in (("continue",None),("continue",None),("picture","choice-a")):
+        payload={"event_id":str(uuid4()),"activity_id":scan_room["phase"],"kind":kind}
+        if choice:payload["choice"]=choice
+        scan_room=owner.post(scan_room_url+"/events",json=payload).json()
+    assert scan_room["activity"]["workbook_region"]==REGION
+    scan_workbook_url=scan_room_url+"/workbook-page/2"
+    scan_workbook_png=owner.get(scan_workbook_url).content
+    assert scan_workbook_png.startswith(b"\x89PNG")
+    assert owner.put(scan_review,json={"text":"Later correction of editable transcription.","confirm":True}).status_code==200
     # A new retake's adaptive focus is an immutable private checkpoint.
     child_path=family+"/learners/"+child["id"]
     scored=owner.post(child_path+"/classrooms",json={"course_id":"my-toys"}).json()
@@ -437,6 +465,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(retake_url).json()==retake
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.get(scan_room_url).json()==scan_room
+        assert recovered.get(scan_workbook_url).content==scan_workbook_png
+        attempted=recovered.post(scan_room_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-workbook","kind":"workbook_attempt"}).json()
+        assert attempted["evidence"][-1]["result"]=="workbook_attempted"
         assert recovered.post(paired_url+"/events",json=first_attempt).json()==paired_room
         assert recovered.get(pair_url).json()==pair
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
@@ -448,6 +480,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
         assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
+        assert recovered.get(scan_workbook_url).status_code==404
         assert recovered.get(retake_url).status_code==404
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, tmp_path / "second-target", target_pg, quiesced=True)

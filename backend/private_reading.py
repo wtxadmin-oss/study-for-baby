@@ -50,6 +50,21 @@ class UnitBrief(BaseModel):
             raise ValueError("Review the complete unit and two distinct source-linked questions.")
         return self
 
+class ScanRegion(BaseModel):
+    """Guardian-selected visual position, normalized to the full rendered page."""
+    model_config=ConfigDict(extra="forbid")
+    left:int=Field(ge=0,le=1000,strict=True)
+    top:int=Field(ge=0,le=1000,strict=True)
+    right:int=Field(ge=0,le=1000,strict=True)
+    bottom:int=Field(ge=0,le=1000,strict=True)
+
+    @model_validator(mode="after")
+    def bounds(self):
+        if self.right-self.left<10 or self.bottom-self.top<10:
+            raise ValueError("Choose a visible exercise region.")
+        return self
+
+
 class WorkbookExercise(BaseModel):
     model_config=ConfigDict(extra="forbid")
     page:int=Field(ge=1,le=MAX_PAGES)
@@ -57,6 +72,7 @@ class WorkbookExercise(BaseModel):
     label:Short
     hint:Short
     confirm_reviewed:StrictBool
+    scan_region:ScanRegion|None=None
 
     @model_validator(mode="after")
     def review(self):
@@ -85,6 +101,11 @@ class PairedUnitBrief(BaseModel):
         return self.workbook_exercises if self.workbook_exercises is not None else [self.workbook]
 
 
+def workbook_dump(exercise):
+    # Preserve old request/source representation when the native lane is used.
+    return exercise.model_dump(mode="json",exclude={"scan_region"} if exercise.scan_region is None else None)
+
+
 def workbook_bindings(source):
     component=source.get("workbook") or {}
     if (component.get("role")!="activity_book" or not component.get("sha256")
@@ -97,8 +118,10 @@ def workbook_bindings(source):
         return [(f"w-workbook-{i}",WorkbookExercise.model_validate(item))
                 for i,item in enumerate(items,1)]
     # Preserve already-published single-exercise source snapshots and IDs.
-    return [("w-workbook",WorkbookExercise.model_validate({key:component[key] for key in
-                 ("page","printed_page","label","hint","confirm_reviewed")}))]
+    item={key:component[key] for key in ("page","printed_page","label","hint","confirm_reviewed")}
+    if "scan_region" in component:
+        item["scan_region"]=component["scan_region"]
+    return [("w-workbook",WorkbookExercise.model_validate(item))]
 
 
 def workbook_binding(source,step_id):
@@ -110,8 +133,23 @@ def _workbook_label_location(component,reader,exercise,*,unique=False):
         raise HTTPException(422,"Workbook activity is outside the reviewed component range.")
     if exercise.page>len(reader.pages):
         raise HTTPException(409,"Original workbook page unavailable.")
-    text=page_text(reader,exercise.page).casefold()
+    native=native_text(reader,exercise.page)
     phrase=" ".join(exercise.label.split()).casefold()
+    if not native:
+        from reader_ocr import reviewed_text
+        scan=(component.get("scan_texts") or {}).get(str(exercise.page))
+        if not exercise.scan_region or not scan:
+            raise HTTPException(422,"Review the scanned exercise text and select its visible region.")
+        text=reviewed_text(scan).casefold()
+        index=text.find(phrase)
+        if index<0 or text.find(phrase,index+1)>=0:
+            raise HTTPException(422,"Select a unique reviewed exercise label on the scanned page.")
+        # OCR string offsets are not reading order. No more than one selected
+        # activity per image-only page until layout-aware ordering exists.
+        return None
+    if exercise.scan_region:
+        raise HTTPException(422,"Use original text location for native PDF exercise pages.")
+    text=page_text(reader,exercise.page).casefold()
     index=text.find(phrase)
     if index<0 or (unique and text.find(phrase,index+1)>=0):
         raise HTTPException(422,"Exercise label must identify its selected original workbook activity.")
@@ -127,12 +165,13 @@ def checked_workbook_exercises(source,brief):
     reader=inspect_pdf(data)
     previous_page,previous_end=0,0
     for _,exercise in bindings:
-        start,end=_workbook_label_location(component,reader,exercise,unique=len(bindings)>1)
-        # The list follows PDF page order and non-overlapping text positions
-        # within a page. A duplicate or ambiguous short label is not a locator.
-        if exercise.page<previous_page or (exercise.page==previous_page and start<previous_end):
-            raise HTTPException(422,"Select distinct workbook activities in original page order.")
-        previous_page,previous_end=exercise.page,end
+        location=_workbook_label_location(component,reader,exercise,unique=len(bindings)>1)
+        # Native text may order multiple distinct labels. A scan has no trusted
+        # text order, so one exercise per scanned page, ordered by physical page.
+        if exercise.page<previous_page or (exercise.page==previous_page and
+                (location is None or previous_end is None or location[0]<previous_end)):
+            raise HTTPException(422,"Select distinct activities in original page order; one per scanned page.")
+        previous_page,previous_end=exercise.page,location[1] if location else None
     return bindings
 
 
@@ -565,16 +604,27 @@ def install_private_reading(router,database,guardian):
             "unit_label":f"Unit {manifest['unit_number']} · {manifest['unit_title']}"
                 + (" · 部分原页" if pupil["coverage"]!="guardian_reviewed_full" else ""),
             "unit_source_coverage":manifest["coverage"],
-            "workbook":({**workbook,**brief.workbook.model_dump(mode="json")} if brief.workbook is not None
-                else {**workbook,"exercises":[exercise.model_dump(mode="json") for exercise in brief.selected_exercises()]}),
+            "workbook":({**workbook,**workbook_dump(brief.workbook)} if brief.workbook is not None
+                else {**workbook,"exercises":[workbook_dump(exercise) for exercise in brief.selected_exercises()]}),
             "summary":("Guardian-reviewed original reading pages and one original workbook activity; workbook attempt is not graded."
                        if brief.workbook is not None else "Guardian-reviewed original reading pages and selected original workbook activities in source order; attempts are not graded.")}
         scan_texts=scan_pages(pupil["reader_id"],fid,pupil["first_page"],pupil["last_page"])
         if scan_texts:
             source["scan_texts"]=scan_texts
+        # The workbook's own reviewed text is independent of the pupil book.
+        # Only the selected exercise pages enter the pinned source snapshot.
+        selected_pages={str(e.page) for e in brief.selected_exercises()}
+        workbook_scans={page:text for page,text in scan_pages(workbook["reader_id"],fid,
+            workbook["first_page"],workbook["last_page"]).items() if page in selected_pages}
+        if workbook_scans:
+            source["workbook"]["scan_texts"]=workbook_scans
+        unit=brief.model_dump(mode="json",exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})
+        if brief.workbook is not None:
+            unit["workbook"]=workbook_dump(brief.workbook)
+        else:
+            unit["workbook_exercises"]=[workbook_dump(e) for e in brief.selected_exercises()]
         request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
-            "source":source,"mode":"template","unit":brief.model_dump(mode="json",
-                exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})}
+            "source":source,"mode":"template","unit":unit}
         # Exact source and selected exercise validated now, on worker and at approval.
         prepare_private_reader(request)
         return queue.enqueue(brief.request_id,request,fid)

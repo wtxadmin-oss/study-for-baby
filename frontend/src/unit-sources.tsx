@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
+import type {WorkbookRegion} from './api';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
 type Component={reader_id:string;series:string;edition:string;level:string;isbn:string;first_page:number;last_page:number;
@@ -93,17 +94,25 @@ export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Pr
 }
 
 type ReadingCheck={page:number;question:string;correct:string;alternate:string;evidence:string};
-type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean};
+type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean;scan_region?:WorkbookRegion};
 const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,printed_page:null,label:'',hint:'',confirm_reviewed:false});
 
-function WorkbookPagePreview({readerId,page,onSelect}:{readerId:string;page:number;onSelect:(label:string)=>void}){
+function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:{readerId:string;readerSha:string;page:number;onSelect:(label:string)=>void;region?:WorkbookRegion;onRegion:(region:WorkbookRegion|undefined)=>void}){
   const [opened,setOpened]=useState(false),[text,setText]=useState(''),[failed,setFailed]=useState(false),[selected,setSelected]=useState('');
+  const [origin,setOrigin]=useState<'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'|null>(null);
+  const [draft,setDraft]=useState(''),[confirmed,setConfirmed]=useState(false),[ocr,setOcr]=useState(false),[loading,setLoading]=useState(false);
+  const [corner,setCorner]=useState<{x:number;y:number}|null>(null),[imageReady,setImageReady]=useState(false),[notice,setNotice]=useState('');
   const body=useRef<HTMLParagraphElement|null>(null);
+  const prefix='family/library/readers/'+readerId;
+  const scanned=origin==='scan_unreviewed'||origin==='guardian_reviewed_scan';
+  const savedScan=origin==='guardian_reviewed_scan'&&draft===text;
   useEffect(()=>{
-    setText('');setFailed(false);setSelected('');if(!opened)return;
+    setText('');setOrigin(null);setDraft('');setConfirmed(false);setFailed(false);setSelected('');setCorner(null);setImageReady(false);setNotice('');
+    if(!opened)return;
     let live=true;
-    void familyRequest<{text:string}>('family/library/readers/'+readerId+'/text/'+page)
-      .then(r=>{if(live)setText(r.text);}).catch(()=>{if(live)setFailed(true);});
+    void familyRequest<{text:string;origin?:'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'}>(prefix+'/text/'+page)
+      .then(r=>{if(live){setText(r.text);setOrigin(r.origin||'pdf_text');setDraft(r.text);}}).catch(()=>{if(live)setFailed(true);});
+    void familyRequest<{available:boolean}>('family/library/readers/ocr-capability').then(r=>{if(live)setOcr(r.available);}).catch(()=>{if(live)setOcr(false);});
     return()=>{live=false;};
   },[opened,readerId,page]);
   useEffect(()=>{
@@ -118,12 +127,53 @@ function WorkbookPagePreview({readerId,page,onSelect}:{readerId:string;page:numb
     document.addEventListener('selectionchange',capture);
     return()=>document.removeEventListener('selectionchange',capture);
   },[opened,text]);
+  // Local OCR/edit may outlive a page change; discard any late result.
+  const identity=useRef(prefix+':'+page);identity.current=prefix+':'+page;
+  async function scanAction(save:boolean){
+    if(loading)return;
+    const current=identity.current;setLoading(true);setNotice('');
+    try{
+      const data=save?await familyRequest<{text:string;page:number;source_sha256:string}>(prefix+'/scan-text/'+page,'PUT',{text:draft,confirm:true}):
+        await familyRequest<{text:string;page:number;source_sha256:string;requires_review:boolean}>(prefix+'/ocr/'+page,'POST',{confirm:true});
+      if(identity.current!==current||data.page!==page||data.source_sha256!==readerSha)return;
+      setDraft(data.text);setConfirmed(false);onRegion(undefined);setCorner(null);
+      if(save){setText(data.text);setOrigin('guardian_reviewed_scan');setSelected('');onRegion(undefined);setCorner(null);setNotice('校对文字已保存。请选择原题短语，并在原图标记题目区域。');}
+    }catch{if(identity.current===current)setNotice('此页处理未完成。请核对原页，或直接录入文字后保存。');}
+    finally{setLoading(false);}
+  }
+  function mark(e:React.MouseEvent<HTMLImageElement>){
+    if(!savedScan||!imageReady||loading)return;
+    const bounds=e.currentTarget.getBoundingClientRect();
+    const point={x:Math.max(0,Math.min(1000,Math.round((e.clientX-bounds.left)/bounds.width*1000))),
+      y:Math.max(0,Math.min(1000,Math.round((e.clientY-bounds.top)/bounds.height*1000)))};
+    if(!corner){onRegion(undefined);setCorner(point);return;}
+    const next={left:Math.min(corner.x,point.x),top:Math.min(corner.y,point.y),right:Math.max(corner.x,point.x),bottom:Math.max(corner.y,point.y)};
+    if(next.right-next.left<10||next.bottom-next.top<10){setNotice('请圈选可见的题目区域，再点另一个角。');return;}
+    onRegion(next);setCorner(null);setNotice('题目位置已选定。请再次核对原题及提示。');
+  }
   return <details onToggle={e=>setOpened(e.currentTarget.open)}><summary>查看原练习册活动页</summary>
-    {opened&&<><img loading="lazy" src={'/api/family/library/readers/'+readerId+'/page/'+page} alt="原练习册活动页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/>
+    {opened&&<><div style={{position:'relative',display:'inline-block',maxWidth:'100%',lineHeight:0}}>
+      <img key={prefix+page} loading="lazy" src={'/api/'+prefix+'/page/'+page} alt="原练习册活动页"
+        onLoad={e=>setImageReady(e.currentTarget.naturalWidth>0)} onError={()=>setImageReady(false)} onClick={mark}
+        style={{display:'block',maxWidth:'100%',maxHeight:'48vh',width:'auto',height:'auto',cursor:savedScan?'crosshair':'default'}}/>
+      {scanned&&imageReady&&region&&<span aria-label="已框选原题区域" style={{position:'absolute',pointerEvents:'none',boxSizing:'border-box',border:'3px solid #e89b15',background:'#f5b83b22',
+        left:region.left/10+'%',top:region.top/10+'%',width:(region.right-region.left)/10+'%',height:(region.bottom-region.top)/10+'%'}}/>}
+      {scanned&&imageReady&&corner&&<span style={{position:'absolute',pointerEvents:'none',width:8,height:8,borderRadius:8,background:'#e89b15',left:corner.x/10+'%',top:corner.y/10+'%'}}/>}
+    </div>
+      {scanned&&<div className="sfb-form">
+        <p>扫描页：每页仅选一道原题。对照原图校对文字，然后在图片上点两个对角标记原题范围（不按 OCR 文字次序推断布局）。</p>
+        {ocr&&<button type="button" className="secondary" disabled={loading} onClick={()=>void scanAction(false)}>本机识别练习册英文</button>}
+        <label>扫描练习册校对文字<textarea maxLength={1800} disabled={loading} value={draft} onChange={e=>{setDraft(e.target.value);setConfirmed(false);onRegion(undefined);setCorner(null);}}/></label>
+        <label className="sfb-check"><input type="checkbox" checked={confirmed} disabled={loading} onChange={e=>setConfirmed(e.target.checked)}/>我已对照练习册原页校对文字。</label>
+        <button type="button" disabled={loading||!confirmed||!draft.trim()} onClick={()=>void scanAction(true)}>保存练习册校对文字</button>
+        <p>{!savedScan?'请先保存校对文字。':corner?'请点题目区域的另一个角。':region?'已标记一道原题。':'请在原图上点出题目区域。'}</p>
+        <button type="button" className="secondary" onClick={()=>{onRegion(undefined);setCorner(null);}}>清除题目区域</button>
+        {notice&&<p role="status">{notice}</p>}
+      </div>}
       {failed?<p>当前页无法提取文字，请核对原件。</p>:text?<><p>选中该页原题编号与短语，直接填入下方。</p>
         <p ref={body} lang="en" style={{whiteSpace:'pre-wrap',userSelect:'text'}}>{text}</p>
         <button type="button" className="secondary" disabled={!selected} onMouseDown={e=>e.preventDefault()} onClick={()=>onSelect(selected)}>使用选中的原题短语</button>
-      </>:<p role="status">正在读取本地原页文字…</p>}
+      </>:!scanned&&<p role="status">正在读取本地原页文字…</p>}
     </>}
   </details>;
 }
@@ -147,7 +197,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
         objective,understanding:check,...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
       setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
-    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
+    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
   }
   return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
     <h4>准备原书与原练习册课堂</h4>
@@ -164,9 +214,9 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <h4>原练习册活动（按出现顺序，未评分）</h4>
     {exercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
       <legend>原练习册第 {index+1} 题</legend>
-      <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise(exercise.key,{page:Number(e.target.value)})}/></label>
+      <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise(exercise.key,{page:Number(e.target.value),scan_region:undefined})}/></label>
       <label>该题印刷页码（如有）<input type="number" min={1} max={9999} value={exercise.printed_page??''} onChange={e=>changeExercise(exercise.key,{printed_page:e.target.value?Number(e.target.value):null})}/></label>
-      <WorkbookPagePreview readerId={workbook.reader_id} page={exercise.page} onSelect={label=>changeExercise(exercise.key,{label})}/>
+      <WorkbookPagePreview readerId={workbook.reader_id} readerSha={workbook.sha256} page={exercise.page} onSelect={label=>changeExercise(exercise.key,{label})} region={exercise.scan_region} onRegion={scan_region=>changeExercise(exercise.key,{scan_region})}/>
       <label>原题编号与短语（从该页复制）<input required maxLength={160} value={exercise.label} onChange={e=>changeExercise(exercise.key,{label:e.target.value})}/></label>
       <label>Momo 的一条英语提示（家长核对）<textarea required maxLength={160} value={exercise.hint} onChange={e=>changeExercise(exercise.key,{hint:e.target.value})}/></label>
       <label className="sfb-check"><input type="checkbox" required checked={exercise.confirm_reviewed} onChange={e=>confirmExercise(exercise.key,e.target.checked)}/>我核对了练习册实际题号、原文与提示。</label>
