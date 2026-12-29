@@ -75,3 +75,33 @@ python -m pytest -q tests/test_recovery_bundle.py
 - 真实部署在独立个人租户/服务器，React 静态构建经同一个 HTTPS 入口调用 FastAPI，独立 PostgreSQL 不开放公网端口，五个资产根持久化独立存储。使用单向、受保护的可信备份导入方案；此脚本只连接同机回环 PostgreSQL，不负责向网络上传备份。
 - 配置密钥由试点平台秘密管理，Token Plan 私人原型令牌不能用于公开试点，也不能放进镜像、页面或公开仓库。真实外部模型或 ASR/TTS 服务必须另行授权和验收。
 - 公网试点上线前验证真实 HTTPS 下家长隔离、教材私有访问、原版本锁定、离线恢复、反向代理请求大小/限流、麦克风/摄像头/音频授权和真机体验；成人合成账户验收不强制真实孩子参与。移除测试入口、默认密钥、合成任务配置；先小范围授权使用，不把静态手机演示当成完整生产链路。
+
+## 5. 旧版到新版、独立回滚演练（2026-12-29）
+
+此前 E 盘最后核实的源码为 `8135318a6c7894ebf29a01b6e0bb988a28763bd1`（tree `cc4c67e1a2cad72ec44c0b79172986a6fab28b6e`），旧合成库迁移到 022。当前代码基线 `7ecd799d564ef0871e2c9c1e6fd7c7743e5e10ce`（tree `3fcff92b5d8758ddf6cdc7f24dc9178345ce578e`）包含 023/024。不能用“当前版本备份再恢复到当前版本”替代不同应用版本之间的升级演练。
+
+`tests/rehearse_release_upgrade.py` 在**独立、可丢弃、回环 PostgreSQL 18 集群**中执行以下三条路径，创建唯一名称的三份合成数据库和五根文件目录，不接触本机 E 盘或公司服务器：
+
+1. 精确旧源码通过原 API 建立私有原书、媒体、知识文件、已审核图片、语音缓存，保存一节已完成课、一节已答题但中断的课和一个已开始的未完成复习；旧版备份程序创建五根和数据库的同一恢复包。
+2. 新代码恢复到新空库和新文件根，核对旧迁移账本与各持久化业务表内容摘要，再运行 023/024 并重跑迁移验证幂等。经正常家长入口恢复旧课、回看原页（含真实 390px React 浏览器刷新与原页图片加载），验证已提交事件 ID 重放不重复计分，旧复习可完成。最后另开一个新的配套练习册课堂验证新功能。
+3. 从**未修改的原始恢复包**再次恢复至独立第三份空库和文件根，使用旧应用停留在 022，重复家长恢复、原始字节、答题幂等和复习完成检查。这不是把旧 App 指向已升到 024 的库，也不会覆盖升级目标。
+
+复跑（在独立 Linux 开发机，远离正式 PostgreSQL；先构建当前前端、确保 Python 依赖和 Chromium 可用）：
+
+```bash
+# 必须核对下方 tree 与上面的旧版 tree 一致；如果没有该 Git 对象，
+# 先获取项目自己历史中的精确旧 revision，不用主分支替代。
+git rev-parse '8135318a6c7894ebf29a01b6e0bb988a28763bd1^{tree}'
+old="$(mktemp -d)"
+git archive 8135318a6c7894ebf29a01b6e0bb988a28763bd1 | tar -xf - -C "$old"
+(cd frontend && npm run build)
+SFB_DISPOSABLE_UPGRADE=1 \
+SFB_UPGRADE_OLD_ROOT="$old" \
+SFB_UPGRADE_PORT=25479 \
+SFB_UPGRADE_USER=sfb_qa \
+SFB_UPGRADE_PG_BIN=/path/to/disposable/pgsql18/bin \
+SFB_CHROME=/path/to/chromium-headless-shell \
+python tests/rehearse_release_upgrade.py
+```
+
+已实际用 PostgreSQL 18.7（Debian 18.7-1.pgdg13+5，和先前个人 E PostgreSQL 版本号一致）通过。重新部署前仍需只读核对 Windows 实际运行 revision、版本账本、数据库和资产真实路径；确认允许停写的时间后单独备份真实数据并验证恢复，不自动停止当前运行服务。Windows 本机 ASR 权重安装、实际手机体验及公网持久化也分别验收，不以本次合成通过代替。
