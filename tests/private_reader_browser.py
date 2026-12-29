@@ -23,6 +23,15 @@ for name in ('STUDY_DRAFT_MODEL_KEY','STUDY_WEB_SEARCH_KEY','STUDY_QWEN_SEARCH_K
 os.environ['STUDY_WEB_ROOT'] = str(root/'frontend'/'dist')
 os.environ['STUDY_EDITOR_KEY'] = 'synthetic-editor-key-for-test-only'
 from test_private_reading import pdf_bytes
+from test_reader_ocr import scan_pdf_bytes
+from hashlib import sha256
+scan_mode=os.getenv('SFB_SCAN_READER_BROWSER')=='1'
+if scan_mode:
+    for name,var in (('EXECUTABLE','SFB_TEST_OCR_EXECUTABLE'),('MODEL','SFB_TEST_OCR_MODEL')):
+        path=Path(os.environ[var]);os.environ['STUDY_LOCAL_OCR_'+name]=str(path)
+        os.environ['STUDY_LOCAL_OCR_'+name+'_SHA256']=sha256(path.read_bytes()).hexdigest()
+    os.environ['STUDY_LOCAL_READER_OCR']='1'
+    os.environ.pop('STUDY_PILOT_MODE',None);os.environ.pop('STUDY_PUBLIC_ORIGIN',None)
 from store import PostgreSQL
 from main import create_app
 from knowledge_web import KnowledgeWebError
@@ -83,10 +92,22 @@ try:
             page.get_by_label('课程来源').select_option('reader')
             section=page.get_by_role('region',name='私有原书完整单元')
             section.get_by_label('教材名').fill('Synthetic original')
-            pdf=Path(tmp)/'synthetic.pdf';pdf.write_bytes(pdf_bytes(['The room has a blue chair.','The book is on the table.','The child reads the book.']))
+            lines=['The room has a blue chair.','The book is on the table.','The child reads the book.']
+            pdf=Path(tmp)/'synthetic.pdf';pdf.write_bytes(scan_pdf_bytes(lines,os.getenv('SFB_TEST_OCR_FONT')) if scan_mode else pdf_bytes(lines))
             section.get_by_label('原书 PDF（最多 8 MB / 40 页）').set_input_files(str(pdf))
             section.get_by_label('我有权为本家庭使用此文件。').check();click('上传授权原书')
             expect(section.get_by_label('选择已上传原书')).to_be_visible()
+            if scan_mode:
+                section.get_by_text('核对原页与提取文字',exact=True).click()
+                for number,line in enumerate(lines,1):
+                    section.get_by_label('预览页码').fill(str(number))
+                    expect(section.get_by_role('button',name='本机识别英文')).to_be_enabled()
+                    expect(section.get_by_role('img',name='原书第 '+str(number)+' 页')).to_have_js_property('complete',True)
+                    click('本机识别英文')
+                    expect(section.get_by_label('扫描页校对文字')).to_have_value(line)
+                    section.get_by_label('我已逐字对照原页并确认此文字。').check()
+                    click('保存校对文字')
+                    expect(section.get_by_text('此页已保存家长校对的文字。修改仅用于此后新建的课程。')).to_be_visible()
             section.get_by_label('完整单元名称').fill('My classroom reader')
             section.get_by_label('本单元学习目标').fill('Understand objects and locations in the room')
             for name,values in [('共读中的理解检查（家长审核的补充题）',('2','Where is the book?','On the table','Under the chair','book is on the table')),
@@ -152,11 +173,13 @@ try:
             click('选择Under the chair');original(3)
             committed=ctx.request.get(origin+'/api/classrooms/'+sid).json()
             assert committed['source_review']['page']==2
+            if scan_mode:assert committed['source_review']['text_origin']=='guardian_reviewed_scan'
             assert committed['phase']=='w-read-3'
             # Reload must preserve the committed post-answer opportunity.
             page.reload();original(3)
             click('和 Momo 回看原书第 2 页')
             expect(page.get_by_role('img',name='回看原书第 2 页')).to_be_visible()
+            if scan_mode:expect(page.get_by_text('文字由家长对照扫描原页校对，请以原页为准。')).to_be_visible()
             expect(page.get_by_role('button',name='读完这一页，继续')).to_have_count(0)
             page.get_by_role('button',name='听 Momo 读这一页').wait_for()
             expect(page.get_by_role('button',name='听 Momo 读这一页')).to_be_enabled()
@@ -217,7 +240,7 @@ try:
             expect(page.get_by_text('刚才这道题仍需练习',exact=False)).to_have_count(0)
             assert 'review_coaching' not in ctx.request.get(review_url).json()
             browser.close()
-        print('PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, missing-page gate/recovery, exact local narration with late voice and remote-only rejection, 3 original pages, refresh, 2 distinct source reviews, evidence, isolation, review')
+        print(('PASS scanned PDF with real local OCR and reviewed text. ' if scan_mode else '')+'PASS private PDF unit: exact publisher references, upload, family approval, same-document launch, missing-page gate/recovery, exact local narration with late voice and remote-only rejection, 3 original pages, refresh, 2 distinct source reviews, evidence, isolation, review')
 finally:
     if server:
         server.should_exit=True;thread.join(10)

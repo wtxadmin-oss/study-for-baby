@@ -242,7 +242,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
     db=PostgreSQL(dsn(name))
     assert ledger(db)==state["ledger"] and durable(db)==state["durable"]
     db.migrate()
-    expected=state["ledger"]+(["023_family_unit_sources.sql","024_review_focus_plan.sql"] if upgrade else [])
+    expected=state["ledger"]+(["023_family_unit_sources.sql","024_review_focus_plan.sql","025_reader_scan_texts.sql"] if upgrade else [])
     actual=ledger(db)
     # File name, not number alone, verifies exact additive ledger.
     assert actual==expected,(actual,expected)
@@ -251,6 +251,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
     if upgrade:
         with db.transaction() as conn:
             assert conn.execute("SELECT count(*) AS n FROM family_unit_sources").fetchone()["n"]==0
+            assert conn.execute("SELECT count(*) AS n FROM family_reader_scan_texts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learner_reviews WHERE focus_plan IS NOT NULL").fetchone()["n"]==0
     with TestClient(create_app(db)) as client, TestClient(create_app(db)) as other:
         json_ok(client.post(FAMILY+"/login",json={"key":state["key"]}))
@@ -301,7 +302,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
             room,_=event(client,room,"workbook_attempt")
             assert room["phase"]=="done" and room["workbook_progress"]["attempted"]==1
     assert verify(bundle)==manifest
-    print(("Upgrade ledger 024, re-run, new paired workbook" if upgrade else "Old rollback ledger 022")+
+    print(("Upgrade ledger 025, re-run, new paired workbook" if upgrade else "Old rollback ledger 022")+
           ": pinned bytes, guardian resume, idempotent events, prior counts and ordinary completion verified.",flush=True)
 
 

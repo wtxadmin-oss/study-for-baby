@@ -83,11 +83,15 @@ def inspect_pdf(data:bytes):
     except Exception as exc:
         raise HTTPException(422,"Invalid PDF, encrypted PDF or more than 40 pages.") from exc
 
-def page_text(reader,number:int):
+def native_text(reader,number:int):
     try:
         text=" ".join((reader.pages[number-1].extract_text() or "").split())
     except Exception as exc:
         raise HTTPException(422,"Reader page extraction failed.") from exc
+    return text
+
+def page_text(reader,number:int):
+    text=native_text(reader,number)
     if not 1<=len(text)<=MAX_PAGE_TEXT:
         raise HTTPException(422,"A selected page has no extractable text or exceeds 1800 characters; review the material first.")
     return text

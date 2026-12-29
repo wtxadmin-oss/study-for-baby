@@ -86,6 +86,7 @@ export function ReaderSourceReview({room,source,onSpeak,onClose}:{
   return <section aria-label="Momo 原书回看" className="studio-current">
     <h2>和 Momo 回看原书第 {source.page} 页</h2>
     <p>这是刚才那道题的原书依据。一起找一找，不会再计分。</p>
+    {source.text_origin==='guardian_reviewed_scan'&&<small>文字由家长对照扫描原页校对，请以原页为准。</small>}
     <figure style={{margin:'12px 0',width:'100%'}}>
       <img key={attempt} style={{width:'100%',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
         src={attempt?src+'?retry='+attempt:src} alt={'回看原书第 '+source.page+' 页'}

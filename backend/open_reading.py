@@ -168,7 +168,7 @@ def prepare_open_reader(request:dict) -> dict:
             "voice_ready":ready,"voice_total":len(prompts),"checks_kind":"original supplemental comprehension practice"}
 
 
-def render_page(path:Path,page:int) -> bytes:
+def render_page(path:Path|bytes,page:int,*,max_dimension=1500,max_scale=2) -> bytes:
     import pypdfium2 as pdfium
     with PDFIUM_LOCK,pdfium.PdfDocument(path) as doc:
         pdf_page=doc[page-1]
@@ -176,7 +176,7 @@ def render_page(path:Path,page:int) -> bytes:
             width,height=pdf_page.get_size()
             if not 1<=width<=5000 or not 1<=height<=5000:
                 raise ValueError("Unexpected page size.")
-            scale=min(2,1500/max(width,height))
+            scale=min(max_scale,max_dimension/max(width,height))
             bitmap=pdf_page.render(scale=scale)
             try:
                 out=BytesIO()

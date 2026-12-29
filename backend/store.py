@@ -207,6 +207,8 @@ class PostgreSQL:
         concealed=any(step.kind=="listening" and row["phase"] in {step.id,step.id+"-choice"} for step in (draft.workflow or []))
         source_review=committed_source_review(draft,evidence)
         source=PostgreSQL._family_source(db,row)
+        if source_review and source and str(source_review["page"]) in (source.get("scan_texts") or {}):
+            source_review["text_origin"]="guardian_reviewed_scan"
         # Missing family source provenance must not grant cached audio access.
         local_narration=(row["release_channel"]=="family" and source is None) or bool(
             source and (source.get("source_kind")=="private-reader" or source.get("caption_track") or source.get("transcript_track")))

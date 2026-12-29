@@ -11,7 +11,7 @@ from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,mod
 
 from authoring_queue import AuthoringQueue
 from curriculum import Draft,validate_course_template
-from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,write_revision,read_revision
+from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,native_text,write_revision,read_revision
 
 Title=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=100)]
 Short=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=160)]
@@ -146,10 +146,23 @@ def checked_workbook_step(source,step):
     _workbook_label_location(component,inspect_pdf(data),exercise,unique="exercises" in component)
 
 
-def _selected_pages(reader,first,last):
+def _selected_pages(reader,first,last,scan_texts=None):
     if not 1<=first<=last<=len(reader.pages):
         raise HTTPException(422,"Unit page range exceeds the uploaded book.")
-    return {page:page_text(reader,page) for page in range(first,last+1)}
+    from reader_ocr import reviewed_text
+    scans=scan_texts or {}
+    if any(str(n) not in {str(p) for p in range(first,last+1)} for n in scans):
+        raise HTTPException(422,"Reviewed scan page is outside the selected unit.")
+    pages={}
+    for n in range(first,last+1):
+        native=native_text(reader,n)
+        if str(n) in scans:
+            if native:
+                raise HTTPException(422,"A reviewed scan cannot replace native PDF text.")
+            pages[n]=reviewed_text(scans[str(n)])
+        else:
+            pages[n]=page_text(reader,n)
+    return pages
 
 def _check_evidence(pages,questions):
     for check in questions:
@@ -157,8 +170,8 @@ def _check_evidence(pages,questions):
         if check.page not in pages or evidence not in pages[check.page].casefold():
             raise HTTPException(422,"A reviewed question's evidence does not match its original page.")
 
-def _unit_text(reader,brief):
-    pages=_selected_pages(reader,brief.first_page,brief.last_page)
+def _unit_text(reader,brief,scan_texts=None):
+    pages=_selected_pages(reader,brief.first_page,brief.last_page,scan_texts)
     _check_evidence(pages,(brief.understanding,brief.homework))
     return pages
 
@@ -312,13 +325,13 @@ def prepare_private_reader(request:dict):
     workbook=None
     if source.get("workbook"):
         brief=PairedUnitBrief.model_validate(request["unit"])
-        pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"])
+        pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
         _check_evidence(pages,(brief.understanding,))
         workbook=checked_workbook_exercises(source,brief)
         title=source["unit_label"]
     else:
         brief=UnitBrief.model_validate(request["unit"])
-        pages=_unit_text(inspect_pdf(data),brief)
+        pages=_unit_text(inspect_pdf(data),brief,source.get("scan_texts"))
         title=brief.title
     def question(id,kind,q,reverse=False):
         options=[{"id":"choice-a","label":q.correct,"asset_id":"school-book"},{"id":"choice-b","label":q.alternate,"asset_id":"school-book"}]
@@ -332,7 +345,8 @@ def prepare_private_reader(request:dict):
     for n,text in pages.items():
         workflow.append({"id":f"w-read-{n}","kind":"reading","reader_id":"family-pdf","reader_page":n,
             "reader_sha":digest,"reader_text":text,"prompt":"Read the original page with Momo.",
-            "teacher_note":"Read along, then tell me what you understood.","teacher_action":"show"})
+            "teacher_note":("Guardian-reviewed scan transcription. Compare with the original page."
+                if str(n) in (source.get("scan_texts") or {}) else "Read along, then tell me what you understood."),"teacher_action":"show"})
         if brief.understanding.page==n:
             workflow.append(question("w-understanding","comprehension",brief.understanding))
     if workbook:
@@ -397,6 +411,53 @@ def install_private_reading(router,database,guardian):
             raise HTTPException(404,"Family reader not found.")
         return row
 
+    from reader_ocr import OCRRequest, ScanReview, configuration as ocr_config, extract as ocr_extract, reviewed_text
+    def scan_pages(reader_id,fid,first,last):
+        with database.transaction() as db:
+            rows=db.execute("""SELECT t.page,t.text FROM family_reader_scan_texts t
+                JOIN family_readers r ON r.id=t.reader_id
+                WHERE r.id=%s AND r.family_id=%s AND t.page BETWEEN %s AND %s""",
+                (reader_id,fid,first,last)).fetchall()
+        return {str(item["page"]):item["text"] for item in rows}
+
+    def scan_page(reader_id,page,fid):
+        row=owned(reader_id,fid)
+        if not 1<=page<=row["page_count"]:
+            raise HTTPException(404,"Reader page not found.")
+        _,data=read_revision(row["sha256"],fid)
+        if native_text(inspect_pdf(data),page):
+            raise HTTPException(422,"Native PDF text cannot be replaced by scan text.")
+        return row,data
+
+    @router.get("/library/readers/ocr-capability")
+    def ocr_capability(fid:UUID=Depends(guardian)):
+        return {"available":ocr_config() is not None,"language":"eng","max_characters":1800}
+
+    @router.post("/library/readers/{reader_id}/ocr/{page}")
+    def ocr(reader_id:UUID,page:int,body:OCRRequest,fid:UUID=Depends(guardian)):
+        row,data=scan_page(reader_id,page,fid)
+        if not body.confirm:
+            raise HTTPException(403,"Confirm local OCR for this original page.")
+        config=ocr_config()
+        if not config:
+            raise HTTPException(503,"Local OCR is not enabled. Review and enter the original text manually.")
+        text=ocr_extract(data,page,config)
+        return {"text":text,"page":page,"source_sha256":row["sha256"],"requires_review":True}
+
+    @router.put("/library/readers/{reader_id}/scan-text/{page}")
+    def review_scan(reader_id:UUID,page:int,body:ScanReview,fid:UUID=Depends(guardian)):
+        row,_=scan_page(reader_id,page,fid)
+        if not body.confirm:
+            raise HTTPException(403,"Confirm you compared this transcription with the original page.")
+        text=reviewed_text(body.text)
+        with database.transaction() as db:
+            if not db.execute("SELECT id FROM family_readers WHERE id=%s AND family_id=%s FOR KEY SHARE",(reader_id,fid)).fetchone():
+                raise HTTPException(404,"Family reader not found.")
+            db.execute("""INSERT INTO family_reader_scan_texts (reader_id,page,text) VALUES (%s,%s,%s)
+                ON CONFLICT (reader_id,page) DO UPDATE SET text=excluded.text,reviewed_at=now()""",
+                (reader_id,page,text))
+        return {"text":text,"page":page,"origin":"guardian_reviewed_scan","source_sha256":row["sha256"]}
+
     @router.get("/library/readers")
     def listing(fid:UUID=Depends(guardian)):
         with database.transaction() as db:
@@ -442,7 +503,11 @@ def install_private_reading(router,database,guardian):
         if not 1<=page<=row["page_count"]:
             raise HTTPException(404,"Reader page not found.")
         _,data=read_revision(row["sha256"],fid)
-        return {"text":page_text(inspect_pdf(data),page)}
+        reader=inspect_pdf(data)
+        if native_text(reader,page):
+            return {"text":page_text(reader,page),"origin":"pdf_text"}
+        reviewed=scan_pages(reader_id,fid,page,page).get(str(page))
+        return {"text":reviewed or "","origin":"guardian_reviewed_scan" if reviewed else "scan_unreviewed"}
 
     @router.get("/library/readers/suggestion-capability")
     def suggestion_capability(fid:UUID=Depends(guardian)):
@@ -504,6 +569,9 @@ def install_private_reading(router,database,guardian):
                 else {**workbook,"exercises":[exercise.model_dump(mode="json") for exercise in brief.selected_exercises()]}),
             "summary":("Guardian-reviewed original reading pages and one original workbook activity; workbook attempt is not graded."
                        if brief.workbook is not None else "Guardian-reviewed original reading pages and selected original workbook activities in source order; attempts are not graded.")}
+        scan_texts=scan_pages(pupil["reader_id"],fid,pupil["first_page"],pupil["last_page"])
+        if scan_texts:
+            source["scan_texts"]=scan_texts
         request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
             "source":source,"mode":"template","unit":brief.model_dump(mode="json",
                 exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})}
@@ -515,11 +583,14 @@ def install_private_reading(router,database,guardian):
     def enqueue(brief:UnitBrief,fid:UUID=Depends(guardian)):
         row=owned(brief.reader_id,fid)
         _,data=read_revision(row["sha256"],fid)
-        _unit_text(inspect_pdf(data),brief)
+        scan_texts=scan_pages(brief.reader_id,fid,brief.first_page,brief.last_page)
+        _unit_text(inspect_pdf(data),brief,scan_texts)
         source={"title":row["title"],"edition":"guardian-uploaded","level":"guardian-reviewed",
             "source_url":None,"source_kind":"private-reader","topic":brief.objective,
             "reader_id":str(row["id"]),"reader_owner":str(fid),"reader_sha":row["sha256"],
             "first_page":brief.first_page,"last_page":brief.last_page,
             "summary":"Authorized family PDF; questions manually reviewed, supplemental rather than publisher answer keys."}
+        if scan_texts:
+            source["scan_texts"]=scan_texts
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
             "source":source,"mode":"template","unit":brief.model_dump(mode="json")},fid)

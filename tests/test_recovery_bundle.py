@@ -235,6 +235,20 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         other_id = connection.execute("SELECT family_id FROM family_readers WHERE id=%s", (private_copy["id"],)).fetchone()["family_id"]
     private_path = source / "open-readers" / "private" / owner_id.hex / (private["sha256"] + ".pdf")
     other_private_path = source / "open-readers" / "private" / other_id.hex / (private["sha256"] + ".pdf")
+    # A reviewed raster page is private persistent metadata and original bytes.
+    from test_reader_ocr import scan_pdf_bytes
+    scan_pdf=scan_pdf_bytes(["Synthetic scan has a blue chair."])
+    scan=owner.post(family+"/library/readers",data={"title":"Scan recovery fixture","rights":"true"},
+                    files={"file":("scan.pdf",scan_pdf,"application/pdf")}).json()
+    scan_text_url=family+"/library/readers/"+scan["id"]+"/text/1"
+    checked=owner.put(family+"/library/readers/"+scan["id"]+"/scan-text/1",
+                     json={"text":"Synthetic scan has a blue chair.","confirm":True})
+    assert checked.status_code==200,checked.text
+    scan_text=owner.get(scan_text_url).json()
+    assert scan_text["origin"]=="guardian_reviewed_scan" and other.get(scan_text_url).status_code==404
+    scan_page_url=family+"/library/readers/"+scan["id"]+"/page/1"
+    scan_png=owner.get(scan_page_url).content
+    assert scan_png.startswith(b"\x89PNG")
     private_job_id = str(uuid4())
     brief = {"request_id": private_job_id, "reader_id": private["id"], "title": "Private full unit", "objective": "Location words",
              "first_page": 1, "last_page": 2, "confirm_reviewed": True,
@@ -418,6 +432,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(material_url).content == image_bytes
         assert recovered.get(private_page_url).content == private_page_bytes
         assert recovered.get(private_room_page).content == private_page_bytes
+        assert recovered.get(scan_text_url).json()==scan_text
+        assert recovered.get(scan_page_url).content==scan_png
         assert recovered.get(retake_url).json()==retake
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
@@ -431,6 +447,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
+        assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
         assert recovered.get(retake_url).status_code==404
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, tmp_path / "second-target", target_pg, quiesced=True)

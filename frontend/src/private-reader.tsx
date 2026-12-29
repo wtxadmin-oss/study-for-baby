@@ -26,28 +26,34 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
   const [dailySuggestions,setDailySuggestions]=useState(3);
   const [suggestionNotice,setSuggestionNotice]=useState('');
   const [preview,setPreview]=useState(1),[excerpt,setExcerpt]=useState('');
+  const [textOrigin,setTextOrigin]=useState<'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'|null>(null);
+  const [scanDraft,setScanDraft]=useState(''),[scanReviewed,setScanReviewed]=useState(false);
+  const [ocrAvailable,setOcrAvailable]=useState(false);
   const reader=readers.find(x=>x.id===selected);
   async function load(){const value=await familyRequest<{items:Reader[]}>(root);setReaders(value.items);setSelected(old=>value.items.some(x=>x.id===old)?old:value.items[0]?.id||'');}
   useEffect(()=>{void load().catch(()=>setError('暂时无法读取原书列表。'));
     void familyRequest<{available:boolean;scope:'local'|'hosted'|null;daily_limit:number}>(root+'/suggestion-capability')
       .then(r=>{setSuggestionScope(r.available?r.scope:null);setDailySuggestions(r.daily_limit);}).catch(()=>setSuggestionScope(null));
+    void familyRequest<{available:boolean}>(root+'/ocr-capability').then(r=>setOcrAvailable(r.available)).catch(()=>setOcrAvailable(false));
   },[]);
   useEffect(()=>{if(reader){
     setFirst(1);setLast(reader.page_count);setPreview(1);setUnit(reader.title);setReviewed(false);
     setUnderstanding(emptyQuestion(1));setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionNotice('');
   }},[reader?.id]);
   useEffect(()=>{setSharing(false);setReviewed(false);setSuggestionNotice('');},[first,last]);
-  useEffect(()=>{setExcerpt('');if(!reader)return;let live=true;
-    void familyRequest<{text:string}>(root+'/'+reader.id+'/text/'+preview).then(r=>{if(live)setExcerpt(r.text);})
-      .catch(()=>{if(live)setExcerpt('当前页无可用提取文字或内容过长；无法为该页准备本地共读。');});
+  useEffect(()=>{setExcerpt('');setTextOrigin(null);setScanDraft('');setScanReviewed(false);if(!reader)return;let live=true;
+    void familyRequest<{text:string;origin?:'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'}>(root+'/'+reader.id+'/text/'+preview).then(r=>{if(live){
+      setExcerpt(r.text);setTextOrigin(r.origin||'pdf_text');setScanDraft(r.text);
+    }})
+      .catch(()=>{if(live)setExcerpt('当前页文字不可用或内容过长，暂不能为该页准备共读。');});
     return()=>{live=false};
   },[reader?.id,preview]);
   async function run(fn:()=>Promise<void>){if(busy)return;setBusy(true);setError('');
     try{await fn();}catch(e){const code=e instanceof Error?e.message:'';
-      setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和两道不同的题目。扫描件或超长页面暂不支持共读。':
+      setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和两道不同的题目。扫描页须逐页校对，超长页面暂不支持共读。':
                code==='413'?'PDF 最大 8 MB。':code==='429'?'家庭资料、课程或每日 AI 建议数量已达上限，或有建议请求正在处理。':
                code==='409'?'原书版本文件缺失或损坏，请恢复相同原件。':
-               code==='503'?'当前环境的私有原书 AI 建议未启用，可继续手动准备。':
+               code==='503'?'当前环境的 AI 建议或本地 OCR 未启用，可继续手动准备。':
                code==='502'?'AI 的题目未通过原页证据验证。请手动核对并填写。':'操作未完成，请重试。');
     }finally{setBusy(false);}
   }
@@ -68,9 +74,27 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
     {!!readers.length&&<UnitSources readers={readers} onQueued={onQueued}/>}
     {reader&&<>
       <details><summary>核对原页与提取文字</summary>
-        <label>预览页码<input type="number" min={1} max={reader.page_count} value={preview} onChange={e=>setPreview(Math.max(1,Math.min(reader.page_count,Number(e.target.value)||1)))}/></label>
+        <label>预览页码<input type="number" min={1} max={reader.page_count} value={preview} disabled={busy} onChange={e=>setPreview(Math.max(1,Math.min(reader.page_count,Number(e.target.value)||1)))}/></label>
         <img src={'/api/'+root+'/'+reader.id+'/page/'+preview} alt={'原书第 '+preview+' 页'} style={{maxWidth:'100%',maxHeight:'60vh',objectFit:'contain'}}/>
         <p>{excerpt}</p>
+        {(textOrigin==='scan_unreviewed'||textOrigin==='guardian_reviewed_scan')&&<section className="sfb-form" aria-label="扫描页文字校对">
+          <p>{textOrigin==='guardian_reviewed_scan'?'此页已保存家长校对的文字。修改仅用于此后新建的课程。':'此页没有 PDF 文字层。先对照原页校对文字，再用于完整单元共读。'}</p>
+          <p>OCR 草稿可能有误；不支持图画理解。原页和校对文字不会通过此功能发送到外部模型。</p>
+          {ocrAvailable&&<button type="button" className="secondary" disabled={busy} onClick={()=>void run(async()=>{
+            const draft=await familyRequest<{text:string;page:number;source_sha256:string;requires_review:boolean}>(
+              root+'/'+reader.id+'/ocr/'+preview,'POST',{confirm:true});
+            if(draft.page!==preview||draft.source_sha256!==reader.sha256||!draft.requires_review)throw new Error('409');
+            setScanDraft(draft.text);setScanReviewed(false);setReviewed(false);
+          })}>本机识别英文</button>}
+          <label>扫描页校对文字<textarea maxLength={1800} disabled={busy} value={scanDraft} onChange={e=>{setScanDraft(e.target.value);setScanReviewed(false);setReviewed(false);}}/></label>
+          <label className="sfb-check"><input type="checkbox" disabled={busy} checked={scanReviewed} onChange={e=>setScanReviewed(e.target.checked)}/>我已逐字对照原页并确认此文字。</label>
+          <button type="button" disabled={busy||!scanReviewed||!scanDraft.trim()} onClick={()=>void run(async()=>{
+            const stored=await familyRequest<{text:string;origin:'guardian_reviewed_scan';page:number;source_sha256:string}>(
+              root+'/'+reader.id+'/scan-text/'+preview,'PUT',{confirm:true,text:scanDraft});
+            if(stored.source_sha256!==reader.sha256||stored.page!==preview)throw new Error('409');
+            setExcerpt(stored.text);setScanDraft(stored.text);setTextOrigin(stored.origin);setScanReviewed(false);setReviewed(false);
+          })}>保存校对文字</button>
+        </section>}
       </details>
       <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
         await familyRequest('family/reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),reader_id:reader.id,title:unit,
@@ -83,7 +107,7 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
         <label>完整单元首页（PDF 实际页码）<input type="number" required min={1} max={reader.page_count} value={first} disabled={busy} onChange={e=>setFirst(Number(e.target.value))}/></label>
         <label>完整单元末页（包括所有正文）<input type="number" required min={first} max={reader.page_count} value={last} disabled={busy} onChange={e=>setLast(Number(e.target.value))}/></label>
         <fieldset className="sfb-form"><legend>AI 建议（可选）</legend>
-          <p>为当前完整单元建议学习目标、理解检查和独立补充练习。每次最多 16 页及 6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次尝试；超出范围请手动填写，不截断完整单元。</p>
+          <p>为当前完整单元建议学习目标、理解检查和独立补充练习。只使用带 PDF 文字层的页面，扫描页校对文字暂不用于外部 AI 建议。每次最多 16 页及 6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次尝试；超出范围请手动填写，不截断完整单元。</p>
           {suggestionScope?<>
             <p>{suggestionScope==='hosted'?'此受邀 HTTPS 试点已由运营者明确开启应用 API，可能产生普通按量费用。仅发送选定原页的教育文字给配置的第三方模型，不发送 PDF 本身或儿童档案。':'仅向本机已配置的个人模型服务发送选定教育文字；本机课程和档案不公开。'}</p>
             <label className="sfb-check"><input type="checkbox" checked={sharing} disabled={busy} onChange={e=>setSharing(e.target.checked)}/>我有权发送这次所选原页的教育文字给{suggestionScope==='hosted'?'试点运营者配置的第三方应用模型':'本机已配置的模型服务'}，确认所选页面不含孩子姓名、档案或其他隐私。</label>
