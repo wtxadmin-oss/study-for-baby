@@ -125,11 +125,11 @@ def install_classroom_media(app,database,cookie_name):
 
     @app.get("/api/classrooms/{sid}/source-scene/{index}")
     def classroom_scene(sid:UUID,index:int,request:Request):
-        from family_scenes import decode_frame
+        from family_scenes import decode_frame,original_image
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
         projected=room.get("caption_teaching",[]) if room["phase"]=="w-original-media" else [room.get("caption_review")]
         cue=next((item for item in projected if item and item.get("index")==index and item.get("frame_sha")),None)
-        if room.get("timed_source_kind")!="scene" or not cue:
+        if room.get("timed_source_kind") not in {"scene","image"} or not cue:
             raise HTTPException(404,"No reviewed video frame for this activity.")
         with database.transaction() as db:
             owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
@@ -138,7 +138,7 @@ def install_classroom_media(app,database,cookie_name):
                 AND c.expires_at>now() FOR SHARE OF c""",(sid,room["phase"])).fetchone()
             if not owner:raise HTTPException(404,"No reviewed video frame for this activity.")
             source=owner["source_snapshot"]
-            if (source.get("media_owner")!=str(owner["family_id"]) or source.get("scene_recipe")!="ffmpeg-preview-jpeg-v1"
+            if (source.get("media_owner")!=str(owner["family_id"]) or source.get("scene_recipe")!=("original-image-v1" if room["timed_source_kind"]=="image" else "ffmpeg-preview-jpeg-v1")
                     or not any(item["cue"]==cue for item in source.get("scene_checks",{}).values())):
                 raise HTTPException(404,"No reviewed video frame for this activity.")
             row=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
@@ -146,9 +146,16 @@ def install_classroom_media(app,database,cookie_name):
             if not row or row["mime"]!=source["mime"] or row["size"]!=source["size"]:
                 raise HTTPException(409,"Original family video unavailable.")
             path,digest=checked_media(owner["family_id"],row,source["media_sha"])
-            data,_=decode_frame(path,row["mime"],cue["start_ms"],cue["frame_sha"])
+            if room["timed_source_kind"]=="image":
+                if cue["frame_sha"]!=digest:
+                    raise HTTPException(409,"Reviewed image changed.")
+                data=original_image(path,row["mime"],digest)
+                mime=row["mime"]
+            else:
+                data,_=decode_frame(path,row["mime"],cue["start_ms"],cue["frame_sha"])
+                mime="image/jpeg"
             checked_media(owner["family_id"],row,digest)
-        return Response(data,media_type="image/jpeg",headers={"Cache-Control":"private, no-store",
+        return Response(data,media_type=mime,headers={"Cache-Control":"private, no-store",
                         "X-Content-Type-Options":"nosniff"})
 
     def original_audio(sid,step_id,request,kind):

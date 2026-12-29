@@ -119,7 +119,7 @@ export function ReviewedScene({room,cue,onReady}:{room:Classroom;cue:CaptionRevi
   const url='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-scene/'+cue.index+'?retry='+retry;
   return <div className="reviewed-scene">
     {failed?<div role="alert">审核画面暂不可用。<button type="button" className="secondary" onClick={()=>{setFailed(false);setRetry(v=>v+1);}}>重试审核画面</button></div>:
-      <img key={url} src={url} alt="家长审核的原视频画面" style={{width:'100%',maxHeight:220,objectFit:'contain'}}
+      <img key={url} src={url} alt={room.timed_source_kind==="image"?"家长审核的原图":"家长审核的原视频画面"} style={{width:'100%',maxHeight:220,objectFit:'contain'}}
         onLoad={e=>{if(e.currentTarget.naturalWidth>0)onReady?.();else setFailed(true);}} onError={()=>setFailed(true)}/>}
   </div>;
 }
@@ -133,7 +133,8 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
   const [mediaTime,setMediaTime]=useState(0);
   const cues=room.caption_teaching??[];
   const transcript=room.timed_source_kind==="transcript";
-  const visual=room.timed_source_kind==="scene";
+  const image=room.timed_source_kind==="image";
+  const visual=room.timed_source_kind==="scene"||image;
   const [sceneIndex,setSceneIndex]=useState(0);
   const [seenScenes,setSeenScenes]=useState<number[]>([]);
   const allScenesReady=!visual||cues.every(c=>seenScenes.includes(c.index));
@@ -209,22 +210,22 @@ export function OriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue
     {kind==='video'?<video key={attempt} ref={node=>{player.current=node;}} {...props} playsInline/>:
       kind==='audio'?<audio key={attempt} ref={node=>{player.current=node;}} {...props}/>:
       kind==='image'?<img key={attempt} src={source} alt="家庭原素材" style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}
-        onLoad={e=>e.currentTarget.naturalWidth>0?setState('complete'):fail()} onError={fail}/>:<p>素材类型不可用。</p>}
+        onLoad={e=>{if(e.currentTarget.naturalWidth>0){setState('complete');if(image&&cues.length)setSeenScenes([cues[0].index]);}else fail();}} onError={fail}/>:<p>素材类型不可用。</p>}
     {visual&&cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label="Momo 审核画面带学" className="studio-current">
-      <h3>和 Momo 看这 {cues.length} 个画面</h3>
-      <p>逐张看家长核对的原视频画面，再听 Momo 读描述。画面附近时间仅为定位，不代表机器理解。</p>
+      <h3>{image?"和 Momo 一起看原图":"和 Momo 看这 "+cues.length+" 个画面"}</h3>
+      <p>{image?"观察原图，逐条听家长审核的描述；不代表机器识别。":"逐张看家长核对的原视频画面，再听 Momo 读描述。画面附近时间仅为定位，不代表机器理解。"}</p>
       <article className="caption-teaching-card">
-        <small>画面 {sceneIndex+1} / {cues.length} · {(cues[sceneIndex].start_ms/1000).toFixed(3)} 秒</small>
-        <ReviewedScene key={cues[sceneIndex].index} room={room} cue={cues[sceneIndex]} onReady={()=>setSeenScenes(old=>old.includes(cues[sceneIndex].index)?old:[...old,cues[sceneIndex].index])}/>
+        <small>{image?"原图观察":"画面"} {sceneIndex+1} / {cues.length}{!image&&" · "+(cues[sceneIndex].start_ms/1000).toFixed(3)+" 秒"}</small>
+        {!image&&<ReviewedScene key={cues[sceneIndex].index} room={room} cue={cues[sceneIndex]} onReady={()=>setSeenScenes(old=>old.includes(cues[sceneIndex].index)?old:[...old,cues[sceneIndex].index])}/>}
         {seenScenes.includes(cues[sceneIndex].index)&&<><p lang="en">{cues[sceneIndex].text}</p>
-          <div className="actions"><button type="button" className="secondary" onClick={()=>seek(cues[sceneIndex])}>定位原视频</button>
+          <div className="actions">{!image&&<button type="button" className="secondary" onClick={()=>seek(cues[sceneIndex])}>定位原视频</button>}
           <button type="button" onClick={()=>read(cues[sceneIndex])}>听 Momo 描述画面</button></div></>}
         <div className="actions">
-          <button type="button" className="secondary" disabled={sceneIndex===0} onClick={()=>{onStopPlayback();setSceneIndex(i=>i-1);}}>上一张画面</button>
-          <button type="button" disabled={sceneIndex===cues.length-1||!seenScenes.includes(cues[sceneIndex].index)} onClick={()=>{onStopPlayback();setSceneIndex(i=>i+1);}}>下一张画面</button>
+          <button type="button" className="secondary" disabled={sceneIndex===0} onClick={()=>{onStopPlayback();setSceneIndex(i=>i-1);}}>{image?"上一条描述":"上一张画面"}</button>
+          <button type="button" disabled={sceneIndex===cues.length-1||!seenScenes.includes(cues[sceneIndex].index)} onClick={()=>{onStopPlayback();if(image)setSeenScenes(old=>old.includes(cues[sceneIndex+1].index)?old:[...old,cues[sceneIndex+1].index]);setSceneIndex(i=>i+1);}}>{image?"下一条描述":"下一张画面"}</button>
         </div>
       </article>
-      {!allScenesReady&&<p role="status">请先查看所有审核画面。</p>}
+      {!allScenesReady&&<p role="status">{image?"请先查看所有审核描述。":"请先查看所有审核画面。"}</p>}
     </section>}
     {!visual&&cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label={transcript?"Momo 核对后的转写带读":"Momo 原字幕带读"} className="studio-current">
       <h3>和 Momo 一起读这 {cues.length} 段</h3>

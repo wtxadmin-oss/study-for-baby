@@ -3,15 +3,16 @@ import {familyRequest} from './family-api';
 import {PrivateReader} from './private-reader';
 import {CaptionLesson} from './caption-lesson';
 import {SceneLesson} from './scene-lesson';
+import {ImageLesson} from './image-lesson';
 
-type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading'|'private-reading'|'caption-reading'|'transcript-reading'|'scene-reading';
+type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading'|'private-reading'|'caption-reading'|'transcript-reading'|'scene-reading'|'image-reading';
 const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔',
-  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂','caption-reading':'字幕共学 · 原素材 + 补充练习','transcript-reading':'语音转写共学 · 原素材 + 补充练习','scene-reading':'原视频画面共学 · 家长审核 + 补充练习'};
+  'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂','caption-reading':'字幕共学 · 原素材 + 补充练习','transcript-reading':'语音转写共学 · 原素材 + 补充练习','scene-reading':'原视频画面共学 · 家长审核 + 补充练习','image-reading':'原图片共学 · 家长审核 + 补充练习'};
 export type UnitObjective={index:number;unit_number?:number|null;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
 type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:string|null}};
-type Source={scene_checks?:Record<string,{cue:{start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
+type Source={scene_recipe?:string;scene_checks?:Record<string,{cue:{index:number;start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -42,7 +43,7 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
   const requestedNumber=bookSelection?.bookId===book?.id?bookSelection?.unit:null;
   const selectedUnit=book?.unit_objectives?.find(item=>String(item.index)===unit);
   const curated=sourceMode==="book"&&unit!=='';
-  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading'&&id!=='private-reading'&&id!=='caption-reading'&&id!=='transcript-reading'&&id!=='scene-reading').map(([id,label])=>({
+  const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading'&&id!=='private-reading'&&id!=='caption-reading'&&id!=='transcript-reading'&&id!=='scene-reading'&&id!=='image-reading').map(([id,label])=>({
     id:id as Target,label,description:'自主补充练习：辨认此单词及其图片，不声称覆盖教材课程。'}));
   const chosen=goals.find(item=>item.id===target)||goals[0];
   useEffect(()=>{
@@ -126,6 +127,7 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
         <button data-mode="template" className="secondary" disabled={busy||selectionPending||!chosen}>{sourceMode==='media'&&includeMedia?'使用原素材课堂模板':'使用标准课程模板'}</button></>}
     </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>)}
     {sourceMode==="media"&&material&&<>
+      <ImageLesson key={material.id+':image'} id={material.id} mime={material.mime} onQueued={refresh}/>
       <SceneLesson key={material.id+':scene'} id={material.id} mime={material.mime} onQueued={refresh}/>
       <CaptionLesson key={material.id+':caption'} id={material.id} mime={material.mime} onQueued={refresh}/>
       <CaptionLesson key={material.id+':transcript'} id={material.id} mime={material.mime} mode="transcript" onQueued={refresh}/>
@@ -141,11 +143,11 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
         <p>{job.request.source.media_sha?'先播放原素材，再做自主补充练习':job.request.source.topic||'自主补充练习'}</p>
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
         {job.result&&<details open={jobSelection?.id===job.id?true:undefined}><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
-          <p>{['private-reading','caption-reading','transcript-reading','scene-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
+          <p>{['private-reading','caption-reading','transcript-reading','scene-reading','image-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
           {job.result.source.scene_checks&&<section aria-label="已固定的画面审核依据">
             <h4>本课画面与审核答案（不代表机器识别）</h4>
-            {Object.values(job.result.source.scene_checks).sort((a,b)=>a.cue.start_ms-b.cue.start_ms).map(v=><div key={v.cue.frame_sha}>
-              <small>{(v.cue.start_ms/1000).toFixed(3)} 秒 · 固定画面 {v.cue.frame_sha.slice(0,12)}</small>
+            {Object.values(job.result.source.scene_checks).sort((a,b)=>a.cue.start_ms-b.cue.start_ms).map(v=><div key={v.cue.index}>
+              <small>{job.result?.source.scene_recipe==='original-image-v1'?'原图审核 '+(v.cue.index+1):(v.cue.start_ms/1000).toFixed(3)+' 秒'} · 固定画面 {v.cue.frame_sha.slice(0,12)}</small>
               <p lang="en">{v.cue.text}</p><p>{v.question.question} · {v.question.correct} / {v.question.alternate}</p>
             </div>)}</section>}
           {!!job.result.source.extra_teaching_cues?.length&&<section aria-label="补充带读依据"><h4>补充带读（不出题）</h4>

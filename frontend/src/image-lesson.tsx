@@ -1,0 +1,60 @@
+import {useRef,useState} from 'react';
+import {familyRequest} from './family-api';
+
+type Preview={media_sha:string;mime:string;image_base64:string};
+type Review={description:string;question:string;correct:string;alternate:string};
+const blank=():Review=>({description:'',question:'',correct:'',alternate:''});
+const fields=[['description','家长审核的英文图片描述'],['question','理解问题'],
+  ['correct','正确选项（出现在审核描述中）'],['alternate','干扰选项（不出现在审核描述中）']] as const;
+
+export function ImageLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:()=>Promise<void>}) {
+  const [preview,setPreview]=useState<Preview>();
+  const [reviews,setReviews]=useState<Review[]>([blank(),blank()]);
+  const [reviewed,setReviewed]=useState(false);
+  const [imageReady,setImageReady]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [status,setStatus]=useState('');
+  const lock=useRef(false),requestId=useRef('');
+  if(!['image/png','image/jpeg','image/webp'].includes(mime))return null;
+  const root='family/library/media/'+encodeURIComponent(id);
+  function invalidate(){setReviewed(false);requestId.current='';}
+  async function run(fn:()=>Promise<void>){
+    if(lock.current)return;lock.current=true;setBusy(true);setStatus('');
+    try{await fn();}catch(e){
+      const code=e instanceof Error?e.message:'';
+      setStatus(code==='409'?'原图已改变或不可用，请重新核对。':code==='429'?'当前备课额度已满，请稍后重试。':'未能完成，请检查审核内容和原图。');
+    }finally{lock.current=false;setBusy(false);}
+  }
+  const ready=imageReady&&!!preview&&reviews.every(s=>fields.every(([f])=>s[f].trim())&&s.correct.trim().toLowerCase()!==s.alternate.trim().toLowerCase())
+    &&new Set(reviews.map(s=>s.question.trim().toLowerCase())).size===reviews.length;
+  return <section className="studio-current" aria-label="按原图片编课">
+    <details><summary>按原图片编课 · Momo 带看带读</summary>
+      <p>核对一张家庭原图，填写 1–3 道理解检查及一道不同的课后练习。AI 老师依据家长的审核描述教学，不自动猜测图中内容，也不上传原图。</p>
+      <button type="button" className="secondary" disabled={busy} onClick={()=>void run(async()=>{
+        setImageReady(false);setPreview(undefined);setReviews([blank(),blank()]);invalidate();
+        setPreview(await familyRequest<Preview>(root+'/image-preview','POST',{confirm:true}));
+      })}>查看并核对原图</button>
+      {preview&&<img src={'data:'+preview.mime+';base64,'+preview.image_base64} alt="已选家庭原图"
+        style={{width:'100%',maxHeight:300,objectFit:'contain'}}
+        onLoad={e=>setImageReady(e.currentTarget.naturalWidth>0)} onError={()=>{setImageReady(false);invalidate();setStatus('原图显示失败，请重新加载。');}}/>}
+      {imageReady&&<>
+        {reviews.map((review,i)=><fieldset className="sfb-form" disabled={busy} key={i}>
+          <legend>{i===reviews.length-1?'课后练习（不同问题）':'图片理解检查 '+(i+1)}</legend>
+          {fields.map(([f,label])=><label key={f}>{label}<input maxLength={160} value={review[f]}
+            onChange={e=>{setReviews(old=>old.map((s,n)=>n===i?{...s,[f]:e.target.value}:s));invalidate();}}/></label>)}
+          {i>0&&i<reviews.length-1&&<button type="button" className="secondary" onClick={()=>{setReviews(old=>old.filter((_,n)=>n!==i));invalidate();}}>移除这道理解题</button>}
+        </fieldset>)}
+        {reviews.length<4&&<button type="button" className="secondary" disabled={busy} onClick={()=>{setReviews(old=>[...old.slice(0,-1),blank(),old[old.length-1]]);invalidate();}}>添加图片理解检查</button>}
+        <label className="sfb-check"><input type="checkbox" disabled={busy||!ready} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我有权使用该家庭图片，并已逐项核对原图、描述和答案，仅在本家庭使用。</label>
+        <button type="button" disabled={busy||!ready||!reviewed} onClick={()=>void run(async()=>{
+          const values=reviews.map(s=>({description:s.description.trim(),question:s.question.trim(),correct:s.correct.trim(),alternate:s.alternate.trim()}));
+          if(!requestId.current)requestId.current=crypto.randomUUID();
+          await familyRequest(root+'/image-authoring-jobs','POST',{request_id:requestId.current,media_sha:preview!.media_sha,
+            understanding:values.slice(0,-1),homework:values[values.length-1],confirm_reviewed:true});
+          await onQueued();setStatus('已加入待确认课程。');setReviewed(false);
+        })}>准备图片共学课堂</button>
+      </>}
+      {status&&<p role="status">{status}</p>}
+    </details>
+  </section>;
+}

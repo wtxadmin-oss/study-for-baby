@@ -307,7 +307,7 @@ class PostgreSQL:
                 **({"review_coaching":coaching} if coaching else {}),
                 **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
-                **({"caption_course":True,"timed_source_kind":"scene" if source.get("scene_recipe") else "transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
+                **({"caption_course":True,"timed_source_kind":"image" if source.get("scene_recipe")=="original-image-v1" else "scene" if source.get("scene_recipe") else "transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),
                 **({"transcript_window":source["transcript_window"]} if caption_teaching and source.get("transcript_window") else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
