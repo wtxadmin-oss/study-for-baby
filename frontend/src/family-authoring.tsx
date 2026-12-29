@@ -6,7 +6,7 @@ import {CaptionLesson} from './caption-lesson';
 type Target='ball'|'car'|'red'|'book'|'pencil'|'phonics-book-1'|'phonics-book-2'|'full-reading'|'private-reading'|'caption-reading'|'transcript-reading';
 const targets:Record<Target,string>={ball:'Ball · 球',car:'Car · 汽车',red:'Red · 红色',book:'Book · 书',pencil:'Pencil · 铅笔',
   'phonics-book-1':'Book 1 · s / a / t / p','phonics-book-2':'Book 2 · i / n / m / d','full-reading':'整本读完 + 理解检查 + 课后练习','private-reading':'私有 PDF 完整原页课堂','caption-reading':'字幕共学 · 原素材 + 补充练习','transcript-reading':'语音转写共学 · 原素材 + 补充练习'};
-export type UnitObjective={index:number;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
+export type UnitObjective={index:number;unit_number?:number|null;topic:string;goals:{id:Target;label:string;description:string}[];reference_url?:string;reference_note?:string};
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
 type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:string|null}};
@@ -15,11 +15,16 @@ type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
 export type FamilyCourseProps={learners:{id:string;label:string}[];learnerId:string;onLearner:(id:string)=>void;
-  onCreateLearner:()=>void;onStart:(courseId:string)=>Promise<void>;onPublished:()=>Promise<void>};
+  onCreateLearner:()=>void;onStart:(courseId:string)=>Promise<void>;onStartUnit:(manifestId:string,courseId:string,version:number)=>Promise<void>;onPublished:()=>Promise<void>};
 
 const root='family/authoring-jobs';
-export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCreateLearner,onStart,onPublished}:FamilyCourseProps&{books:Book[]}) {
+export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,onManualSelection,learners,learnerId,onLearner,onCreateLearner,onStart,onPublished}:FamilyCourseProps&{
+  books:Book[];bookSelection?:{bookId:string;unit:number|null;nonce:string}|null;
+  manifestSelection?:{id:string;nonce:string}|null;onManualSelection?:()=>void
+}) {
   const [bookId,setBookId]=useState('');
+  const [appliedSelection,setAppliedSelection]=useState('');
+  const selectionPending=!!((bookSelection&&bookSelection.nonce!==appliedSelection)||(manifestSelection&&manifestSelection.nonce!==appliedSelection));
   const [media,setMedia]=useState<Media[]>([]);
   const [mediaId,setMediaId]=useState('');
   const [includedMediaId,setIncludedMediaId]=useState('');
@@ -31,14 +36,27 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const book=books.find(item=>item.id===bookId)||books[0];
+  const requestedNumber=bookSelection?.bookId===book?.id?bookSelection?.unit:null;
   const selectedUnit=book?.unit_objectives?.find(item=>String(item.index)===unit);
   const curated=sourceMode==="book"&&unit!=='';
   const goals=curated?(selectedUnit?.goals??[]):Object.entries(targets).filter(([id])=>!id.startsWith('phonics-')&&id!=='full-reading'&&id!=='private-reading'&&id!=='caption-reading'&&id!=='transcript-reading').map(([id,label])=>({
     id:id as Target,label,description:'自主补充练习：辨认此单词及其图片，不声称覆盖教材课程。'}));
   const chosen=goals.find(item=>item.id===target)||goals[0];
   useEffect(()=>{
-    setUnit(sourceMode!=="book"?'':book?.unit_objectives?.length?String(book.unit_objectives[0].index):'unverified');
-  },[book?.id,sourceMode]);
+    if(bookSelection){setSourceMode('book');setBookId(bookSelection.bookId);
+      const exact=books.find(b=>b.id===bookSelection.bookId)?.unit_objectives?.find(x=>x.unit_number===bookSelection.unit);
+      setUnit(bookSelection.unit!=null?(exact?String(exact.index):'unverified'):'');setAppliedSelection(bookSelection.nonce);}
+  },[bookSelection?.nonce]);
+  useEffect(()=>{
+    if(manifestSelection){setSourceMode('reader');setAppliedSelection(manifestSelection.nonce);}
+  },[manifestSelection?.nonce]);
+  useEffect(()=>{
+    if(sourceMode!=="book"){setUnit('');return;}
+    if(requestedNumber!=null){
+      const exact=book?.unit_objectives?.find(x=>x.unit_number===requestedNumber);
+      setUnit(exact?String(exact.index):'unverified');
+    }else setUnit(book?.unit_objectives?.length?String(book.unit_objectives[0].index):'unverified');
+  },[book?.id,sourceMode,bookSelection?.nonce,requestedNumber]);
   async function refresh(){
     const result=await familyRequest<{available:boolean;jobs:Job[]}>(root);
     setAvailable(result.available);setJobs(result.jobs);
@@ -65,19 +83,19 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
   }
   return <section className="sfb-shelf" aria-label="家庭专属课程">
     <div className="sfb-section-head"><div><h3>为孩子准备完整单元课堂</h3><p>有合法原书时，按原页共读、理解检查和课后练习；只有目录时，只能准备标明为补充的练习。</p></div></div>
-    <label>课程来源<select value={sourceMode} onChange={e=>{setSourceMode(e.target.value as "book"|"media"|"reader");setUnit('');setIncludedMediaId('');}}>
+    <label>课程来源<select value={sourceMode} onChange={e=>{onManualSelection?.();setSourceMode(e.target.value as "book"|"media"|"reader");setUnit('');setIncludedMediaId('');}}>
       <option value="book">网上找到的教材</option><option value="reader">我已授权的原书 PDF</option><option value="media">我上传的媒体</option></select></label>
-    {sourceMode==="reader"?<PrivateReader onQueued={refresh}/>:((sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();
-      if(!chosen)return;
+    {sourceMode==="reader"?<PrivateReader onQueued={refresh} manifestSelection={manifestSelection}/>:((sourceMode==="book"?book:material)?<form className="sfb-form" onSubmit={e=>{e.preventDefault();
+      if(selectionPending||!chosen)return;
       const mode=(e.nativeEvent as SubmitEvent).submitter?.getAttribute('data-mode')==='template'?'template':'ai';
       void run(async()=>{
       const source=sourceMode==="book"?{book_id:book?.id,topic_index:unit===''?null:Number(unit)}:{media_id:material?.id,include_media:includeMedia};
       await familyRequest(root,'POST',{request_id:crypto.randomUUID(),...source,target:chosen.id,mode});await refresh();
     });}}>
-      {sourceMode==="book"&&book?<><label>教材<select value={book.id} onChange={e=>{setBookId(e.target.value);setUnit('');}}>
+      {sourceMode==="book"&&book?<><label>教材<select value={book.id} onChange={e=>{onManualSelection?.();setBookId(e.target.value);setUnit('');}}>
         {books.map(b=><option key={b.id} value={b.id}>{b.title} · {b.edition} · {b.level}</option>)}</select></label>
-      <label>参考单元<select value={unit} onChange={e=>setUnit(e.target.value)}>
-        {!book.unit_objectives?.length&&<option value="unverified">尚未核实教材单元</option>}
+      <label>参考单元<select value={unit} onChange={e=>{onManualSelection?.();setUnit(e.target.value);}}>
+        {(!book.unit_objectives?.length||unit==='unverified')&&<option value="unverified">{requestedNumber!=null?'Unit '+requestedNumber+' 尚未核实':'尚未核实教材单元'}</option>}
         <option value="">自主补充练习（不声称对应教材单元）</option>
         {book.unit_objectives?.map(item=><option key={item.index} value={item.index}>{item.topic}</option>)}</select></label></>:
         <><label>私有素材<select value={material?.id||''} onChange={e=>{setMediaId(e.target.value);setIncludedMediaId('');}}>
@@ -95,9 +113,9 @@ export function FamilyCourseAuthoring({books,learners,learnerId,onLearner,onCrea
       {chosen?<small>{chosen.description}{curated&&chosen.id!=='full-reading'?' 这是单元主题下的补充练习，尚未获得原书页面。':''}</small>:
         <small>暂无与该单元匹配的已核实互动活动，不能随机套用其他目标。</small>}
       {!curated&&sourceMode==="book"&&<small>此模式是自主补充练习，尚未与教材单元建立对应关系。</small>}
-      <button data-mode="ai" disabled={busy||!chosen||available!==true}>{chosen?.id==='full-reading'?'生成整本共读课堂':sourceMode==='media'&&includeMedia?'生成原素材 + 补充练习':'生成补充练习（不含原书）'}</button>
+      <button data-mode="ai" disabled={busy||selectionPending||!chosen||available!==true}>{chosen?.id==='full-reading'?'生成整本共读课堂':sourceMode==='media'&&includeMedia?'生成原素材 + 补充练习':'生成补充练习（不含原书）'}</button>
       {available===false&&<><small>AI 编课模型尚未配置，可先用课程模板体验真实课堂。</small>
-        <button data-mode="template" className="secondary" disabled={busy||!chosen}>{sourceMode==='media'&&includeMedia?'使用原素材课堂模板':'使用标准课程模板'}</button></>}
+        <button data-mode="template" className="secondary" disabled={busy||selectionPending||!chosen}>{sourceMode==='media'&&includeMedia?'使用原素材课堂模板':'使用标准课程模板'}</button></>}
     </form>:<p>{sourceMode==="book"?'先从上方搜索结果加入一本教材。':'先到「我的素材」上传一个视频、音频或图片。'}</p>)}
     {sourceMode==="media"&&material&&<>
       <CaptionLesson key={material.id+':caption'} id={material.id} mime={material.mime} onQueued={refresh}/>

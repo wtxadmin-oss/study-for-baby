@@ -7,10 +7,17 @@ import {FamilyCourseAuthoring,type FamilyCourseProps,type UnitObjective} from '.
 type PublisherResource={role:'pupil_book'|'activity_book';label:string;unit:number;isbn:string;publisher_index_url:string;component_url:string;demo_url:string;access:'login_required';checked_on:string};
 type Textbook={title:string;edition:string;level:string;source_url:string;summary:string;study_topics?:string[];source_kind:'publisher'|'web';publisher_resources?:PublisherResource[]};
 type SavedTextbook=Textbook&{id:string;created_at:string;unit_objectives?:UnitObjective[]};
-type Candidate=Textbook&{receipt:string};
-type Method='web'|'bibliography'|'catalog'|'unavailable'|'open-reader';
-type Discovery={candidates:Candidate[];method:Method};
+type UnitTextbook=Textbook&{requested_unit?:number;unit_reference_status?:'publisher_login_required'|'syllabus_only'|'unverified'};
+type Candidate=UnitTextbook&{receipt:string};
+type RequestedUnit={series:string|null;edition:string|null;level:string|null;unit:number|null};
+type LocalCourse={course_id:string;version:number;title:string;status:'available'|'available_partial'|'source_unavailable'|'source_mismatch'};
+type LocalUnit={manifest_id:string;series:string;edition:string;level:string;unit:number;unit_title:string;coverage:string;
+  availability:{pupil_book:string;activity_book:string};paired_available:boolean;courses:LocalCourse[]};
+
+type Method='web'|'bibliography'|'catalog'|'unavailable'|'open-reader'|'local';
+type Discovery={candidates:Candidate[];method:Method;requested?:RequestedUnit;local_units?:LocalUnit[]};
 const methodText={
+  local:'先核对本家庭的原书资料与已发布课堂，不再进行联网检索。下面的出版社书目仍只是参考。',
   web:'本次来源：实时联网检索及已核实的出版社目录。请点开来源核对版本。',
   bibliography:'本次来源：Open Library 实时书目检索；已整理的出版社链接优先展示。书目不是教材全文，请核对版本后保存。',
   'open-reader':'本次来源：开放授权原始绘本，可逐页共读，不是牛津教材的替代版本。',
@@ -25,13 +32,15 @@ function errorMessage(error:unknown) {
   const code=error instanceof Error?error.message:'';
   return ({
     '401':'家长登录已失效，请重新登录。','403':'当前家长不能操作这项资料。',
-    '404':'资料不存在，可能已移除。','409':'搜索结果已过期，请重新搜索后保存。',
+    '404':'资料不存在，可能已移除。','409':'固定原书、课程或搜索结果已变化，请重新搜索核验。',
     '413':'文件过大。','422':'请检查输入格式，或重新查找教材。','429':'操作太频繁，请稍后再试。',
     '503':'这项服务暂时不可用，请稍后再试。',
   } as Record<string,string>)[code]??'暂未完成，检查网络后可以重试。';
 }
-function TextbookInfo({book}:{book:Textbook}) {
+function TextbookInfo({book}:{book:UnitTextbook}) {
   const link=publicUrl(book.source_url);
+  const unit=book.requested_unit;
+  const unitStatus=book.unit_reference_status;
   const edition=book.edition==='original'?'原版':book.edition==='second'?'第二版':book.edition;
   const level=/^\d+$/.test(book.level)?'Level '+book.level:book.level;
   // Cambridge One entitlement is separate from BlinkLearning demo access.
@@ -42,6 +51,7 @@ function TextbookInfo({book}:{book:Textbook}) {
     book.publisher_resources?.some(resource=>resource.role==='activity_book'&&resource.isbn==='9781009810081'&&resource.unit===1);
   return <div className="sfb-book-info">
     <h3>{book.title}</h3><p>{edition} · {level}</p>
+    {unit!==undefined&&<p className="sfb-alert"><strong>请求 Unit {unit}：</strong>{unitStatus==='publisher_login_required'?'出版社列有该单元入口，仍需核对家庭授权和实际原页。':unitStatus==='syllabus_only'?'仅核实该单元教学目录；未取得原书。':'尚未核实该单元，以下仅为书目级参考。'}</p>}
     {book.summary&&<p className="sfb-book-summary">{book.summary}</p>}
     {book.study_topics?.length?<details className="sfb-book-topics"><summary>建议学习内容</summary><ul>
       {book.study_topics.map((topic,index)=><li key={index}>{topic}</li>)}
@@ -72,18 +82,41 @@ function TextbookInfo({book}:{book:Textbook}) {
     </a>}
   </div>;
 }
+const unitSelectionKey='study-for-baby-selected-textbook-unit';
+function rememberUnit(bookId:string,unit:number|null){
+  try{if(unit==null)sessionStorage.removeItem(unitSelectionKey);
+    else sessionStorage.setItem(unitSelectionKey,JSON.stringify({bookId,unit}));}catch{/* browser storage optional */}
+}
+function recalledUnit(books:SavedTextbook[]){
+  try{
+    const value=JSON.parse(sessionStorage.getItem(unitSelectionKey)||'null');
+    if(value&&typeof value.bookId==='string'&&Number.isInteger(value.unit)&&value.unit>=1&&value.unit<=99
+      &&books.some(book=>book.id===value.bookId))return {bookId:value.bookId,unit:value.unit as number,nonce:crypto.randomUUID()};
+    sessionStorage.removeItem(unitSelectionKey);
+  }catch{/* ignore unavailable/malformed storage */}
+  return null;
+}
+function bookForUnit(book:SavedTextbook,unit:number):UnitTextbook{
+  const publisher_resources=book.publisher_resources?.filter(resource=>resource.unit===unit)??[];
+  const study_topics=book.unit_objectives?.filter(item=>item.unit_number===unit).map(item=>item.topic)??[];
+  return {...book,publisher_resources,study_topics,requested_unit:unit,
+    unit_reference_status:publisher_resources.length?'publisher_login_required':study_topics.length?'syllabus_only':'unverified'};
+}
 function TextbookShelf(props:FamilyCourseProps) {
   const [books,setBooks]=useState<SavedTextbook[]>([]);
   const [available,setAvailable]=useState<boolean|null>(null);
   const [loaded,setLoaded]=useState(false);
   const [query,setQuery]=useState('');
   const [found,setFound]=useState<Discovery|null>(null);
+  const [lastQuery,setLastQuery]=useState('');
   const [working,setWorking]=useState(false);
   const [feedback,setFeedback]=useState('');
+  const [bookSelection,setBookSelection]=useState<{bookId:string;unit:number|null;nonce:string}|null>(null);
+  const [manifestSelection,setManifestSelection]=useState<{id:string;nonce:string}|null>(null);
   useEffect(()=>{
     let active=true;
     void familyRequest<{textbooks:SavedTextbook[];search_available:boolean}>('family/library').then(value=>{
-      if(active){setBooks(value.textbooks);setAvailable(value.search_available);}
+      if(active){setBooks(value.textbooks);setAvailable(value.search_available);setBookSelection(recalledUnit(value.textbooks));}
     }).catch(error=>{if(active)setFeedback(errorMessage(error));}).finally(()=>{if(active)setLoaded(true);});
     return()=>{active=false;};
   },[]);
@@ -96,22 +129,30 @@ function TextbookShelf(props:FamilyCourseProps) {
   function discover(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!query.trim())return;
+    const requested=query.trim();
     void act(async()=>{
-      setFound(null);
-      setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:query.trim()}));
+      setFound(null);setLastQuery(requested);
+      setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:requested}));
     });
+  }
+  function chooseBook(book:SavedTextbook,unit:number|null){
+    setManifestSelection(null);rememberUnit(book.id,unit);setBookSelection({bookId:book.id,unit,nonce:crypto.randomUUID()});
   }
   function save(book:Candidate){
     void act(async()=>{
       const next=await familyRequest<SavedTextbook>('family/library/textbooks','POST',{receipt:book.receipt});
       setBooks(previous=>[next,...previous.filter(item=>item.id!==next.id)]);
+      chooseBook(next,book.requested_unit??null);
       setFeedback('已保存到当前家长的教材架。');
     });
+  }
+  function prepareManifest(id:string){
+    setBookSelection(null);rememberUnit('',null);setManifestSelection({id,nonce:crypto.randomUUID()});
   }
   function openReader(){
     setQuery('I like to read!');
     void act(async()=>{
-      setFound(null);
+      setFound(null);setLastQuery('I like to read!');
       setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:'I like to read!'}));
     });
   }
@@ -120,16 +161,17 @@ function TextbookShelf(props:FamilyCourseProps) {
     void act(async()=>{
       await familyRequest('family/library/textbooks/'+encodeURIComponent(book.id),'DELETE');
       setBooks(previous=>previous.filter(item=>item.id!==book.id));
+      if(bookSelection?.bookId===book.id){rememberUnit('',null);setBookSelection(null);}
       setFeedback('已从家庭教材架移除。');
     });
   }
   return <section className="sfb-panel sfb-library-hero" aria-labelledby="family-library-title">
     <div className="sfb-library-intro"><span className="sfb-kicker">家庭学习</span><h2 id="family-library-title">为孩子找教材</h2>
-      <p>告诉我想学哪本书、哪个级别。确认来源后，再加入你的家庭教材架。</p></div>
+      <p>告诉我想学哪本书、哪个级别和单元。先找本家庭已有原书，其他书目需要确认来源。</p></div>
     <form className="sfb-discover-form" onSubmit={discover}>
       <label>想找什么教材？
         <input type="search" value={query} onChange={event=>setQuery(event.target.value)}
-          maxLength={80} placeholder="如：我想学 Power Up 1，找一下出版社教材" autoComplete="off" required/>
+          maxLength={80} placeholder="如：Power Up 第二版 Level 1 Unit 2" autoComplete="off" required/>
       </label>
       <button disabled={working||!query.trim()}>{working&&!found?'查找中…':'找教材'}</button>
     </form>
@@ -139,25 +181,57 @@ function TextbookShelf(props:FamilyCourseProps) {
     {feedback&&<p className="sfb-alert" role="status">{feedback}</p>}
     {found&&<section className="sfb-discover-results" aria-label="教材搜索结果">
       <h3>搜索结果</h3><p role="status" className="sfb-search-method">{methodText[found.method]}</p>
-      {!found.candidates.length&&found.method!=='unavailable'&&<p>没有匹配结果。试试完整的英文书名、版本或级别。</p>}
+      {found.requested?.unit!=null&&<section className="sfb-unit-intent" aria-label="本次教材请求">
+        <strong>{found.requested.series??'所请求教材'} · {found.requested.edition==='second'?'第二版':found.requested.edition==='original'?'初版':'版次未指定'} · {found.requested.level?'Level '+found.requested.level:'级别未指定'} · Unit {found.requested.unit}</strong>
+        {(!found.requested.edition||!found.requested.level)&&<p>可进一步指定版次和级别；不会自动选不同版本。</p>}
+        {!!found.local_units?.length?<p>以下是本家庭的匹配来源，请选择实际使用的版本或课堂；不会自动发布或开始。</p>:
+          <p>未找到已核对的本家庭匹配单元。仅有书目或官方入口不等于已取得原页和配套练习。</p>}
+      </section>}
+      {found.method==='local'&&available===true&&<button type="button" className="secondary" disabled={working||!lastQuery||query.trim()!==lastQuery} onClick={()=>void act(async()=>{setFound(await familyRequest<Discovery>('family/library/discover','POST',{query:lastQuery,include_web:true}));})}>另外联网查教材参考</button>}
+      {!!found.local_units?.length&&<section aria-label="本家庭匹配单元" className="sfb-unit-intent">
+        <h4>本家庭匹配单元（家长已核对来源）</h4>
+        {!!props.learners.length&&<label>学习档案<select aria-label="搜索结果学习档案" value={props.learnerId} onChange={e=>props.onLearner(e.target.value)}>
+          {props.learners.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}</select></label>}
+        {found.local_units.map(unit=><article key={unit.manifest_id} className="sfb-book">
+          <div className="sfb-book-info"><h3>{unit.series} · {unit.edition==='second'?'第二版':unit.edition==='original'?'初版':unit.edition} · Level {unit.level} · Unit {unit.unit}</h3>
+            <p>{unit.unit_title} · {unit.coverage==='guardian_reviewed_full'?'家长核对的完整原页范围':'部分范围或配套缺失'}</p>
+            <p>学生用书 {unit.availability.pupil_book==='available'?'固定原页可用':'原页不可用'} · 配套练习册 {unit.availability.activity_book==='available'?'固定原页可用':unit.availability.activity_book==='not_provided'?'未提供':'原页不可用'}</p>
+            {unit.courses.length>0&&<div className="sfb-form">
+              {unit.courses.map(course=><div className="sfb-result" key={course.course_id}>
+                <strong>{course.title} · V{course.version}</strong>
+                <p>{course.status==='available'?'已发布家庭课堂 · 原页及已选原题（不代表整本练习册完成）':course.status==='available_partial'?'已发布部分课堂/原音缺失 · 对应未验证':'固定来源不可用或不匹配，请恢复原件'}</p>
+                {['available','available_partial'].includes(course.status)&&(props.learners.length?
+                  <button type="button" disabled={working||!props.learnerId} onClick={()=>void act(()=>props.onStartUnit(unit.manifest_id,course.course_id,course.version))}>开始这一版课堂</button>:
+                  <button type="button" onClick={props.onCreateLearner}>创建学习档案</button>)}
+              </div>)}
+            </div>}
+          </div>
+          <button type="button" className="secondary" disabled={working||!unit.paired_available} onClick={()=>prepareManifest(unit.manifest_id)}>用这份原书准备课堂</button>
+        </article>)}
+        <small>这里只展示近期匹配的来源及每份来源最近五个发布课堂；其他历史课堂仍在学习记录中。</small>
+      </section>}
+      {!found.candidates.length&&found.method!=='unavailable'&&!found.local_units?.length&&<p>没有匹配结果。试试完整的英文书名、版本或级别。</p>}
       <div className="sfb-book-list">{found.candidates.map((book,index)=>{
-        const saved=books.some(item=>item.source_url===book.source_url&&item.title===book.title&&item.level===book.level);
+        const saved=books.find(item=>item.source_url===book.source_url&&item.title===book.title&&item.level===book.level);
         return <article className="sfb-book" key={book.source_url+':'+index}>
           <TextbookInfo book={book}/>
-          <button className="secondary" disabled={working||saved} onClick={()=>save(book)}>{saved?'已在教材架':'加入我的教材架'}</button>
+          <button className="secondary" disabled={working} onClick={()=>saved?chooseBook(saved,book.requested_unit??null):save(book)}>{saved?'选择此书目准备课程':'加入我的教材架'}</button>
         </article>;
       })}</div>
     </section>}
     <section className="sfb-shelf" aria-label="家庭教材架"><h3>我的教材架 <span>{books.length}</span></h3>
-      <p>这里保存书目信息和原始来源链接，不复制教材正文，也不代表已获得教材授权。</p>
+      <p>这里保存书目信息和原始来源链接；书目不等于本次所选单元，也不代表已获得教材授权。</p>
       {!loaded&&<p role="status">正在读取你的教材架…</p>}
       {loaded&&!books.length&&<p className="sfb-library-empty">没有收藏的教材。可从搜索结果里选一本加入。</p>}
-      <div className="sfb-book-list">{books.map(book=><article className="sfb-book" key={book.id}>
-        <TextbookInfo book={book}/>
-        <button className="secondary sfb-library-remove" disabled={working} onClick={()=>remove(book)}>移除教材</button>
-      </article>)}</div>
+      <div className="sfb-book-list">{books.map(book=>{
+        const current=found?.candidates.find(c=>c.source_url===book.source_url&&c.requested_unit!==undefined);
+        return <article className="sfb-book" key={book.id}>
+          <TextbookInfo book={current??(bookSelection?.bookId===book.id&&bookSelection.unit!=null?bookForUnit(book,bookSelection.unit):book)}/>
+          <button className="secondary sfb-library-remove" disabled={working} onClick={()=>remove(book)}>移除教材</button>
+        </article>;
+      })}</div>
     </section>
-    <FamilyCourseAuthoring books={books} {...props}/>
+    <FamilyCourseAuthoring books={books} bookSelection={bookSelection} manifestSelection={manifestSelection} onManualSelection={()=>rememberUnit('',null)} {...props}/>
   </section>;
 }
 

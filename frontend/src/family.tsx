@@ -177,6 +177,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
       <div hidden={activeTab!=='textbooks'}><TextbookShelf learners={learners} learnerId={selected}
         onLearner={setSelected} onCreateLearner={()=>{setActiveTab('learning');setAdding(true);}}
         onStart={async id=>{await open('family/learners/'+selected+'/classrooms',{course_id:id});}}
+        onStartUnit={async(manifest_id,course_id,version)=>{await open('family/learners/'+selected+'/unit-classrooms',{manifest_id,course_id,version});}}
         onPublished={load}/></div>
       <div hidden={activeTab!=='media'}>{activeTab==='media'&&<FamilyMedia/>}</div>
       <div hidden={activeTab!=='learning'}><div className="sfb-family-grid">

@@ -1,0 +1,141 @@
+"""Real 390px discovery, precise selection and exact-family start. Synthetic PDFs only."""
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.request import urlopen
+from uuid import uuid4
+import psycopg
+from psycopg import sql
+from playwright.sync_api import sync_playwright,expect
+import uvicorn
+
+if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1":
+    raise SystemExit("Explicit disposable test DB required.")
+root=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root/"backend"))
+for name in ("STUDY_DRAFT_MODEL_KEY","STUDY_WEB_SEARCH_KEY","STUDY_QWEN_SEARCH_KEY","STUDY_VOLCENGINE_SPEECH_API_KEY",
+             "STUDY_OPEN_LIBRARY_SEARCH","STUDY_TTS_STORAGE"):
+    os.environ.pop(name,None)
+os.environ["STUDY_WEB_ROOT"]=str(root/"frontend/dist")
+os.environ["STUDY_EDITOR_KEY"]="synthetic-unit-discovery-key"
+from main import create_app
+from store import PostgreSQL
+from test_private_reading import pdf_bytes
+import knowledge_web,textbook_bibliography
+knowledge_web.web_available=lambda:False
+textbook_bibliography.available=lambda:False
+
+dsn=os.environ["STUDY_TEST_DATABASE_URL"]
+schema="unit_discovery_browser_"+uuid4().hex
+origin="http://127.0.0.1:18074"
+with psycopg.connect(dsn) as db:
+    db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+server=thread=None
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["STUDY_READING_STORAGE"]=str(Path(tmp)/"readers")
+        database=PostgreSQL(dsn,schema);database.migrate()
+        server=uvicorn.Server(uvicorn.Config(create_app(database),host="127.0.0.1",port=18074,log_level="warning",access_log=False))
+        thread=threading.Thread(target=server.run,daemon=True);thread.start()
+        for _ in range(100):
+            try:
+                if urlopen(origin+"/api/health",timeout=1).status==200:break
+            except OSError:time.sleep(.1)
+        else:raise RuntimeError("API failed to start.")
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=["--no-sandbox"])
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+            page=ctx.new_page();page.set_default_timeout(20000)
+            key=ctx.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
+            base=origin+"/api/family"
+            page.goto(origin+"/?mode=family")
+            page.get_by_label("家长凭证").fill(key);page.get_by_role("button",name="家长登录",exact=True).click()
+            expect(page.get_by_role("region",name="家庭教材架")).to_be_visible()
+            def upload(title,lines):
+                r=ctx.request.post(base+"/library/readers",multipart={"title":title,"rights":"true",
+                    "file":{"name":"synthetic.pdf","mimeType":"application/pdf","buffer":pdf_bytes(lines)}})
+                assert r.status==201,r.text()
+                return r.json()
+            def pair(unit,title):
+                pupil=upload(f"Synthetic pupil {unit}",[f"Unit {unit} {title}","A blue door."])
+                workbook=upload(f"Synthetic workbook {unit}",[f"Unit {unit} {title}","2 Draw a door."])
+                def component(r,isbn):
+                    return {"reader_id":r["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
+                         "first_page":1,"last_page":2,"coverage":"guardian_reviewed_full","confirm_reviewed":True}
+                result=ctx.request.post(base+"/library/unit-sources",data={"unit_number":unit,"unit_title":title,
+                    "pupil_book":component(pupil,"9781009810029"),"activity_book":component(workbook,"9781009810081")})
+                assert result.status==201,result.text()
+                return result.json()
+            one=pair(1,"Our new school");two=pair(2,"At home")
+            job_id=str(uuid4())
+            r=ctx.request.post(base+"/paired-reader-authoring-jobs",data={"request_id":job_id,"manifest_id":two["id"],
+                "objective":"Learn a classroom object.","understanding":{"page":2,"question":"What color is the door?",
+                "correct":"Blue","alternate":"Red","evidence":"blue door"},"workbook":{"page":2,"printed_page":7,
+                "label":"2 Draw a door.","hint":"Think about its shape.","confirm_reviewed":True},"confirm_reviewed":True})
+            assert r.status==202,r.text()
+            for _ in range(100):
+                job=ctx.request.get(base+"/authoring-jobs/"+job_id).json()
+                if job["status"]=="succeeded":break
+                time.sleep(.15)
+            else:raise AssertionError(job)
+            published=ctx.request.post(base+"/authoring-jobs/"+job_id+"/approve").json()
+            learner=ctx.request.post(base+"/learners",data={"label":"Synthetic family","consent":True}).json()["id"]
+            page.reload()
+            def search(q):
+                page.get_by_label("想找什么教材？").fill(q)
+                page.get_by_role("button",name="找教材",exact=True).click()
+                results=page.get_by_role("region",name="教材搜索结果")
+                expect(results).to_be_visible()
+                return results
+            result=search("Power Up 第二版 Level 1 Unit 5")
+            expect(result.get_by_text("尚未核实该单元",exact=False)).to_be_visible()
+            expect(result.get_by_role("link",name="学生用书 · Unit 1")).to_have_count(0)
+            result.get_by_role("button",name="加入我的教材架").click()
+            author=page.get_by_role("region",name="家庭专属课程")
+            expect(author.get_by_label("参考单元")).to_have_value("unverified")
+            expect(author.get_by_text("Unit 5 尚未核实",exact=True)).to_have_count(1)
+            expect(author.get_by_role("button",name="生成补充练习（不含原书）")).to_be_disabled()
+            expect(author.get_by_role("button",name="使用标准课程模板")).to_be_disabled()
+            shelf=page.get_by_role("region",name="家庭教材架")
+            expect(shelf.get_by_role("link",name="学生用书 · Unit 1")).to_have_count(0)
+            result=search("Power Up 初版 Level 1 Unit 5")
+            expect(result.get_by_text("仅核实该单元教学目录",exact=False)).to_be_visible()
+            result.get_by_role("button",name="加入我的教材架").click()
+            expect(author.get_by_label("参考单元")).to_have_value("1") # Unit 5's actual curated topic index, NOT Unit 1.
+            expect(author.get_by_role("paragraph").filter(has_text="Unit 5：识别玩具")).to_be_visible()
+            assert len(ctx.request.get(base+"/authoring-jobs").json()["jobs"])==1
+            page.reload()
+            author=page.get_by_role("region",name="家庭专属课程")
+            expect(author.get_by_label("参考单元")).to_have_value("1")
+            expect(author.get_by_role("paragraph").filter(has_text="Unit 5：识别玩具")).to_be_visible()
+            result=search("Power Up 第二版 Level 1 Unit 2")
+            matches=result.get_by_role("region",name="本家庭匹配单元")
+            expect(matches.get_by_role("heading",name="Power Up · 第二版 · Level 1 · Unit 2")).to_be_visible()
+            expect(matches.get_by_text("Unit 1",exact=False)).to_have_count(0)
+            expect(matches.get_by_role("button",name="开始这一版课堂")).to_have_count(1)
+            # A selected exact manifest opens its paired editor, not another default unit.
+            matches.get_by_role("button",name="用这份原书准备课堂").click()
+            selected=page.get_by_role("region",name="已核对的单元来源")
+            expect(selected.get_by_role("heading",name="Unit 2 · At home",exact=True)).to_be_visible()
+            expect(selected.get_by_role("form",name="原书与原练习册课堂")).to_be_visible()
+            assert len(ctx.request.get(base+"/authoring-jobs").json()["jobs"])==1
+            expect(matches.get_by_label("搜索结果学习档案")).to_have_value(learner)
+            assert not ctx.request.get(base+"/learners/"+learner+"/classrooms").json()["rooms"]
+            matches.get_by_role("button",name="开始这一版课堂").click()
+            expect(page.get_by_role("img",name="原书第 1 页")).to_be_visible()
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            room=ctx.request.get(origin+"/api/classrooms/"+sid).json()
+            assert room["course"]["course_id"]==published["course_id"] and room["course"]["version"]==published["version"]
+            assert room["evidence"]==[]
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            browser.close()
+            print("PASS exact Unit 5 source warnings, no Unit 1 demo on request, exact syllabus topic selection, matching private Unit 2 manifest/editor, explicit same-family released course start on 390px")
+finally:
+    if server:
+        server.should_exit=True;thread.join(10)
+    with psycopg.connect(dsn) as db:
+        db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

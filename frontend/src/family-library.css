@@ -54,3 +54,6 @@
 .sfb-shelf[aria-label="按本地转写编课"] fieldset{min-width:0;border:1px solid var(--sfb-line);border-radius:.65rem;padding:.75rem}
 .sfb-shelf[aria-label="按本地转写编课"] textarea{display:block;box-sizing:border-box;width:100%;min-height:4rem;resize:vertical;margin:.4rem 0}
 .sfb-shelf[aria-label="按本地转写编课"] fieldset p{overflow-wrap:anywhere}
+.sfb-unit-intent{border:1px solid var(--sfb-line);border-radius:.75rem;padding:.75rem;margin:.7rem 0;background:#f2faf7;min-width:0}
+.sfb-unit-intent h4{margin:.2rem 0 .55rem}
+.sfb-unit-intent .sfb-book{background:white;margin:.5rem 0}

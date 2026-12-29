@@ -56,6 +56,12 @@ class Course(BaseModel):
     course_id: str = Field(min_length=1, max_length=40)
 
 
+class UnitCourseSelection(Course):
+    model_config=ConfigDict(extra="forbid")
+    manifest_id:UUID
+    version:int=Field(ge=1,strict=True)
+
+
 class AlternatePractice(Course):
     version: int = Field(ge=1)
     competency_id: UUID
@@ -145,10 +151,10 @@ def install_family(app, database, require_editor, pilot):
             return db.execute("""INSERT INTO learners(id,family_id,label) VALUES (%s,%s,%s)
                            RETURNING id,label,consent_at,media_consent,local_speech_consent""",(uuid4(),fid,body.label.strip())).fetchone()
 
-    def open_room(learner_id, course_id, response, fid, review_id=None, practice=None):
+    def open_room(learner_id, course_id, response, fid, review_id=None, practice=None, unit_selection=None):
         from main import classroom_path,cookie_name
         token=secrets.token_urlsafe(32)
-        room=database.start(course_id,token,learner_id=learner_id,family_id=fid,review_id=review_id,practice=practice)
+        room=database.start(course_id,token,learner_id=learner_id,family_id=fid,review_id=review_id,practice=practice,unit_selection=unit_selection)
         sid=room["session_id"]
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
                             httponly=True,samesite="lax",secure=pilot)
@@ -157,6 +163,10 @@ def install_family(app, database, require_editor, pilot):
     @router.post("/learners/{learner_id}/classrooms",status_code=201)
     def start(learner_id:UUID,body:Course,response:Response,fid:UUID=Depends(guardian)):
         return open_room(learner_id,body.course_id,response,fid)
+
+    @router.post("/learners/{learner_id}/unit-classrooms",status_code=201)
+    def start_unit(learner_id:UUID,body:UnitCourseSelection,response:Response,fid:UUID=Depends(guardian)):
+        return open_room(learner_id,body.course_id,response,fid,unit_selection=body)
 
     @router.post("/learners/{learner_id}/alternate-practice",status_code=201)
     def start_alternate(learner_id:UUID,body:AlternatePractice,response:Response,fid:UUID=Depends(guardian)):

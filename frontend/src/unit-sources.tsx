@@ -41,16 +41,27 @@ function SourceFields({label,value,readers,onChange,busy}:{label:string;value:Co
   </fieldset>;
 }
 
-export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Promise<void>}){
+export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader[];onQueued:()=>Promise<void>;manifestSelection?:{id:string;nonce:string}|null}){
   const [number,setNumber]=useState(1),[title,setTitle]=useState('Our new school');
   const [reading,setReading]=useState<Component>(()=>initial('9781009810029'));
   const [workbook,setWorkbook]=useState<Component>(()=>initial('9781009810081'));
   const [hasWorkbook,setHasWorkbook]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState<Manifest[]>([]),[detail,setDetail]=useState<Manifest|null>(null);
+  const detailsRef=useRef<HTMLDetailsElement|null>(null);
+  const selectionLoad=useRef(0);
   async function refresh(){const r=await familyRequest<{items:Manifest[]}>(root);setSaved(r.items);}
   useEffect(()=>{void refresh().catch(()=>setError('无法加载已有单元来源。'));},[]);
+  useEffect(()=>{
+    if(!manifestSelection)return;
+    let live=true;const current=++selectionLoad.current;
+    if(detailsRef.current){detailsRef.current.open=true;detailsRef.current.scrollIntoView({block:'start'});}
+    setDetail(null);setError('');
+    void familyRequest<Manifest>(root+'/'+manifestSelection.id)
+      .then(result=>{if(live&&current===selectionLoad.current)setDetail(result);}).catch(()=>{if(live&&current===selectionLoad.current)setError('固定原书来源暂不可用，请重新核验。');});
+    return()=>{live=false;};
+  },[manifestSelection?.nonce]);
   async function run(fn:()=>Promise<void>){
-    setBusy(true);setError('');try{await fn();}catch(e){
+    selectionLoad.current++;setBusy(true);setError('');try{await fn();}catch(e){
       const code=e instanceof Error?e.message:'';
       setError(code==='422'?'两份文件必须是不同角色且版次、级别一致。实际首页必须含匹配的单元编号和名称；请核对 PDF 页码、ISBN 与文件内容。':
        code==='409'?'原始 PDF 缺失或已变化，需恢复同一版本。':code==='404'?'找不到家庭拥有的文件。':code==='429'?'已达到单元来源数量上限。':'操作未完成，请重试。');
@@ -58,7 +69,7 @@ export function UnitSources({readers,onQueued}:{readers:Reader[];onQueued:()=>Pr
   }
   function resetReview(){setReading(x=>({...x,confirm_reviewed:false}));setWorkbook(x=>({...x,confirm_reviewed:false}));}
   const submitSource=(v:Component)=>({...v,isbn:v.isbn||null});
-  return <details className="sfb-panel" aria-label="单元原书与练习册配对">
+  return <details ref={detailsRef} className="sfb-panel" aria-label="单元原书与练习册配对">
     <summary>配对学生用书与配套练习册（可选）</summary>
     <p>同一 ISBN 系列不代表同一个单元。这里分别核对实际单元首页并保存两个独立版本，也可记录练习册尚未取得。保存来源后可按顺序选原练习册活动，和学生用书带读一起准备课堂；不会自动生成原版答案或发布课堂。</p>
     <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{

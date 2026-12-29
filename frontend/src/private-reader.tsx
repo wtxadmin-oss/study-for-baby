@@ -16,7 +16,7 @@ function ReviewQuestion({label,value,change,max,disabled}:{label:string;value:Qu
     <label>原书证据（复制该页的短语，最多 160 字符）<textarea maxLength={160} required value={value.evidence} onChange={e=>change({...value,evidence:e.target.value})}/></label>
   </fieldset>;
 }
-export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
+export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise<void>;manifestSelection?:{id:string;nonce:string}|null}) {
   const [readers,setReaders]=useState<Reader[]>([]),[selected,setSelected]=useState('');
   const [file,setFile]=useState<File|null>(null),[title,setTitle]=useState(''),[rights,setRights]=useState(false);
   const [unit,setUnit]=useState(''),[objective,setObjective]=useState(''),[first,setFirst]=useState(1),[last,setLast]=useState(1);
@@ -71,7 +71,7 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
       <button disabled={busy||!file||!rights}>上传授权原书</button>
     </form>
     {!!readers.length&&<label>选择已上传原书<select disabled={busy} value={selected} onChange={e=>setSelected(e.target.value)}>{readers.map(x=><option key={x.id} value={x.id}>{x.title} · {x.page_count} 页</option>)}</select></label>}
-    {!!readers.length&&<UnitSources readers={readers} onQueued={onQueued}/>}
+    {!!readers.length&&<UnitSources readers={readers} onQueued={onQueued} manifestSelection={manifestSelection}/>}
     {reader&&<>
       <details><summary>核对原页与提取文字</summary>
         <label>预览页码<input type="number" min={1} max={reader.page_count} value={preview} disabled={busy} onChange={e=>setPreview(Math.max(1,Math.min(reader.page_count,Number(e.target.value)||1)))}/></label>

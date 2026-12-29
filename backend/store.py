@@ -295,7 +295,7 @@ class PostgreSQL:
                 **({"transcript_window":source["transcript_window"]} if caption_teaching and source.get("transcript_window") else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
 
-    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None):
+    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None, unit_selection=None):
         if not token:
             raise ValueError("New classrooms require a browser token.")
         sid = uuid4()
@@ -352,6 +352,11 @@ class PostgreSQL:
                         WHERE f.course_id=%s AND f.family_id=%s AND v.release_channel='family'""",(course_id,family_id)).fetchone()
             if pick is None:
                 raise HTTPException(404, "Course is not published.")
+            if unit_selection is not None:
+                if learner_id is None or review_id is not None or invitation or require_invitation or practice is not None:
+                    raise HTTPException(422,"Unit selection requires its guardian-owned learner.")
+                from family_unit_sources import check_unit_release
+                check_unit_release(db,family_id,unit_selection,pick)
             db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash,learner_id)
                        VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s,%s)""",
                        (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token),learner_id))

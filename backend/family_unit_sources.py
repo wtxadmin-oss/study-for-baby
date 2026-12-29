@@ -128,6 +128,110 @@ def _availability(row, fid):
             "paired_available": all(value == "available" for value in status.values())}
 
 
+# Discovery only matches an explicitly identified series. Unknown metadata is
+# never filled from a different unit or an arbitrary title match.
+def _identity(component):
+    series=normalized(component["series"])
+    if series in {"power up","cambridge power up","cambridge powerup","powerup","pu"}:
+        series="Power Up"
+    edition=normalized(component["edition"])
+    if edition in {"second","second edition","2nd","2nd edition","第二版"}:
+        edition="second"
+    elif edition in {"original","first","first edition","1st","1st edition","初版","第一版"}:
+        edition="original"
+    level=normalized(component["level"])
+    if level.startswith("level "):
+        level=level.removeprefix("level ")
+    return {"series":series,"edition":edition,"level":level}
+
+
+def _release_status(db,fid,row,source,availability,audio_cache=None):
+    manifest=row["manifest"]
+    pupil,workbook=manifest["pupil_book"],manifest.get("activity_book")
+    if (source.get("source_kind")!="private-reader" or source.get("reader_owner")!=str(fid)
+            or source.get("manifest_id")!=str(row["id"]) or source.get("manifest_digest")!=row["digest"]
+            or source.get("reader_sha")!=pupil["sha256"]
+            or (source.get("first_page"),source.get("last_page"))!=(pupil["first_page"],pupil["last_page"])
+            or not workbook or not source.get("workbook")):
+        return "source_mismatch"
+    component=source["workbook"]
+    if (component.get("sha256"),component.get("first_page"),component.get("last_page"))!=(
+            workbook["sha256"],workbook["first_page"],workbook["last_page"]):
+        return "source_mismatch"
+    if not availability["paired_available"]:
+        return "source_unavailable"
+    try:
+        from private_reading import workbook_bindings,validate_workbook_audio_pins,checked_workbook_audio
+        bindings=workbook_bindings(source)
+        validate_workbook_audio_pins(source,bindings)
+        missing_audio=False
+        for step,exercise in bindings:
+            if not exercise.audio:
+                continue
+            if exercise.audio.media_id is None:
+                missing_audio=True
+                continue
+            pin=source["workbook_audio_pins"][step]
+            key=(pin["media_id"],pin["sha256"],pin["size"],pin["mime"])
+            if audio_cache is None or key not in audio_cache:
+                checked_workbook_audio(db,source,step,exercise)
+                if audio_cache is not None:audio_cache.add(key)
+        return "available_partial" if missing_audio or manifest["coverage"]!="guardian_reviewed_full" else "available"
+    except (HTTPException,KeyError,ValueError,TypeError):
+        return "source_unavailable"
+
+
+def match_family_units(database,fid,requested):
+    # At most 12 exact manifests and 5 released lessons per manifest are
+    # checked in a search; full shelf history remains reachable separately.
+    with database.transaction() as db:
+        rows=db.execute(f"""SELECT {COLUMNS} FROM family_unit_sources WHERE family_id=%s
+            AND manifest->>'unit_number'=%s ORDER BY created_at DESC,id LIMIT %s""",
+            (fid,str(requested["unit"]),LIMIT)).fetchall()
+        matches=[]
+        for row in rows:
+            identity=_identity(row["manifest"]["pupil_book"])
+            if any(requested.get(field) is not None and identity[field]!=requested[field]
+                   for field in ("series","edition","level")):
+                continue
+            matches.append((row,identity))
+        summaries=[]
+        cache=set()
+        for row,identity in matches[:12]:
+            state=_availability(row,fid)
+            manifest=row["manifest"]
+            releases=db.execute("""SELECT f.course_id,f.version,f.source_snapshot,
+                COALESCE(v.definition->>'title',f.course_id) AS title
+                FROM family_courses f JOIN course_versions v USING(course_id,version)
+                WHERE f.family_id=%s AND v.release_channel='family'
+                AND f.source_snapshot->>'manifest_id'=%s
+                ORDER BY v.published_at DESC,f.course_id LIMIT 5""",(fid,str(row["id"]))).fetchall()
+            courses=[{"course_id":r["course_id"],"version":r["version"],"title":r["title"],
+                       "status":_release_status(db,fid,row,r["source_snapshot"],state,cache)}
+                      for r in releases]
+            summaries.append({"manifest_id":str(row["id"]),**identity,"unit":manifest["unit_number"],
+                "unit_title":manifest["unit_title"],"coverage":manifest["coverage"],
+                "availability":state["availability"],"paired_available":state["paired_available"],
+                "courses":courses})
+    return summaries
+
+
+def check_unit_release(db,fid,selection,pick):
+    # Called inside classroom creation's transaction, before the INSERT;
+    # a stale search result or a different family/version cannot start.
+    if pick["course_id"]!=selection.course_id or pick["version"]!=selection.version or pick["release_channel"]!="family":
+        raise HTTPException(409,"The selected family unit version changed; search again.")
+    manifest=db.execute(f"SELECT {COLUMNS} FROM family_unit_sources WHERE id=%s AND family_id=%s FOR SHARE",
+                        (selection.manifest_id,fid)).fetchone()
+    row=db.execute("""SELECT source_snapshot FROM family_courses WHERE family_id=%s AND course_id=%s
+        AND version=%s FOR SHARE""",(fid,selection.course_id,selection.version)).fetchone()
+    if not manifest or not row:
+        raise HTTPException(404,"Selected family unit not found.")
+    state=_availability(manifest,fid)
+    if _release_status(db,fid,manifest,row["source_snapshot"],state) not in {"available","available_partial"}:
+        raise HTTPException(409,"Selected original unit source changed or is unavailable.")
+
+
 def install_unit_sources(router, database, guardian):
     @router.get("/library/unit-sources")
     def listing(fid: UUID = Depends(guardian)):

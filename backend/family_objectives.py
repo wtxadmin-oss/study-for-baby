@@ -1,4 +1,5 @@
 """Map reviewed syllabus references to supported, assessable lesson objectives."""
+import re
 
 GOALS={
     "book":{"id":"book","label":"Book · 书","description":"认识单词 book，并在不同图片中辨认书。"},
@@ -35,7 +36,8 @@ def unit_objectives(book:dict) -> list[dict]:
                  "goals":[GOALS[key]],"reference_url":OXFORD_PROGRESS,
                  "reference_note":"匹配牛津同系列 Level 1+ 后续官方进度，未核实你收藏的 2007 单册 ISBN。课堂素材和练习独立制作。"}
                 for i,key in enumerate(PHONICS_GROUPS)]
-    return [{"index":i,"topic":topic,"goals":[GOALS[key] for key in REVIEWED.get(
+    return [{"index":i,"unit_number":int(match[1]) if (match:=re.match(r"(?i)^Unit\s+(\d+)(?!\d)",topic)) else None,
+             "topic":topic,"goals":[GOALS[key] for key in REVIEWED.get(
         (book["source_url"],book["edition"],book["level"],topic),())],"reference_url":book["source_url"]}
         for i,topic in enumerate(book.get("study_topics",[]))]
 
