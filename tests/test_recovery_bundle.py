@@ -274,6 +274,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     approved = owner.post(job_path + "/" + job_id + "/approve")
     assert approved.status_code == 200, approved.text
     child = owner.post(family + "/learners", json={"label": "Synthetic recovery", "consent": True}).json()
+    granted=owner.put(family+"/learners/"+child["id"]+"/local-speech-consent",json={"consent":True}).json()
+    assert granted["local_speech_consent"] and not granted["media_consent"]
     private_room = owner.post(family + "/learners/" + child["id"] + "/classrooms", json={"course_id": private_course.json()["course_id"]}).json()
     private_room_page = "/api/classrooms/" + private_room["session_id"] + "/reader-page/1"
     assert owner.get(private_room_page).content == private_page_bytes
@@ -453,6 +455,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     # app by switching every storage-root env to restored copies.
     with TestClient(create_app(PostgreSQL(target_dsn))) as recovered:
         recovered.cookies.update(owner_cookies)
+        restored_learner=next(c for c in recovered.get(family+"/learners").json()["learners"] if c["id"]==child["id"])
+        assert restored_learner["local_speech_consent"] and not restored_learner["media_consent"]
         assert recovered.get(class_url).json() == next_room
         assert hashlib.sha256(recovered.get(page_url).content).hexdigest() == before_hash
         assert recovered.get(clip_url).content == clip_bytes

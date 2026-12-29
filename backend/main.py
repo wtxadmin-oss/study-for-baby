@@ -283,8 +283,8 @@ def create_app(store=None):
     def guardian_media_allowed(sid,request,kind):
         with database.transaction() as db:
             return db.execute("""SELECT 1 FROM classrooms c JOIN learners l ON c.learner_id=l.id
-                WHERE c.session_id=%s AND l.media_consent AND l.consent_at IS NOT NULL
-                AND c.expires_at>now()""",(sid,)).fetchone() is not None
+                WHERE c.session_id=%s AND (CASE WHEN %s THEN l.local_speech_consent ELSE l.media_consent END)
+                AND l.consent_at IS NOT NULL AND c.expires_at>now()""",(sid,kind=="local_speech")).fetchone() is not None
     install_media(app,database,cookie_name,guardian_media_allowed)
     from teacher_dialogue import install_dialogue
     install_dialogue(app,database,cookie_name,guardian_media_allowed)

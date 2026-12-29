@@ -4,7 +4,7 @@ export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead
   sessionId:string;activityId:string;onTranscript?:(value:string)=>void;
   onRead:(text:string)=>void;onStopRead:()=>void;onCaptureChange:(active:boolean)=>void
 }) {
-  const [enabled,setEnabled]=useState(false);
+  const [speechMode,setSpeechMode]=useState<'local'|'provider'|null>(null);
   const [recording,setRecording]=useState(false);
   const [capturing,setCapturing]=useState(false);
   const [dialogue,setDialogue]=useState(false);
@@ -35,8 +35,10 @@ export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead
   };
   useEffect(()=>{
     let active=true;
-    setEnabled(false);
-    fetch(base).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean})=>{if(active)setEnabled(x.speech===true);}).catch(()=>{});
+    setSpeechMode(null);
+    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean})=>{
+      if(active)setSpeechMode(x.local_speech===true?'local':x.speech===true?'provider':null);
+    }).catch(()=>{});
     return ()=>{active=false;run.current++;resetCapture();};
   },[base]);
   useEffect(()=>{
@@ -55,14 +57,15 @@ export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead
     };
   },[]);
   async function begin() {
-    if(captureActive.current||document.hidden)return;
-    if(!window.confirm('允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
+    if(captureActive.current||document.hidden||!speechMode)return;
+    const local=speechMode==='local';
+    if(!window.confirm(local?'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。':'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
     resetCapture();
     const current=speechRun.current;
     captureActive.current=true;
     onCaptureChange(true);
-    setCapturing(true);setNotice('正在请求麦克风权限…');
+    setCapturing(true);setText('');setFeedback('');setNotice('正在请求麦克风权限…');
     const live=()=>speechRun.current===current&&!document.hidden;
     const finish=(message:string)=>{
       if(!live())return;
@@ -70,7 +73,9 @@ export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead
       setCapturing(false);setRecording(false);setNotice(message);
     };
     try {
-      const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+      const stream=await navigator.mediaDevices.getUserMedia({audio:local?{
+        echoCancellation:false,noiseSuppression:false,autoGainControl:false
+      }:true,video:false});
       if(!live()){stream.getTracks().forEach(t=>t.stop());return;}
       cleanup.current=()=>stream.getTracks().forEach(t=>t.stop());
       const recorder=new MediaRecorder(stream);
@@ -93,21 +98,24 @@ export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead
           const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
           if(!live())return;
           if(!bytes.length||bytes.length>400000){finish('录音不可用，可输入文字。');return;}
-          const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+'/live');
-          const deadline=window.setTimeout(()=>finish('语音服务响应超时，可输入文字。'),15000);
+          const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+(local?'/local-speech':'/live'));
+          const deadline=window.setTimeout(()=>finish(local?'本机转写超时，可输入文字。':'语音服务响应超时，可输入文字。'),local?35000:15000);
           cleanup.current=()=>{clearTimeout(deadline);ws.close();};
           ws.onopen=()=>{
             if(!live()){ws.close();return;}
-            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''))}));}
+            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),...(local?{activity_id:activityId}:{})}));}
             catch{finish('语音服务不可用，可输入文字。');}
           };
           ws.onmessage=e=>{
             if(!live())return;
             try{
               const result=JSON.parse(e.data);
-              if(result.status==='observed'&&typeof result.observation?.text==='string'){
+              if(local&&result.status==='draft'&&typeof result.text==='string'){
+                setText(result.text);finish('这是本机转写草稿，可以修改；不代表发音正确。');
+              }else if(!local&&result.status==='observed'&&typeof result.observation?.text==='string'){
                 setText(result.observation.text);finish('这是转写建议，可以修改。');
-              }else finish('没有听清，不算答错。');
+              }else if(local&&result.status==='busy')finish('本机语音模型正忙，可稍后重试或输入文字。');
+              else finish('没有听清，不算答错。');
             }catch{finish('语音服务不可用，可输入文字。');}
           };
           ws.onerror=()=>finish('语音服务不可用，可输入文字。');
@@ -149,9 +157,10 @@ export function SpeechPanel({sessionId,activityId,onTranscript,onRead,onStopRead
       if(captureActive.current)cancelCapture();
     }
   }}><summary>语音与文字练习</summary>
-    {enabled&&<div className="actions"><button type="button" disabled={capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':'开始录音'}</button>
+    {speechMode==='local'&&<p>本机离线转写 · 录音与文字不会保存为学习记录。不判断发音，也不会自动转发给外部服务。</p>}
+    {speechMode&&<div className="actions"><button type="button" disabled={capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?'开始本机录音':'开始录音'}</button>
       {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
-    {!enabled&&<small>语音服务未启用，可进行文字练习。</small>}
+    {!speechMode&&<small>语音服务未启用或未授权，可进行文字练习。</small>}
     <label>练习文字<input maxLength={300} value={text} onChange={e=>setText(e.target.value)}/></label>
     <button type="button" onClick={()=>readText()} disabled={capturing||!text.trim()}>本地朗读</button>
     <button type="button" onClick={onStopRead}>停止朗读</button>

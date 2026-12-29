@@ -5,7 +5,8 @@ param(
     [switch]$ShowEditorKey,
     [switch]$ShowReviewerKey,
     [switch]$UseTokenPlanPrototype,
-    [switch]$UseLocalASR
+    [switch]$UseLocalASR,
+    [switch]$UseLocalClassroomASR
 )
 $ErrorActionPreference = 'Stop'
 $backend = Join-Path $PSScriptRoot '..\backend'
@@ -61,6 +62,7 @@ $variables = @{
     STUDY_DRAFT_MODEL_ID = $null
     STUDY_DRAFT_MODEL_KEY = $null
     STUDY_LOCAL_TOKEN_PLAN_PROTOTYPE = $null
+    STUDY_LOCAL_CLASSROOM_ASR = $null
     STUDY_LOCAL_ASR_ENABLED = $null
     STUDY_LOCAL_ASR_EXECUTABLE = $null
     STUDY_LOCAL_ASR_EXECUTABLE_SHA256 = $null
@@ -90,6 +92,7 @@ if ((Test-Path -LiteralPath (Join-Path $ffmpegBin 'ffmpeg.exe') -PathType Leaf) 
     $inheritedPath=[Environment]::GetEnvironmentVariable('PATH','Process')
     $variables.PATH=if ($inheritedPath) { $ffmpegBin + ';' + $inheritedPath } else { $ffmpegBin }
 }
+if ($UseLocalClassroomASR -and -not $UseLocalASR) { throw '-UseLocalClassroomASR also requires -UseLocalASR.' }
 # The local ASR lane starts disabled. The installer creates only an E-drive
 # dependency manifest; enable it for this loopback process deliberately.
 if ($UseLocalASR) {
@@ -110,6 +113,7 @@ if ($UseLocalASR) {
         throw 'Local ASR dependency hash mismatch.'
     }
     $variables.STUDY_LOCAL_ASR_ENABLED='1'
+    if ($UseLocalClassroomASR) { $variables.STUDY_LOCAL_CLASSROOM_ASR='1' }
     $variables.STUDY_LOCAL_ASR_EXECUTABLE=$exe
     $variables.STUDY_LOCAL_ASR_EXECUTABLE_SHA256=$manifest.executable_sha256
     $variables.STUDY_LOCAL_ASR_MODEL=$model

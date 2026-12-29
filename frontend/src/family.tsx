@@ -8,7 +8,7 @@ import {FamilyMedia,TextbookShelf} from './family-library';
 const familyTabs={textbooks:'我的教材',media:'我的素材',learning:'学习记录'} as const;
 type FamilyTab=keyof typeof familyTabs;
 
-type Learner={id:string;label:string;media_consent:boolean};
+type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
 type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;resumable:boolean;scored_completion?:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
@@ -269,7 +269,13 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
               {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result}：{e.count} 次</p>)}</details>}
           </section>}
           <details className="sfb-panel" key={learner.id}><summary>档案设置与隐私</summary>
-            <p>云端语音和视觉补充默认关闭，需要单独授权。不影响本地课堂。</p>
+            <p>录音分别授权；不影响不录音的课堂。离线录音需先在个人电脑安装并启用本机语音模型，不发送给外部语音服务。</p>
+            <label className="sfb-check"><input type="checkbox" checked={learner.local_speech_consent===true} disabled={busy} onChange={e=>{
+              const local=e.target.checked;
+              if(local&&!confirm('允许这个档案在明确开始录音时，将最多 5 秒录音交给本机离线语音模型？录音和识别文字不保存为学习记录。'))return;
+              void run(async()=>{await familyRequest(path+'/local-speech-consent','PUT',{consent:local});await load();});
+            }}/>允许本机离线录音转写</label>
+            <p>云端语音和视觉补充默认关闭，需要另一项授权。</p>
             <label className="sfb-check"><input type="checkbox" checked={learner.media_consent} disabled={busy} onChange={e=>{
               const media=e.target.checked;
               if(media&&!confirm('允许这个档案在明确开启云端语音或视觉补充时发送必要音频或画面？'))return;

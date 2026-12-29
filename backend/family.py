@@ -4,7 +4,7 @@ import secrets
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, ConfigDict
 
 from analytics import classify, scored_completion
 from review_policy import recommended_review
@@ -65,6 +65,11 @@ class MediaConsent(BaseModel):
     consent: bool
 
 
+class LocalSpeechConsent(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    consent:StrictBool
+
+
 class Delete(BaseModel):
     confirm: bool
 
@@ -120,7 +125,7 @@ def install_family(app, database, require_editor, pilot):
         return {"authenticated":False}
 
     def owned(db, family_id, learner_id):
-        row=db.execute("SELECT id,label,consent_at,media_consent FROM learners WHERE family_id=%s AND id=%s FOR KEY SHARE",
+        row=db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent FROM learners WHERE family_id=%s AND id=%s FOR KEY SHARE",
                        (family_id,learner_id)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
@@ -129,7 +134,7 @@ def install_family(app, database, require_editor, pilot):
     @router.get("/learners")
     def learners(fid: UUID=Depends(guardian)):
         with database.transaction() as db:
-            return {"learners":db.execute("SELECT id,label,consent_at,media_consent FROM learners WHERE family_id=%s ORDER BY label,id",
+            return {"learners":db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent FROM learners WHERE family_id=%s ORDER BY label,id",
                                           (fid,)).fetchall()}
 
     @router.post("/learners",status_code=201)
@@ -138,7 +143,7 @@ def install_family(app, database, require_editor, pilot):
             raise HTTPException(422,"Guardian consent and an alias are required.")
         with database.transaction() as db:
             return db.execute("""INSERT INTO learners(id,family_id,label) VALUES (%s,%s,%s)
-                           RETURNING id,label,consent_at,media_consent""",(uuid4(),fid,body.label.strip())).fetchone()
+                           RETURNING id,label,consent_at,media_consent,local_speech_consent""",(uuid4(),fid,body.label.strip())).fetchone()
 
     def open_room(learner_id, course_id, response, fid, review_id=None, practice=None):
         from main import classroom_path,cookie_name
@@ -188,7 +193,16 @@ def install_family(app, database, require_editor, pilot):
     def media_consent(learner_id:UUID,body:MediaConsent,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             row=db.execute("""UPDATE learners SET media_consent=%s WHERE id=%s AND family_id=%s
-                  RETURNING id,label,consent_at,media_consent""",(body.consent,learner_id,fid)).fetchone()
+                  RETURNING id,label,consent_at,media_consent,local_speech_consent""",(body.consent,learner_id,fid)).fetchone()
+        if not row:
+            raise HTTPException(404,"Learner not found.")
+        return row
+
+    @router.put("/learners/{learner_id}/local-speech-consent")
+    def local_speech_consent(learner_id:UUID,body:LocalSpeechConsent,fid:UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=db.execute("""UPDATE learners SET local_speech_consent=%s WHERE id=%s AND family_id=%s
+                  RETURNING id,label,consent_at,media_consent,local_speech_consent""",(body.consent,learner_id,fid)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
         return row

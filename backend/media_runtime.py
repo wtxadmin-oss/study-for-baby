@@ -4,12 +4,14 @@ import base64
 import binascii
 import json
 import os
+from threading import Event
 from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from knowledge_web import _request
+import local_classroom_speech as local_speech
 
 MAX_MEDIA = 400_000
 MIMES = {"speech": {"audio/webm", "audio/mp4", "audio/ogg"}, "vision": {"image/jpeg"}}
@@ -19,6 +21,15 @@ class MediaRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["speech", "vision"]
     consent: Literal[True]
+    mime: str
+    payload: str = Field(max_length=540_000)
+
+
+class LocalSpeechRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["speech"]
+    consent: Literal[True]
+    activity_id: str = Field(min_length=1,max_length=100)
     mime: str
     payload: str = Field(max_length=540_000)
 
@@ -86,11 +97,76 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
         return bool(guardian_media_allowed and await asyncio.to_thread(
             guardian_media_allowed,sid,request,kind))
 
+    def local_host(request):
+        # User's private loopback runtime only. No hosted/public or provider
+        # fallback even if another media capability is configured.
+        return (request.url.hostname in {"localhost","127.0.0.1","::1"} and
+                request.client is not None and request.client.host in {"127.0.0.1","::1"})
+
+    async def speaking_allowed(sid, request, activity_id=None):
+        if not local_host(request) or not local_speech.configured():
+            return False
+        room=await current_room(sid,request)
+        activity=(room or {}).get("activity") or {}
+        return bool(activity.get("kind")=="speaking" and room["phase"]==activity.get("id")
+                    and (activity_id is None or activity_id==activity["id"])
+                    and await permitted(sid,request,"local_speech"))
+
     @app.get("/api/classrooms/{sid}/media")
     async def capabilities(sid: UUID, request: Request):
         if not await current_room(sid,request):
             raise HTTPException(404,"Classroom unavailable")
-        return {kind: bool(provider(kind)) and await permitted(sid,request,kind) for kind in MIMES}
+        result={kind: bool(provider(kind)) and await permitted(sid,request,kind) for kind in MIMES}
+        result["local_speech"]=await speaking_allowed(sid,request)
+        return result
+
+    @app.websocket("/api/classrooms/{sid}/media/local-speech")
+    async def local_turn(socket:WebSocket,sid:UUID):
+        scheme="https" if socket.url.scheme=="wss" else "http"
+        expected=f"{scheme}://{socket.url.netloc}"
+        if socket.headers.get("origin")!=expected or not await speaking_allowed(sid,socket):
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        cancel=Event()
+        worker=watcher=None
+        try:
+            raw=await asyncio.wait_for(socket.receive_text(),15)
+            if len(raw)>545_000:
+                raise ValueError("Request too large.")
+            item=LocalSpeechRequest.model_validate_json(raw)
+            config=local_speech.configured()
+            if not config or not await speaking_allowed(sid,socket,item.activity_id):
+                raise ValueError("Current speaking activity and permission required.")
+            worker=asyncio.create_task(asyncio.to_thread(local_speech.recognize,item.payload,item.mime,config,cancel))
+            watcher=asyncio.create_task(socket.receive())
+            done,_=await asyncio.wait({worker,watcher},return_when=asyncio.FIRST_COMPLETED)
+            if watcher in done:
+                # A disconnected browser (or excess message) must not get
+                # results; signal the bounded local child process to stop.
+                cancel.set()
+                await worker
+                return
+            result=worker.result()
+            if not await speaking_allowed(sid,socket,item.activity_id):
+                result={"status":"unverified"}
+            await socket.send_json(result)
+        except WebSocketDisconnect:
+            return
+        except (ValidationError, ValueError, binascii.Error, TimeoutError, KeyError, TypeError,
+                local_speech.Unverified,local_speech.Cancelled):
+            await socket.send_json({"status":"unverified"})
+        finally:
+            cancel.set()
+            if watcher:
+                watcher.cancel()
+                await asyncio.gather(watcher,return_exceptions=True)
+            if worker and not worker.done():
+                await asyncio.gather(worker,return_exceptions=True)
+            try:
+                await socket.close()
+            except (RuntimeError,WebSocketDisconnect,OSError):
+                pass
 
     @app.websocket("/api/classrooms/{sid}/media/live")
     async def live(socket: WebSocket, sid: UUID):
