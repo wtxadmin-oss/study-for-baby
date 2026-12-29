@@ -235,9 +235,13 @@ try:
             assert first["review_days"] is None and second["review_days"] is None
             assert "source_snapshot" not in rows[0] and "workflow" not in rows[0]
             # Start a real scheduled retake, preserving the independent prior records.
-            review=ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"][0]
             with database.transaction() as db:
-                db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s", (review["id"],))
+                # Simulated historical times in a disposable database, never
+                # claiming that the test actually waited a day.
+                db.execute("UPDATE classroom_events SET created_at=now()-interval '2 days' WHERE session_id=%s",(sid,))
+                review_id=str(db.execute("SELECT id FROM learner_reviews WHERE session_id=%s AND delay_days=1",(sid,)).fetchone()["id"])
+                db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s", (review_id,))
+            review=next(r for r in ctx.request.get(origin+"/api/family/learners/"+learner+"/progress").json()["reviews"] if r["id"]==review_id)
             retake=ctx.request.post(origin+"/api/family/learners/"+learner+"/reviews/"+review["id"])
             assert retake.status==201,retake.text()
             retake_id=retake.json()["session_id"]
@@ -273,6 +277,77 @@ try:
             if profile.get_attribute("aria-pressed")!="true":
                 profile.click()
             expect(cards).to_have_count(3)
+            assert ret["review_comparisons"]==[]
+            # Complete the existing retake through the real classroom API.
+            # The other original room answered more recently but must not
+            # change this original's same-item baseline.
+            def get_unit(room_id):
+                return next(row["unit_progress"] for row in ctx.request.get(recent_url).json()["rooms"] if row["session_id"]==room_id)
+            def do_event(room, kind, **fields):
+                response=ctx.request.post(origin+"/api/classrooms/"+room["session_id"]+"/events",
+                    data={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":kind,**fields})
+                assert response.status==200,response.text()
+                return response.json()
+            def answer_retake(room,choice):
+                while room["activity"]["kind"]=="reading":
+                    room=do_event(room,"continue")
+                assert room["activity"]["kind"]=="comprehension"
+                room=do_event(room,"picture",choice=choice)
+                assert get_unit(room["session_id"])["review_comparisons"]==[]
+                while room["phase"]!="done":
+                    assert room["activity"]["kind"]=="workbook"
+                    room=do_event(room,"workbook_attempt")
+                return room
+            first_retake=answer_retake(retake.json(),"choice-b")
+            first_observed=get_unit(retake_id)["review_comparisons"]
+            assert len(first_observed)==1
+            observation=first_observed[0]
+            assert observation["original_correct"] and observation["previous_correct"] and not observation["current_correct"]
+            assert observation["previous_is_original"] and observation["spaced"] and observation["elapsed_seconds"]>=172800
+            # The second retake's actual interval is only ten minutes since
+            # the first answer, even though this is its planned day-7 review.
+            with database.transaction() as db:
+                db.execute("UPDATE classroom_events SET created_at=now()-interval '10 minutes' WHERE session_id=%s",(retake_id,))
+                second_id=str(db.execute("SELECT id FROM learner_reviews WHERE session_id=%s AND delay_days=7",(sid,)).fetchone()["id"])
+                db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(second_id,))
+            later=ctx.request.post(origin+"/api/family/learners/"+learner+"/reviews/"+second_id)
+            assert later.status==201,later.text()
+            later_id=later.json()["session_id"]
+            answer_retake(later.json(),"choice-a")
+            later_observed=get_unit(later_id)["review_comparisons"]
+            assert len(later_observed)==1
+            observation=later_observed[0]
+            assert observation["original_correct"] and not observation["previous_correct"] and observation["current_correct"]
+            assert not observation["previous_is_original"] and not observation["spaced"]
+            assert 600<=observation["elapsed_seconds"]<900
+            # Missing/scored-conflicting originals must not produce an
+            # apparent same-item interval. These are disposable fixtures.
+            with database.transaction() as db:
+                db.execute("UPDATE classroom_events SET result='comprehension_unverified' WHERE session_id=%s AND stage='w-understanding'",(sid,))
+            assert get_unit(retake_id)["review_comparisons"]==[]
+            assert get_unit(later_id)["review_comparisons"]==[]
+            with database.transaction() as db:
+                db.execute("UPDATE classroom_events SET result='comprehension_correct' WHERE session_id=%s AND stage='w-understanding'",(sid,))
+                conflict=db.execute("""INSERT INTO classroom_events(session_id,event_id,input,stage,result,created_at)
+                  VALUES (%s,gen_random_uuid(),'{}','w-understanding','comprehension_correct',now()-interval '9 minutes')
+                  RETURNING event_id""",(retake_id,)).fetchone()["event_id"]
+            assert get_unit(later_id)["review_comparisons"]==[]
+            with database.transaction() as db:
+                db.execute("DELETE FROM classroom_events WHERE event_id=%s",(conflict,))
+            assert get_unit(later_id)["review_comparisons"]==later_observed
+            page.reload()
+            page.get_by_role("button",name="学习记录",exact=True).click()
+            if profile.get_attribute("aria-pressed")!="true":
+                profile.click()
+            expect(cards).to_have_count(4)
+            long_card=cards.filter(has_text="计划第 1 天复习")
+            short_card=cards.filter(has_text="计划第 7 天复习")
+            expect(long_card).to_contain_text("相隔满 24 小时")
+            expect(long_card).to_contain_text("原课堂答对 · 本次答错")
+            expect(short_card).to_contain_text("相隔不足 24 小时")
+            expect(short_card).to_contain_text("上一次同题答错 · 本次答对")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            print("PASS original unit actual interval: two real retakes with synthetic 48h/10m times, independent original exclusion, no unfinished/unverified/conflicting comparisons, separate plan vs elapsed and mobile rendering.")
             print("PASS parent unit evidence cards: separate original/retake, correct/other/ungraded/skipped/unanswered, private sibling/family, reload and 390px.")
             print("PASS actual 390px paired-source selection, wrong unit rejection, separate workbook authoring, three ordered exercises including same-page, distinct local hints, reload, individual ungraded/failed outcomes and recovery.")
             browser.close()

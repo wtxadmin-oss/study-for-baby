@@ -1,6 +1,8 @@
 """Read-only, session-specific evidence from the pinned paired unit workflow."""
 from collections import defaultdict
 
+from unit_retention import unit_review_comparisons
+
 
 def summarize_unit(workflow, events):
     """Count distinct planned steps, not event rows or combined attempts.
@@ -76,11 +78,15 @@ def attach_unit_progress(db, fid, learner_id, rooms):
             (learner_id, [source["session_id"] for source in sources])).fetchall():
         by_room[event["session_id"]].append(event)
     by_id = {source["session_id"]: source for source in sources}
+    comparisons = unit_review_comparisons(db, learner_id, [
+        room["session_id"] for room in rooms if room["phase"] == "done"
+        and room["session_id"] in by_id and by_id[room["session_id"]]["review_days"] is not None])
     for room in rooms:
         source = by_id.get(room["session_id"])
         if not source or not source["workflow"]:
             continue
         counts = summarize_unit(source["workflow"], by_room[room["session_id"]])
         room["unit_progress"] = {**counts,
+            "review_comparisons": comparisons.get(room["session_id"], []),
             **{key: source[key] for key in ("series", "edition", "level", "unit_number",
                                              "unit_title", "coverage", "review_days")}}

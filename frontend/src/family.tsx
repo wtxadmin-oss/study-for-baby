@@ -10,7 +10,10 @@ type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
+type UnitReviewComparison={stage:string;original_correct:boolean;previous_correct:boolean;current_correct:boolean;
+  previous_is_original:boolean;previous_at:string;answered_at:string;elapsed_seconds:number;spaced:boolean};
 type UnitProgress={series:string;edition:string;level:string;unit_number:string;unit_title:string;coverage:string;review_days:number|null;
+  review_comparisons?:UnitReviewComparison[];
   reading:{total:number;viewed:number;audio_played:number;audio_skipped:number};
   understanding:{total:number;correct:number;incorrect:number;unverified:number};
   workbook:{total:number;attempted:number;unverified:number;audio_played:number}};
@@ -48,6 +51,16 @@ function UnitProgressCard({unit}:{unit:UnitProgress}) {
         <p>未验证 {workbook.unverified} · 未尝试 {pendingWorkbook}</p></div>
     </div>
     {(reading.audio_played>0||reading.audio_skipped>0||workbook.audio_played>0)&&<p>原音观察：学生用书播放结束 {reading.audio_played} 页、仅跳过 {reading.audio_skipped} 页；练习册播放结束 {workbook.audio_played} 道。</p>}
+    {unit.review_days!==null&&<section className="sfb-unit-interval" aria-label="原书理解题实际复习间隔">
+      <h4>同一道原书理解题 · 实际答题间隔</h4>
+      {!unit.review_comparisons?.length?<p>本次尚无可比较的已结束复习答题证据。</p>:
+        unit.review_comparisons.map(item=><div key={item.stage}>
+          <strong>{item.spaced?'相隔满 24 小时':'相隔不足 24 小时'}</strong>
+          <p>实际间隔 {Math.floor(item.elapsed_seconds/86400)} 天 {Math.floor(item.elapsed_seconds/3600)%24} 小时 {Math.floor(item.elapsed_seconds/60)%60} 分钟</p>
+          <p>{item.previous_is_original?'原课堂':'上一次同题'}{item.previous_correct?'答对':'答错'} · 本次{item.current_correct?'答对':'答错'}</p>
+          <small>同一原课堂、同一发布版本、同一道理解题；不是新情境迁移或掌握评估。</small>
+        </div>)}
+    </section>}
     <small>仅本次固定发布版本的已记录事实。浏览、播放和纸面尝试不代表听懂或掌握。</small>
   </section>;
 }
