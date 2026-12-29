@@ -17,7 +17,10 @@ type Review={id:string;course_id:string;version:number;delay_days:number;due_at:
 type ReviewPage={reviews:Review[];next:string|null};
 type NextReview={review_id:string;title:string;course_id:string;version:number;delay_days:number;due_at:string;
   action:"start"|"resume"|"wait";reason:"unfinished"|"recent_missed"|"scheduled_due"|"long_overdue"|"not_due";focus_count:number};
-type Progress={competencies:Competency[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
+type ReviewInterval={competency_id:string;term:string;spaced_correct:number;spaced_incorrect:number;
+  short_correct:number;short_incorrect:number;spaced_sessions:number;review_sessions:number;
+  latest_seconds:number;latest_correct:boolean;latest_at:string};
+type Progress={competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null};
 
 export function FamilyProvision({editorKey}:{editorKey?:string}) {
@@ -205,6 +208,18 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
             </article>):<p>还没有课堂记录。</p>}
           </section>
           {data&&<section className="sfb-panel">
+              <section aria-label="实际间隔复习证据">
+                <h3>实际间隔复习证据</h3>
+                <p>只比较同一原课堂、同版本、同一道已绑定能力点的计分选择题。以实际答题间隔满 24 小时为界，不以计划第 1/7 天判断；不是掌握或变式迁移评估。</p>
+                {!data.actual_review_intervals?.length&&<p>暂无可比较的同题复习答题证据。</p>}
+                {data.actual_review_intervals?.map(x=><article className="sfb-result" key={x.competency_id}>
+                  <strong>{x.term}</strong>
+                  <p>满 24 小时：答对 {x.spaced_correct} 题次 · 答错 {x.spaced_incorrect} 题次（{x.spaced_sessions} 次课堂）</p>
+                  <p>不足 24 小时：答对 {x.short_correct} 题次 · 答错 {x.short_incorrect} 题次</p>
+                  <p>最近同题答题相隔 {Math.floor(x.latest_seconds/86400)} 天 {Math.floor(x.latest_seconds/3600)%24} 小时 {Math.floor(x.latest_seconds/60)%60} 分钟 · {x.latest_correct?'答对':'答错'}</p>
+                  <small>共 {x.review_sessions} 次有可比较答题的复习课堂；{x.spaced_incorrect>0?'较长间隔仍有错题，建议继续练习。':x.spaced_correct>0?'已有间隔答对记录，仍需不同例子检验。':'目前仅有不足 24 小时的重复答题记录。'}</small>
+                </article>)}
+              </section>
               <h3>跨课程能力记录</h3>{!data.competencies.length&&<p>当前没有绑定能力点的证据。</p>}
               {data.competencies.map(x=><article className="sfb-result" key={x.competency_id+':'+x.review_days}><strong>{x.term}</strong>
                 <p>{x.review_days?'计划第 '+x.review_days+' 天复习':'常规课堂'} · {x.courses.join('、')} · 最近记录 {new Date(x.latest).toLocaleString()}</p>

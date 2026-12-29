@@ -1,5 +1,6 @@
 """Actual mobile-width evidence-priority and pinned adaptive guidance."""
 import os
+from datetime import datetime, timedelta, timezone
 import sys
 import threading
 import time
@@ -112,7 +113,48 @@ try:
         page.goto(origin+"/?mode=family&tab=learning")
         expect(card.get_by_text("按计划进行下一次复习。",exact=True)).to_be_visible()
         assert ctx.request.get(path+"/progress").json()["next_review"]["review_id"]!=recommendation["review_id"]
+        # Actual competency-bound choices and two overdue retakes on the
+        # same day: an eight-day gap and a five-minute gap, not two spaced checks.
+        editor={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}
+        target=next(x for x in ctx.request.get(origin+"/api/studio/knowledge/entries",headers=editor).json()["entries"] if x["kind"]=="competency")
+        template=next(x["draft"] for x in ctx.request.get(origin+"/api/studio/templates",headers=editor).json() if x["course_id"]=="my-colors")
+        template["workflow"]=[{**template["activities"]["picture"],"id":"w-competency","kind":"picture","competency_id":target["id"]}]
+        slug="qa-spaced-browser"
+        preview=ctx.request.post(origin+"/api/studio/preview",headers=editor,
+            data={"course_id":slug,"expected_version":0,"draft":template})
+        assert preview.ok,preview.text()
+        pub=ctx.request.post(origin+"/api/studio/publish",headers=editor,data={"preview_token":preview.json()["preview_token"]})
+        assert pub.ok,pub.text()
+        child=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic intervals","consent":True}).json()["id"]
+        child_path=origin+"/api/family/learners/"+child
+        now=datetime.now(timezone.utc).replace(microsecond=0)-timedelta(minutes=10)
+        def choice(room,value,actual):
+            sid=room["session_id"]
+            posted=ctx.request.post(origin+"/api/classrooms/"+sid+"/events",
+                data={"event_id":str(uuid4()),"activity_id":"w-competency","kind":"picture","choice":value})
+            assert posted.ok and posted.json()["phase"]=="done",posted.text()
+            with database.transaction() as db:
+                db.execute("UPDATE classroom_events SET created_at=%s WHERE session_id=%s",(actual,sid))
+            return sid
+        initial=choice(ctx.request.post(child_path+"/classrooms",data={"course_id":slug}).json(),"blue",now-timedelta(days=8))
+        planned=ctx.request.get(child_path+"/progress").json()
+        assert planned["actual_review_intervals"]==[]
+        with database.transaction() as db:
+            db.execute("UPDATE learner_reviews SET due_at=now()-interval '1 hour' WHERE session_id=%s",(initial,))
+        due=sorted(ctx.request.get(child_path+"/progress").json()["reviews"],key=lambda r:r["delay_days"])
+        choice(ctx.request.post(child_path+"/reviews/"+due[0]["id"]).json(),"red",now)
+        choice(ctx.request.post(child_path+"/reviews/"+due[1]["id"]).json(),"blue",now+timedelta(minutes=5))
+        page.reload()
+        click(page,"Synthetic intervals")
+        panel=page.get_by_role("region",name="实际间隔复习证据")
+        expect(panel.get_by_text("满 24 小时：答对 1 题次 · 答错 0 题次（1 次课堂）",exact=True)).to_be_visible()
+        expect(panel.get_by_text("不足 24 小时：答对 0 题次 · 答错 1 题次",exact=True)).to_be_visible()
+        expect(panel.get_by_text("最近同题答题相隔 0 天 0 小时 5 分钟 · 答错",exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        click(page,"Synthetic adaptive")
+        expect(panel.get_by_text("暂无可比较的同题复习答题证据。",exact=True)).to_be_visible()
         browser.close()
+        print("PASS actual 24-hour versus five-minute same-item evidence and learner isolation.")
         print("PASS 390px evidence-driven due recommendation, no early launch, pinned adaptive focus, independent answer, reload and next review.")
 finally:
     if server is not None:
