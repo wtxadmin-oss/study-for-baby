@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {familyRequest} from './family-api';
+import {UnitSources} from './unit-sources';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
 type Question={page:number;question:string;correct:string;alternate:string;evidence:string};
@@ -64,6 +65,7 @@ export function PrivateReader({onQueued}:{onQueued:()=>Promise<void>}) {
       <button disabled={busy||!file||!rights}>上传授权原书</button>
     </form>
     {!!readers.length&&<label>选择已上传原书<select disabled={busy} value={selected} onChange={e=>setSelected(e.target.value)}>{readers.map(x=><option key={x.id} value={x.id}>{x.title} · {x.page_count} 页</option>)}</select></label>}
+    {!!readers.length&&<UnitSources readers={readers}/>}
     {reader&&<>
       <details><summary>核对原页与提取文字</summary>
         <label>预览页码<input type="number" min={1} max={reader.page_count} value={preview} onChange={e=>setPreview(Math.max(1,Math.min(reader.page_count,Number(e.target.value)||1)))}/></label>

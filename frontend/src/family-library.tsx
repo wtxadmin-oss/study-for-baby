@@ -63,6 +63,7 @@ function TextbookInfo({book}:{book:Textbook}) {
         {publicUrl(resource.demo_url)&&<a href={resource.demo_url} target="_blank" rel="noopener noreferrer">{resource.label}</a>}
         <small>ISBN {resource.isbn} · 登录后确认可访问内容</small>
       </li>)}</ul>
+      {cambridgeOne&&<p className="sfb-alert">出版社公开 PDF 并非同单元配套：学生用书仅含 Unit 1 部分样章；公开练习册样章为 Unit 5，不用于 Unit 1 原版课后练习。<a href="https://www.cambridge.es/en/catalogue/primary/courses/powerup2ed/components" target="_blank" rel="noopener noreferrer">查看官方组件页</a>。</p>}
       <small>两个样章入口来自出版社同一版次，未取得原书或习题正文。上述外部链接会另开标签页；已有未完成课堂时可返回继续，打开链接不计作已学习或完成。</small>
       {publicUrl(book.publisher_resources[0].publisher_index_url)&&<p><a href={book.publisher_resources[0].publisher_index_url} target="_blank" rel="noopener noreferrer">官方完整入口与说明</a></p>}
     </div>}

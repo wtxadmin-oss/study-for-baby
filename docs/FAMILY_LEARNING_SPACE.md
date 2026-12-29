@@ -87,3 +87,35 @@ already-started attempts and their immutable evidence remain accessible.
 A terminal retake without qualifying evidence is displayed in ended review
 history as “已结束 · 未验证,” with its recorded end time rather than a claimed
 completion time. This does not indicate mastery or delete any prior evidence.
+
+### Whole-unit source pairing (T01/T02/T04 source preparation)
+
+The guardian may save a private immutable unit-source manifest using two
+separately uploaded, authorized PDFs: pupil book and optionally activity book.
+The component identity (series, edition, level, role-specific ISBN where
+known), physical PDF page range, optional printed first page and
+guardian-declared coverage are recorded independently. The selected first
+PDF page must contain the unit number and title together; the guardian
+confirms this is the actual unit opening, not a contents page. This is a
+local textual gate, **not** proof of publisher authenticity, complete unit
+coverage, rights, official exercise answers or audio availability.
+
+For Power Up Second Edition Level 1, the known ISBNs are 9781009810029
+(pupil) and 9781009810081 (activity). Cambridge Spain's
+[Components](https://www.cambridge.es/en/catalogue/primary/courses/powerup2ed/components)
+page links public excerpts which are not a matching Unit 1 pair: the pupil
+excerpt starts Unit 1 (printed 6–13, physical PDF 3–10); the workbook excerpt
+is Unit 5 (printed 56–67). Their separately listed Unit 1 digital demos are
+not the public PDFs. No publisher content is downloaded or bundled by this
+feature. The first-edition and wrong-unit sources cannot substitute for the
+second-edition Unit 1 pair.
+
+`family_unit_sources` migration 023 stores immutable family-owned manifests
+with exact reader SHA-256 and a canonical manifest digest. Identical saves
+return the same manifest. Missing workbook is explicit, and a selected
+manifest can verify both bytes independently after a newer upload or after
+recovery. The existing recovery bundle already verifies all family reader
+objects; database backup includes the new table. No external provider calls,
+no child data, and no publishing or scoring are triggered by saving a
+manifest. The original single-PDF authoring flow retains its supplemental
+questions; using the second source in the classroom is a separate next step.

@@ -191,6 +191,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     queue=AuthoringQueue(database)
     from private_reading import install_private_reading
     install_private_reading(router,database,guardian)
+    from family_unit_sources import install_unit_sources
+    install_unit_sources(router,database,guardian)
     from family_caption import install_family_captions
     install_family_captions(router,database,guardian)
     from family_transcript import install_family_transcripts
