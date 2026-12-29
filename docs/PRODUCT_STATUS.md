@@ -56,3 +56,7 @@ The current integration started from dev `3a1d46d`; Windows E: could not be conn
 **Integrated regression:** 108 backend tests using a disposable PostgreSQL 17.12 instance, 15 backup/restore tests, 7 frontend audio/vision controller tests, required vision-assets production build, and five 390px browser scenarios passed (private PDF unit, family authoring, review recovery, media analysis, audio handoff). Final source-lane UX change was retested with production build plus private PDF and family authoring browser scenarios. Compose YAML parsed and private database/loopback binding/volumes inspected; Docker is unavailable in this environment, so actual compose build/HTTPS remains unverified. No live external provider or real child used in these new tests.
 
 Follow-up integration: 110 backend tests, 15 recovery tests, 7 frontend controller tests, required-vision production build and private unit browser regression all passed after the hosted gate/quota change. The E-drive original backup restored 20 asset files, one existing classroom and two events; migration 021 and Windows build succeeded. FFmpeg 9.1 verified and six Windows media checks passed. No new ordinary API or hosted service has been enabled.
+
+### 2026-12-29: 原素材进入课堂
+
+公网 Render 托管暂缓（无需注册账号），继续独立本地和合成数据测试。T01/T02/T04 新增家庭上传原视频、音频、图片直接进入已认证的课堂：家长授权 → 原文件 SHA-256 固定 → 队列编课与审核 → 原素材播放/显示 → 独立补充练习 → 持久化观察。旧版本无需迁移和重编。语义转录、自动视频内容分析与自动出题仍未完成；素材播放结束不是听懂或掌握证据。T06 上一轮统一了 Momo 播放、练习朗读、录音许可交接。真实手机设备和可选外部语音模型验收仍待完成。

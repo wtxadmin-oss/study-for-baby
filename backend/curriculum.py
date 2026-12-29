@@ -68,11 +68,13 @@ VisionTarget = Literal["ball", "book", "cup", "bottle", "teddy-bear"]
 
 class WorkflowStep(Activity):
     id: WorkflowID
-    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening", "reading", "comprehension", "exercise"]
+    kind: Literal["demo", "picture", "letter", "speaking", "vision", "listening", "reading", "comprehension", "exercise", "media"]
     reader_id: Literal["i-like-to-read", "family-pdf"] | None = None
     reader_page: int | None = Field(default=None,ge=1,le=40)
     reader_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     reader_text: str | None = Field(default=None,min_length=1,max_length=1800)
+    media_kind: Literal["image","audio","video"] | None = None
+    media_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     review_source_step: WorkflowID | None = None
     teacher_note: Label | None = None
     target: VisionTarget | None = None
@@ -101,6 +103,11 @@ class WorkflowStep(Activity):
                 raise ValueError("Private reading requires verified local page text.")
         elif self.reader_id or self.reader_page or self.reader_sha or self.reader_text:
             raise ValueError("Only reading activities can reference an original page.")
+        if self.kind=="media":
+            if not self.media_kind or not self.media_sha or self.asset_id or self.audio_asset_id or self.competency_id:
+                raise ValueError("Family media requires an exact private source and no scored competency.")
+        elif self.media_kind or self.media_sha:
+            raise ValueError("Only media activities reference family media.")
         if self.review_source_step and self.kind not in {"comprehension","exercise"}:
             raise ValueError("Only original-reader questions can have a source review.")
         scored = self.kind in {"picture", "letter", "vision", "listening", "comprehension", "exercise"}
@@ -136,6 +143,9 @@ class Draft(BaseModel):
     @model_validator(mode="after")
     def validate_templates(self):
         if self.workflow is not None:
+            media=[s for s in self.workflow if s.kind=="media"]
+            if media and (len(media)!=1 or self.workflow[0]!=media[0] or any(s.kind=="reading" for s in self.workflow)):
+                raise ValueError("Family media must be the single first observation before supplemental practice.")
             # Preserve the existing general workflow ceiling. Only a complete
             # contiguous private reading unit may exceed it.
             private=[s for s in self.workflow if s.reader_id=="family-pdf"]
@@ -278,6 +288,8 @@ def activity_view(draft, phase):
 
 def validate_course_template(course_id, draft):
     # Only legacy My Toys owns a camera template. Any other valid ID can publish a picture snapshot.
+    if any(step.kind=="media" for step in draft.workflow or []) and not course_id.startswith("family-"):
+        raise HTTPException(422,"Private media is restricted to a family course.")
     if (course_id != "my-toys") != (draft.flow == "picture"):
         raise HTTPException(422, "The requested template does not belong to this course.")
 

@@ -1,11 +1,12 @@
 """Private guardian resource library. Files are never exposed via static URLs or model calls."""
 import os
+from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 import wave
 
-from fastapi import Depends, File, HTTPException, Response, UploadFile
+from fastapi import Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 
 from assets import inspect_material
@@ -30,6 +31,58 @@ def object_path(family_id: UUID, asset_id: UUID):
         raise HTTPException(503, "Invalid private family media directory.")
     return path
 
+
+def checked_media(family_id, row, expected_sha=None):
+    """An uploaded UUID never changes content through the app. Check bytes
+    against the pinned digest even after a filesystem restore."""
+    path=object_path(family_id,row["id"])
+    try:
+        if not path.is_file() or not 0<row["size"]<=MAX_BYTES or path.stat().st_size!=row["size"]:
+            raise HTTPException(409,"Original family media unavailable.")
+        checksum=sha256()
+        total=0
+        with path.open("rb") as f:
+            while chunk:=f.read(1024*1024):
+                total+=len(chunk)
+                if total>MAX_BYTES:
+                    raise HTTPException(409,"Original family media unavailable.")
+                checksum.update(chunk)
+        if total!=row["size"]:
+            raise HTTPException(409,"Original family media unavailable.")
+        digest=checksum.hexdigest()
+    except OSError as exc:
+        raise HTTPException(409,"Original family media unavailable.") from exc
+    if expected_sha is not None and expected_sha!=digest:
+        raise HTTPException(409,"Original family media revision unavailable.")
+    return path,digest
+
+
+def install_classroom_media(app,database,cookie_name):
+    @app.get("/api/classrooms/{sid}/source-media")
+    def classroom_media(sid:UUID,request:Request):
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        activity=room.get("activity") or {}
+        if activity.get("kind")!="media":
+            raise HTTPException(404,"No media in the current activity.")
+        with database.transaction() as db:
+            owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
+                JOIN classrooms c USING(course_id,version) JOIN learners l ON l.id=c.learner_id
+                WHERE c.session_id=%s AND l.family_id=f.family_id""",(sid,)).fetchone()
+            if not owner:
+                raise HTTPException(404,"Media not available for this classroom.")
+            source=owner["source_snapshot"]
+            if (source.get("source_kind")!="private-media" or source.get("media_sha")!=activity.get("media_sha")
+                    or source.get("media_owner")!=str(owner["family_id"])):
+                raise HTTPException(404,"Media not available for this classroom.")
+            row=db.execute(f"SELECT {COLUMNS} FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                           (UUID(source["media_id"]),owner["family_id"])).fetchone()
+            if not row or row["mime"]!=source.get("mime") or row["size"]!=source.get("size"):
+                raise HTTPException(409,"Original family media unavailable.")
+            if row["mime"].split("/")[0]!=activity.get("media_kind"):
+                raise HTTPException(404,"Media type does not match this activity.")
+            path,_=checked_media(owner["family_id"],row,source["media_sha"])
+        return FileResponse(path,media_type=row["mime"],content_disposition_type="inline",
+                            headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
 
 def valid_mp4(source, size):
     """Validate top-level ISO-BMFF boxes, not just a filename or declared Content-Type."""

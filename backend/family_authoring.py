@@ -33,11 +33,14 @@ class FamilyBrief(BaseModel):
     target: Target
     topic_index: int | None=Field(default=None,ge=0,le=100)
     mode: Literal["ai","template"]="ai"
+    include_media: bool=False
 
     @model_validator(mode="after")
     def one_source(self):
         if bool(self.book_id)==bool(self.media_id) or (self.media_id and self.topic_index is not None):
             raise ValueError("Select exactly one family source.")
+        if self.include_media and not self.media_id:
+            raise ValueError("Original media requires an owned upload.")
         return self
 
 
@@ -166,10 +169,15 @@ def prepare_family(request: dict) -> dict:
                 step["feedback_other"]="Let's look again."
             workflow.append(step)
         document["workflow"]=workflow
+    if source.get("media_sha"):
+        # This is observation of the actual authorized upload, followed by
+        # independent supplementary practice, not a semantic transcription.
+        document["workflow"].insert(0,{"id":"w-original-media","kind":"media","prompt":"Let's look at or listen to your material.",
+            "media_kind":source["mime"].split("/")[0],"media_sha":source["media_sha"],"teacher_action":"show"})
     draft=Draft.model_validate(document)
     validate_course_template(request["course_id"],draft)
     from family_narration import prepare_narration
-    prompts={step.prompt for step in draft.workflow or []}
+    prompts={step.prompt for step in draft.workflow or [] if step.kind!="media"}
     voice_ready=sum(prepare_narration(prompt) for prompt in prompts)
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":target,
             "mode":request.get("mode","ai"),
@@ -209,8 +217,14 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                     if body.target not in {goal["id"] for goal in choices}:
                         raise HTTPException(422,"The selected goal is not supported for this syllabus unit.")
             else:
-                media=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s",(body.media_id,fid)).fetchone()
+                media=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",(body.media_id,fid)).fetchone()
                 source=media_snapshot(media) if media else None
+                if media and body.include_media:
+                    from family_media import checked_media
+                    _,digest=checked_media(fid,media)
+                    source.update(media_sha=digest,media_owner=str(fid),
+                        summary="Guardian-authorized original media followed by supplemental practice; no semantic analysis.")
+                    source["sha256"]=sha256(json.dumps({k:v for k,v in source.items() if k!="sha256"},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         if source is None:
             raise HTTPException(404,"Family source not found.")
         if (body.target in PHONICS_GROUPS or body.target=="full-reading") and body.topic_index is None:
@@ -257,6 +271,20 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
             course_id=job["request"]["course_id"]
             draft=Draft.model_validate(job["result"]["draft"])
             validate_course_template(course_id,draft)
+            source=job["request"]["source"]
+            step=draft.workflow[0] if draft.workflow and draft.workflow[0].kind=="media" else None
+            if bool(step)!=bool(source.get("media_sha")):
+                raise HTTPException(409,"Media source binding is unavailable.")
+            if source.get("media_sha"):
+                from family_media import checked_media
+                if (step.media_sha!=source["media_sha"] or source.get("media_owner")!=str(fid)
+                        or step.media_kind!=source["mime"].split("/")[0]):
+                    raise HTTPException(409,"Media source binding is unavailable.")
+                media=db.execute("SELECT * FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                    (UUID(source["media_id"]),fid)).fetchone()
+                if not media or media["mime"]!=source["mime"] or media["size"]!=source["size"]:
+                    raise HTTPException(409,"Original family media unavailable.")
+                checked_media(fid,media,source["media_sha"])
             database._insert_version(db,course_id,1,draft.activities["picture"].prompt,
                 draft.timeout_seconds,draft.flow,draft,"family")
             return db.execute("""INSERT INTO family_courses(family_id,course_id,version,job_id,source_snapshot)

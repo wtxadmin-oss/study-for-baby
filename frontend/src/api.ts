@@ -6,13 +6,13 @@ export type Course = Omit<CourseSummary,'title'> & {title?: string; customized?:
 export type Option = {id: string; label: string; asset_id: string};
 export type TeacherAction = "wave"|"show"|"listen"|"celebrate";
 export type VisionTarget = "ball" | "book" | "cup" | "bottle" | "teddy-bear";
-export type Activity = {teacher_action?: TeacherAction|null;id: Phase; kind?: WorkflowKind; target?: VisionTarget | null; prompt: string | null; options: Option[]; asset_id?: string | null; audio_asset_id?: string | null; reader_id?:string|null;reader_page?:number|null;teacher_note?:string|null;reader_sha?:string|null;reader_text?:string|null};
+export type Activity = {teacher_action?: TeacherAction|null;id: Phase; kind?: WorkflowKind; target?: VisionTarget | null; prompt: string | null; options: Option[]; asset_id?: string | null; audio_asset_id?: string | null; reader_id?:string|null;reader_page?:number|null;teacher_note?:string|null;reader_sha?:string|null;reader_text?:string|null;media_kind?:"image"|"audio"|"video"|null;media_sha?:string|null};
 export type SourceReview = {question_id:string;page:number;reader_sha:string;reader_text:string};
 export type Classroom = {session_id: string; course: Course; phase: Phase; result: string | null; feedback?: string | null; evidence?: Evidence[]; activity?: Activity | null; source_review?:SourceReview};
-export type Attempt = {event_id: string; activity_id?: Phase; step_id?: string; kind: 'audio_played' | 'audio_fallback' | 'listening' | 'continue' | 'transfer' | 'vision' | 'picture' | 'camera_unavailable' | 'timeout' | 'practice_done' | 'practice_skip'; choice?: string; confidence?: number; source?: 'local'|'cloud'};
+export type Attempt = {event_id: string; activity_id?: Phase; step_id?: string; kind: 'audio_played' | 'audio_fallback' | 'listening' | 'continue' | 'transfer' | 'vision' | 'picture' | 'camera_unavailable' | 'timeout' | 'practice_done' | 'practice_skip' | 'media_skip'; choice?: string; confidence?: number; source?: 'local'|'cloud'};
 export type DraftActivity = Omit<Activity,'id'> & {correct_option_id?: string | null};
 export type PictureStage = 'listening'|'demo'|'picture'|'transfer';
-export type WorkflowKind = 'demo'|'picture'|'letter'|'speaking'|'vision'|'listening'|'reading'|'comprehension'|'exercise';
+export type WorkflowKind = 'demo'|'picture'|'letter'|'speaking'|'vision'|'listening'|'reading'|'comprehension'|'exercise'|'media';
 export type WorkflowStep = DraftActivity & {id: `w-${string}`; kind: WorkflowKind; target?: VisionTarget|null; competency_id?: string|null;
   review_source_step?:string|null; on_correct?: Phase|null; on_other?: Phase|null; on_skip?: Phase|null;
   feedback_correct?: string|null; feedback_other?: string|null; feedback_skip?: string|null; feedback_completed?: string|null;

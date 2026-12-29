@@ -268,3 +268,69 @@ def test_qwen_search_uses_metadata_and_publisher_allowlist(monkeypatch):
     monkeypatch.setattr(knowledge_web,"_request",request)
     rows=knowledge_web.search_web("Cambridge Power Up")
     assert [r["url"] for r in rows]==["https://www.cambridge.org/official"]
+
+
+def test_authorized_media_classroom_pins_original_and_uses_observation(database,monkeypatch,tmp_path):
+    from hashlib import sha256
+    from analytics import classify
+    from family_media import object_path
+    from test_family_media import wav
+    from family import COOKIE,digest
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(tmp_path))
+    monkeypatch.setattr(ai_draft,"_configuration",lambda:None)
+    import family_narration
+    monkeypatch.setattr(family_narration,"prepare_narration",lambda text:False)
+    a,b=guardian_client(database),guardian_client(database)
+    data=wav()
+    row=a.post("/api/family/library/media",files={"file":("own.wav",data,"audio/wav")}).json()
+    route="/api/family/authoring-jobs"
+    body={"request_id":str(uuid4()),"media_id":row["id"],"target":"book","mode":"template","include_media":True}
+    assert b.post(route,json=body).status_code==404
+    assert a.post(route,json={**body,"media_id":None,"book_id":str(uuid4())}).status_code==422
+    queued=a.post(route,json=body)
+    assert queued.status_code==202,queued.text
+    queue=AuthoringQueue(database);job=queue.claim(allow_model=False)
+    result=prepare_family(job["request"])
+    assert result["draft"]["workflow"][0]["kind"]=="media"
+    assert result["draft"]["workflow"][0]["media_sha"]==sha256(data).hexdigest()
+    assert result["draft"]["workflow"][0]["competency_id"] is None
+    queue.succeed(job,result,[])
+    with database.transaction() as db:
+        fid=db.execute("SELECT family_id FROM family_sessions WHERE token_hash=%s",(digest(a.cookies.get(COOKIE)),)).fetchone()["family_id"]
+    from uuid import UUID
+    path=object_path(fid,UUID(row["id"]))
+    wrong=data[:-1]+bytes([data[-1]^1])
+    path.write_bytes(wrong)
+    assert a.post(route+"/"+body["request_id"]+"/approve").status_code==409
+    path.write_bytes(data)
+    approved=a.post(route+"/"+body["request_id"]+"/approve")
+    assert approved.status_code==200,approved.text
+    course=approved.json()["course_id"]
+    learner=a.post("/api/family/learners",json={"label":"Test media learner","consent":True}).json()["id"]
+    start=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":course})
+    assert start.status_code==201,start.text
+    room=start.json()
+    url="/api/classrooms/"+room["session_id"]
+    assert room["activity"]["kind"]=="media" and room["evidence"]==[]
+    assert b.get(url+"/source-media").status_code==404
+    response=a.get(url+"/source-media",headers={"Range":"bytes=0-7"})
+    assert response.status_code==206 and response.content==data[:8]
+    assert "no-store" in response.headers["cache-control"]
+    path.write_bytes(wrong)
+    assert a.get(url+"/source-media").status_code==409
+    path.write_bytes(data)
+    assert a.get(url+"/source-media").content==data
+    payload={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":"continue"}
+    assert a.post(url+"/events",json={**payload,"kind":"picture","choice":"target"}).status_code==409
+    commit=a.post(url+"/events",json=payload);assert commit.status_code==200,commit.text
+    assert commit.json()["evidence"]==[{"stage":"w-original-media","result":"media_viewed"}]
+    assert a.post(url+"/events",json=payload).json()==commit.json()
+    assert classify("media_viewed")=="observation" and classify("media_unavailable")=="unverified"
+    assert a.get(url+"/source-media").status_code==404
+    # Delete is still the guardian's right; pinned course may skip, not swap to a new upload.
+    assert a.delete("/api/family/library/media/"+row["id"]).status_code==204
+    next_room=a.post(f"/api/family/learners/{learner}/classrooms",json={"course_id":course}).json()
+    next_url="/api/classrooms/"+next_room["session_id"]
+    assert a.get(next_url+"/source-media").status_code==409
+    skipped=a.post(next_url+"/events",json={"event_id":str(uuid4()),"activity_id":next_room["phase"],"kind":"media_skip"})
+    assert skipped.status_code==200 and skipped.json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]

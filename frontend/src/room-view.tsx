@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {Classroom,SourceReview} from './api';
 import {Asset} from './toys';
 
@@ -95,6 +95,56 @@ export function ReaderSourceReview({room,source,onSpeak,onClose}:{
     </figure>
     <div className="actions"><button className="secondary" disabled={state!=='ready'} onClick={onSpeak}>听 Momo 读这一页</button>
       <button onClick={onClose}>返回课堂（不计分）</button></div>
+  </section>;
+}
+
+/** Play the original family upload, not a model-generated replacement.
+ * Loading/ending media is an observation only, never proof of understanding.
+ */
+export function OriginalMedia({room,busy,onStopPlayback,onContinue,onSkip}:{
+  room:Classroom;busy:boolean;onStopPlayback:()=>void;onContinue:()=>void;onSkip:()=>void
+}){
+  const [attempt,setAttempt]=useState(0);
+  const [state,setState]=useState<'loading'|'ready'|'complete'|'failed'>('loading');
+  const player=useRef<HTMLMediaElement|null>(null);
+  const source='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-media?retry='+attempt;
+  const kind=room.activity?.media_kind;
+  useEffect(()=>{
+    const media=player.current;
+    const pause=()=>media?.pause();
+    const hidden=()=>{if(document.hidden)pause();};
+    document.addEventListener('visibilitychange',hidden);
+    window.addEventListener('pagehide',pause);
+    return ()=>{
+      document.removeEventListener('visibilitychange',hidden);
+      window.removeEventListener('pagehide',pause);
+      if(media){media.pause();media.removeAttribute('src');media.load();}
+    };
+  },[attempt]);
+  const fail=()=>setState('failed');
+  const playing=()=>{
+    onStopPlayback();
+    if(document.hidden){player.current?.pause();return;}
+    setState('ready');
+  };
+  const ended=()=>{if(!document.hidden&&player.current?.ended)setState('complete');};
+  const loaded=()=>setState(old=>old==='loading'?'ready':old);
+  const props={controls:true,preload:'metadata',src:source,onPlay:playing,onEnded:ended,onError:fail,
+    onLoadedMetadata:loaded,style:{width:'100%',maxHeight:'55vh'},'aria-label':'家庭原素材'};
+  return <section aria-label="原素材共学" className="studio-current">
+    <h2>和 Momo 看原素材</h2>
+    <p>先看或听家长选好的内容，之后再做对应的补充练习。素材不会发给模型。</p>
+    {kind==='video'?<video key={attempt} ref={node=>{player.current=node;}} {...props} playsInline/>:
+      kind==='audio'?<audio key={attempt} ref={node=>{player.current=node;}} {...props}/>:
+      kind==='image'?<img key={attempt} src={source} alt="家庭原素材" style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}
+        onLoad={e=>e.currentTarget.naturalWidth>0?setState('complete'):fail()} onError={fail}/>:<p>素材类型不可用。</p>}
+    {state==='loading'&&<p role="status">正在加载原素材…</p>}
+    {state==='ready'&&<p>播放到结束后再继续。</p>}
+    {state==='failed'&&<div role="alert">原素材暂不可用，可重试或跳过，不会记录为已观看。
+      <button type="button" className="secondary" onClick={()=>{setState('loading');setAttempt(n=>n+1);}}>重试加载原素材</button></div>}
+    {state==='complete'&&<p role="status">原素材已显示或播放到结束。还不能判断是否理解。</p>}
+    <div className="actions"><button disabled={busy||state!=='complete'} onClick={()=>{player.current?.pause();onContinue();}}>看完了，继续练习</button>
+      <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>跳过原素材（未验证）</button></div>
   </section>;
 }
 

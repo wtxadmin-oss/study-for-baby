@@ -14,7 +14,7 @@ class Attempt(BaseModel):
     step_id: Literal["S04"] | None = None
     activity_id: ActivityID | WorkflowID | None = None
     kind: Literal["vision", "picture", "camera_unavailable", "timeout", "continue", "transfer",
-                  "audio_played", "audio_fallback", "listening", "practice_done", "practice_skip"]
+                  "audio_played", "audio_fallback", "listening", "practice_done", "practice_skip", "media_skip"]
     choice: OptionID | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
     source: Literal["local","cloud"] | None = None
@@ -58,6 +58,9 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                 elif step.kind == "demo" and event.kind == "continue":
                     _no_answer(event)
                     result = "demo_viewed"
+                elif step.kind == "media" and event.kind in {"continue","media_skip"}:
+                    _no_answer(event)
+                    result="media_viewed" if event.kind=="continue" else "media_unavailable"
                 elif step.kind == "reading" and event.kind == "continue":
                     _no_answer(event)
                     result="reading_viewed"

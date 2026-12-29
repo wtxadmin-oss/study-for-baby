@@ -15,7 +15,7 @@ import {TeacherShell} from './teacher-shell';
 import {SpeechPanel,VisionAssist} from './media-runtime';
 import {classifyVisionFrame, isVisionTarget, visionTargets} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
-import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview} from './room-view';
+import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia} from './room-view';
 import {isListeningChoice} from './room-view';
 import {classroomAudioUrl} from './room-view';
 import './style.css';
@@ -71,7 +71,7 @@ const captions: Record<string,string> = {
 function Takeaways({room}: {room: Classroom}) {
   const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
   if(workflowEvidence.length){
-    const description:Record<string,string>={reading_viewed:'已跟读原书这一页（观察记录）',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    const description:Record<string,string>={reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
     return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       <p>单次表现不代表长期掌握。</p></section>;
@@ -315,7 +315,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   }
 
   function speak(){
-    if(!room||!displayedPrompt||micActive.current||document.hidden||sending.current)return;
+    if(!room||!displayedPrompt||room.activity?.kind==='media'||micActive.current||document.hidden||sending.current)return;
     stopPlayback();const operation=audioOperation.current;
     const asset=room.activity?.audio_asset_id;
     const familyCourse=room.course.course_id.startsWith('family-');
@@ -343,6 +343,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
       if(live&&operation===audioOperation.current&&room&&(pending||room.course.course_id.startsWith('family-'))&&
         room.phase!=='done'&&displayedPrompt&&!document.hidden)speak();
     };
+    if(room?.activity?.kind==='media'){stopPlayback();return;}
     if(pending){
       // While the parent-created room arrives, Momo finishes the same
       // element's short greeting. If the next clip is refused, show replay.
@@ -457,7 +458,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
             onSpeak={()=>{stopPlayback();void teacherAudio.local(sourceReview.reader_text);}}
             onClose={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(null);}}/></>:<>
         <div className="class-instruction"><TeacherAvatar action={room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy?'idle':cue,micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
-        {displayedPrompt && (room.phase !== 'done' || !full) && <>
+        {displayedPrompt && room.activity?.kind!=='media' && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
           <button className="secondary" disabled={micBusy||busy} onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
         </>}
@@ -467,7 +468,9 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
           <p>{room.feedback||'我们一起看看刚才的原书依据。'}</p>
           <button disabled={busy} className="secondary" onClick={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(reviewIdentity);}}>和 Momo 回看原书第 {sourceReview.page} 页</button>
         </div>}
-        <StageVisual room={room} onReaderReady={setReadyReaderPage}/>
+        {room.activity?.kind==='media'&&!pending.current?<OriginalMedia key={room.session_id+':'+room.phase}
+          room={room} busy={busy} onStopPlayback={()=>stopPlayback()} onContinue={()=>record('continue')} onSkip={()=>record('media_skip')}/>:
+          <StageVisual room={room} onReaderReady={setReadyReaderPage}/>}
         {caption && <p className={'class-feedback'+(/uncertain|timeout|unavailable|other/.test(room.result ?? '') ? ' is-uncertain' : '')} role="status">{caption}</p>}
         {isListening(room) && !pending.current && <>
           <p>{!isListeningChoice(room) ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>
