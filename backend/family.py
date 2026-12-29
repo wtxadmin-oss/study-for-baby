@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from analytics import classify
+from analytics import classify, scored_completion
 
 COOKIE = "sfb_guardian"
 REVIEW_PAGE_SIZE = 20
@@ -149,7 +149,8 @@ def install_family(app, database, require_editor, pilot):
     def recent_rooms(learner_id:UUID,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             owned(db,fid,learner_id)
-            return {"rooms":db.execute("""SELECT c.session_id,c.course_id,c.version,c.phase,
+            return {"rooms":db.execute(f"""SELECT c.session_id,c.course_id,c.version,c.phase,
+                {scored_completion("c")} AS scored_completion,
                 coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
                 c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
                 WHERE c.learner_id=%s ORDER BY c.started_at DESC LIMIT 20""",(learner_id,)).fetchall()}
@@ -217,12 +218,12 @@ def install_family(app, database, require_editor, pilot):
         return room
 
     def ensure_reviews(db,learner_id):
-        db.execute("""INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at)
+        db.execute(f"""INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at)
                 SELECT gen_random_uuid(),c.learner_id,c.session_id,d.delay,
                     coalesce((SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=c.session_id), c.started_at)
                     + make_interval(days=>d.delay)
                 FROM classrooms c CROSS JOIN (VALUES (1),(7)) d(delay)
-                WHERE c.learner_id=%s AND c.phase='done' AND NOT EXISTS
+                WHERE c.learner_id=%s AND {scored_completion('c')} AND NOT EXISTS
                     (SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
                 ON CONFLICT(session_id,delay_days) DO NOTHING""",(learner_id,))
 
@@ -231,7 +232,9 @@ def install_family(app, database, require_editor, pilot):
         # consume the actionable page. Due dates plus UUIDs make a stable
         # keyset cursor even when one of those rows completes between requests.
         params=[learner_id]
-        where="retake.phase='done'" if completed else "retake.phase IS DISTINCT FROM 'done'"
+        where="retake.phase='done'" if completed else (
+            f"retake.phase IS DISTINCT FROM 'done' AND "
+            f"(r.retake_session_id IS NOT NULL OR {scored_completion('c')})")
         direction="DESC" if completed else "ASC"
         if after is not None:
             cursor=db.execute("SELECT due_at,id FROM learner_reviews WHERE id=%s AND learner_id=%s",
@@ -246,8 +249,12 @@ def install_family(app, database, require_editor, pilot):
                 retake.started_at AS started_at,
                 CASE WHEN retake.phase='done' THEN
                     (SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=retake.session_id)
+                END AS ended_at,
+                CASE WHEN {scored_completion('retake')} THEN
+                    (SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=retake.session_id)
                 END AS completed_at,
-                r.due_at<=now() AS due,CASE WHEN retake.phase='done' THEN 'completed'
+                r.due_at<=now() AS due,CASE WHEN {scored_completion('retake')} THEN 'completed'
+                WHEN retake.phase='done' THEN 'ended_unverified'
                 WHEN r.retake_session_id IS NOT NULL THEN 'started' ELSE 'pending' END AS status
                 FROM learner_reviews r JOIN classrooms c ON c.session_id=r.session_id
                 LEFT JOIN classrooms retake ON retake.session_id=r.retake_session_id

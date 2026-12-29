@@ -14,6 +14,23 @@ def classify(result):
             "observation" if result in OBSERVATION else "unverified")
 
 
+def scored_completion(room_alias):
+    """SQL predicate for terminal rooms with usable scored evidence.
+
+    Aliases are internal query constants, never request input. Keep the
+    result vocabulary aligned with classify(), including scored wrong answers.
+    Source-dependent legacy endings cannot establish a completed review.
+    """
+    if room_alias not in {"c","retake"}:
+        raise ValueError("Unknown classroom alias")
+    valid=",".join("'"+value+"'" for value in sorted(CORRECT | INCORRECT))
+    return f"""({room_alias}.phase='done'
+        AND COALESCE({room_alias}.result,'')<>'caption_unverified'
+        AND EXISTS(SELECT 1 FROM classroom_events scored
+            WHERE scored.session_id={room_alias}.session_id
+              AND scored.stage IS NOT NULL AND scored.result IN ({valid})))"""
+
+
 def summarize(rows):
     grouped=defaultdict(lambda:{"correct":0,"incorrect":0,"unverified":0,"observation":0})
     for row in rows:

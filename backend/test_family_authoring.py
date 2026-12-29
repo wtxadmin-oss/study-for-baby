@@ -334,3 +334,20 @@ def test_authorized_media_classroom_pins_original_and_uses_observation(database,
     assert a.get(next_url+"/source-media").status_code==409
     skipped=a.post(next_url+"/events",json={"event_id":str(uuid4()),"activity_id":next_room["phase"],"kind":"media_skip"})
     assert skipped.status_code==200 and skipped.json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
+    # Optional media followed by genuinely independent supplemental practice
+    # still produces review tasks, even when all scored answers were wrong.
+    current=skipped.json()
+    while current["phase"]!="done":
+        step=next(w for w in result["draft"]["workflow"] if w["id"]==current["phase"])
+        body={"event_id":str(uuid4()),"activity_id":current["phase"]}
+        if step["kind"] in {"picture","letter"}:
+            body.update(kind="picture",choice=next(o["id"] for o in step["options"] if o["id"]!=step["correct_option_id"]))
+        else:
+            body["kind"]="continue" if step["kind"]=="demo" else "practice_skip"
+        advanced=a.post(next_url+"/events",json=body)
+        assert advanced.status_code==200,advanced.text
+        current=advanced.json()
+    assert any(classify(e["result"])=="incorrect" for e in current["evidence"])
+    assert not any(classify(e["result"])=="correct" for e in current["evidence"])
+    progress=a.get(f"/api/family/learners/{learner}/progress").json()
+    assert len(progress["reviews"])==2

@@ -145,7 +145,12 @@ try:
             # bytes finishes unverified instead of presenting any answer.
             learner=ctx.request.get(origin+"/api/family/learners").json()["learners"][0]["id"]
             course=room["course"]["course_id"]
-            new_room=ctx.request.post(origin+f"/api/family/learners/{learner}/classrooms",data={"course_id":course}).json()
+            path=origin+f"/api/family/learners/{learner}"
+            due=ctx.request.get(path+"/progress").json()["reviews"][0]["id"]
+            with db.transaction() as conn:
+                conn.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(due,))
+            new_room=ctx.request.post(path+"/reviews/"+due).json()
+            assert new_room["course"]["course_id"]==course
             original=next(p for p in media.rglob("*") if p.is_file());held=tmp/"held";original.rename(held)
             try:
                 page.goto(origin+"/?mode=family")
@@ -159,7 +164,13 @@ try:
                 skipped=ctx.request.get(origin+"/api/classrooms/"+new_room["session_id"]).json()
                 assert skipped["phase"]=="done" and skipped["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
                 expect(page.get_by_role("button",name="选择blue")).to_have_count(0)
-                assert not ctx.request.get(origin+f"/api/family/learners/{learner}/progress").json()["competencies"]
+                progress=ctx.request.get(path+"/progress").json()
+                assert not progress["competencies"]
+                assert len(progress["reviews"])==1 and progress["completed_reviews"][0]["status"]=="ended_unverified"
+                page.goto(origin+"/?mode=family&tab=learning")
+                page.get_by_text("已结束复习记录",exact=True).click()
+                expect(page.get_by_text("计划第 1 天复习 · 已结束 · 未验证",exact=True)).to_be_visible()
+                expect(page.get_by_text("不计为已完成复习",exact=False)).to_be_visible()
             finally:
                 held.rename(original)
             browser.close()

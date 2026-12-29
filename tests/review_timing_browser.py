@@ -61,7 +61,7 @@ try:
         expect(page.get_by_text("计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。",exact=True)).to_be_visible()
         expect(page.get_by_role("button",name="开始复习",exact=True)).to_be_visible()
         expect(page.get_by_role("button",name="继续复习",exact=True)).to_be_visible()
-        page.get_by_text("已完成复习记录",exact=True).click()
+        page.get_by_text("已结束复习记录",exact=True).click()
         def check(row):
             plan=page.evaluate("(date)=>new Date(date).toLocaleString()",row["due_at"])
             actual=page.evaluate("(date)=>new Date(date).toLocaleString()",row["completed_at"])

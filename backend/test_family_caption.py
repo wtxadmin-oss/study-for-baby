@@ -143,6 +143,44 @@ def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch
     assert skipped.json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
     assert a.post(skip_url+"/events",json=attempt).json()==skipped.json()
     assert a.post(skip_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-caption-check","kind":"picture","choice":"choice-a"}).status_code==409
+    # Only the original with real scored answers produces review slots.
+    path=f"/api/family/learners/{learner}"
+    progress=a.get(path+"/progress").json()
+    assert len(progress["reviews"])==2
+    with database.transaction() as db:
+        assert db.execute("SELECT count(*) AS n FROM learner_reviews WHERE session_id=%s",
+                          (skip["session_id"],)).fetchone()["n"]==0
+        # Previously scheduled but never-started tasks remain stored; they are
+        # no longer actionable through either the list or a stale direct URL.
+        stale_review=str(uuid4())
+        db.execute("INSERT INTO learner_reviews(id,learner_id,session_id,delay_days,due_at) VALUES (%s,%s,%s,1,now())",
+                   (stale_review,learner,skip["session_id"]))
+        due=progress["reviews"][0]["id"]
+        db.execute("UPDATE learner_reviews SET due_at=now() WHERE id=%s",(due,))
+    assert a.post(path+"/reviews/"+stale_review).status_code==409
+    assert len(a.get(path+"/reviews").json()["reviews"])==2
+    retake=a.post(path+"/reviews/"+due)
+    assert retake.status_code==201,retake.text
+    retry=retake.json()
+    assert retry["course"]["version"]==room["course"]["version"]
+    retry_url="/api/classrooms/"+retry["session_id"]
+    assert a.post(retry_url+"/events",json={"event_id":str(uuid4()),"activity_id":retry["phase"],
+                  "kind":"media_skip"}).json()["phase"]=="done"
+    progress=a.get(path+"/progress").json()
+    assert len(progress["reviews"])==1
+    retained=progress["completed_reviews"]
+    assert len(retained)==1 and retained[0]["id"]==due
+    assert retained[0]["status"]=="ended_unverified" and retained[0]["completed_at"] is None
+    assert retained[0]["ended_at"] is not None
+    assert a.get(path+"/reviews",params={"completed":True}).json()["reviews"]==retained
+    assert a.post(path+"/reviews/"+due+"/resume").status_code==409
+    assert a.post(path+"/reviews/"+due).status_code==409
+    rooms=a.get(path+"/classrooms").json()["rooms"]
+    by_id={r["session_id"]:r for r in rooms}
+    assert by_id[room["session_id"]]["scored_completion"] is True
+    assert by_id[skip["session_id"]]["scored_completion"] is False
+    assert by_id[retry["session_id"]]["scored_completion"] is False
+    assert a.get(retry_url).json()["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
     # If bytes disappear between playback and commit, do not accept a new
     # observation merely because a client asks to Continue.
     missing,missing_url=new_room()

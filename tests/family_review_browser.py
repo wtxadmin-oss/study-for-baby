@@ -97,7 +97,7 @@ try:
         expect(page.get_by_role("button", name="开始复习", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
         continue_position = continue_button.bounding_box()
-        history = page.locator("details").filter(has=page.get_by_text("已完成复习记录", exact=True))
+        history = page.locator("details").filter(has=page.get_by_text("已结束复习记录", exact=True))
         assert continue_position and continue_position["y"] < 844
         assert not history.evaluate("(element) => element.open")
         history.locator("summary").click()

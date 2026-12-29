@@ -58,7 +58,8 @@ def test_guardian_isolation_and_delete(database):
     after=a.get(path+"/progress").json()
     assert len(after["reviews"])==1
     assert after["completed_reviews"][0]["id"]==reviews[0]["id"]
-    assert after["completed_reviews"][0]["status"]=="completed"
+    assert after["completed_reviews"][0]["status"]=="ended_unverified"
+    assert after["completed_reviews"][0]["completed_at"] is None
     assert a.request("DELETE",path,json={"confirm":False}).status_code==422
     assert a.request("DELETE",path,json={"confirm":True}).status_code==200
     assert a.get("/api/classrooms/"+sid).status_code==404
@@ -203,7 +204,7 @@ def test_review_history_cannot_starve_due_tasks_and_both_lists_page(database):
     assert progress["reviews"][0]["id"]==current["id"] and progress["reviews"][0]["due"]
     assert progress["reviews_next"] is None
     assert len(progress["completed_reviews"])==REVIEW_PAGE_SIZE
-    assert all(r["status"]=="completed" and r["completed_at"] is None for r in progress["completed_reviews"])
+    assert all(r["status"]=="ended_unverified" and r["completed_at"] is None for r in progress["completed_reviews"])
     assert b.get(path+"/reviews").status_code==404
     assert b.get(root+other+"/reviews",params={"completed":True,"after":progress["completed_reviews_next"]}).status_code==404
     history=progress["completed_reviews"]
@@ -222,9 +223,12 @@ def test_review_history_cannot_starve_due_tasks_and_both_lists_page(database):
     # A long unresolved queue is independently pageable; old due work remains
     # first. Never drop overdue tasks just to show recent completed history.
     with database.transaction() as db:
-        db.execute("""INSERT INTO classrooms(session_id,course_id,version,phase,expires_at,started_at,learner_id)
+        db.execute("""WITH seeded AS (
+              INSERT INTO classrooms(session_id,course_id,version,phase,expires_at,started_at,learner_id)
               SELECT gen_random_uuid(),'my-toys',1,'done',now()-interval '38 days',now()-interval '40 days',%s
-              FROM generate_series(1,30)""",(learner,))
+              FROM generate_series(1,30) RETURNING session_id,started_at)
+              INSERT INTO classroom_events(session_id,event_id,input,result,stage,created_at)
+              SELECT session_id,gen_random_uuid(),'{}','picture_other','picture',started_at FROM seeded""",(learner,))
     progress=a.get(path+"/progress").json()
     active=progress["reviews"]
     cursor=progress["reviews_next"]

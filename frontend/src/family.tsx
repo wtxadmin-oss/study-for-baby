@@ -10,10 +10,10 @@ type FamilyTab=keyof typeof familyTabs;
 
 type Learner={id:string;label:string;media_consent:boolean};
 type Catalog={course_id:string;title:string;version:number};
-type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;resumable:boolean};
+type RecentRoom={session_id:string;course_id:string;title:string;version:number;phase:string;resumable:boolean;scored_completion?:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
-type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;due:boolean;status:"pending"|"started"|"completed"};
+type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
 type ReviewPage={reviews:Review[];next:string|null};
 type Progress={competencies:Competency[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null};
@@ -115,9 +115,10 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
   }
   const reviewRows=(rows:Review[])=><ul className="sfb-review-list">{rows.map(r=><li key={r.id}><div>
     <strong>{r.course_id} · V{r.version}</strong>
-    <div>计划第 {r.delay_days} 天复习 · {r.status==='completed'?'已完成':r.status==='started'?'已开始':r.due?'现在可复习':'待复习'}</div>
+    <div>计划第 {r.delay_days} 天复习 · {r.status==='completed'?'已完成':r.status==='ended_unverified'?'已结束 · 未验证':r.status==='started'?'已开始':r.due?'现在可复习':'待复习'}</div>
     <small>计划时间 {new Date(r.due_at).toLocaleString()}</small>
     {r.status==='completed'&&<div><small>{r.completed_at?'实际完成 '+new Date(r.completed_at).toLocaleString():'实际完成时间未记录'}</small></div>}
+    {r.status==='ended_unverified'&&<div><small>{r.ended_at?'实际结束 '+new Date(r.ended_at).toLocaleString():'实际结束时间未记录'} · 不计为已完成复习</small></div>}
     {r.status==='started'&&r.started_at&&<div><small>实际开始 {new Date(r.started_at).toLocaleString()}</small></div>}
     </div>
     {r.status==='started'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id+'/resume'))}>继续复习</button>}
@@ -163,10 +164,10 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
           <section className="sfb-panel"><div className="sfb-section-head"><div><span className="sfb-kicker">当前学习档案 · {learner.label}</span><h2>学习与复习</h2><p>未验证不等于答错；单次表现不能判定掌握。</p></div>
             <button className="secondary" disabled={busy||progressLoading} onClick={()=>{setStatus('');setProgressVersion(v=>v+1);}}>查看学习记录</button></div>
             {!data?<p role="status">{progressLoading?'正在加载学习记录…':'点击查看学习记录重试。'}</p>:<>
-              <h3>复习任务</h3><p>计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。</p>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程后会生成计划第 1 天和第 7 天的复习任务。'}</p>}
+              <h3>复习任务</h3><p>计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。</p>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程且有可计分的回答后，会生成计划第 1 天和第 7 天的复习任务。未验证不计为完成。'}</p>}
               {reviewRows(data.reviews)}
               {data.reviews_next&&<button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>moreReviews(false,data.reviews_next!))}>加载更多未完成复习</button>}
-              {!!data.completed_reviews.length&&<details key={learner.id}><summary>已完成复习记录</summary>
+              {!!data.completed_reviews.length&&<details key={learner.id}><summary>已结束复习记录</summary>
                 {reviewRows(data.completed_reviews)}
                 {data.completed_reviews_next&&<button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>moreReviews(true,data.completed_reviews_next!))}>加载更多历史记录</button>}
               </details>}
@@ -180,7 +181,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
           </section>
           <section className="sfb-panel"><h2>最近课堂</h2>
             {recent?.id===selected&&recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
-              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?'已完成':r.resumable?'可以继续':'已过期'}</p>
+              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?(r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
               {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
             </article>):<p>还没有课堂记录。</p>}
           </section>

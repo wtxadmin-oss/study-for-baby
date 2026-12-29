@@ -75,3 +75,15 @@ For the verified Power Up Second Edition Level 1 Unit 1 pair, the family shelf n
 Review slots are scheduled from the original completed classroom. A family can complete overdue Day 1 and Day 7 tasks on the same day, retaining the original version and independent task IDs. The parent view labels these as **planned** review slots and displays the actual retake start/completion timestamps supplied by the existing classroom and event records. A completed legacy row without event timestamps shows that its actual completion time is unknown. Evidence aggregates remain grouped by planned slot; they do not show independently measured retention intervals. A later retention evaluation must use actual elapsed time and prior exposures to the same item, rather than treating two catch-up retakes in one visit as independent recall at day 1 and day 7.
 
 Newly prepared private-reader units retain a structured link from each reviewed comprehension/homework question to its earlier immutable reading step. After the response commits, the latest question offers **和 Momo 回看原书第 N 页**. The protected reader-review endpoint chooses the source from the committed question and room-pinned PDF digest (not a caller-selected page), reuses existing family ownership checks, and returns only that page with no cache. Review mode can read the exact page via local device speech after it loads; returning leaves the next classroom step and existing score/evidence unchanged. If pinned bytes are missing, show a retry/return without awarding evidence or substituting another file. Older immutable releases without a structured source reference still work with their original feedback. New family approvals are separately published courses, not in-place replacement of existing family versions. This is coached review, not new independent assessment or mastery evidence; no original workbook questions are implied.
+
+### Review eligibility and unverified endings
+
+Day-1/day-7 tasks require a terminal original classroom with at least one
+scored event (including incorrect answers). Observation, skipped media and
+unverified responses alone do not qualify. A source-dependent classroom ending
+with `caption_unverified` also cannot establish a completed review. Previously
+created but unstarted ineligible tasks stay in storage and cannot be launched;
+already-started attempts and their immutable evidence remain accessible.
+A terminal retake without qualifying evidence is displayed in ended review
+history as “已结束 · 未验证,” with its recorded end time rather than a claimed
+completion time. This does not indicate mastery or delete any prior evidence.

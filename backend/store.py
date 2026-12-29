@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from curriculum import (TITLE, activity_view, colors_draft, definition, public_course, start_phase,
                         validate_course_template, workflow_feedback, committed_source_review)
 from domain import transition
+from analytics import scored_completion
 from assets import validate_material_refs
 
 COURSE = json.loads(Path(__file__).with_name("course.json").read_text(encoding="utf-8"))
@@ -257,9 +258,9 @@ class PostgreSQL:
             if review_id is not None:
                 if learner_id is None or invitation or require_invitation:
                     raise HTTPException(422,"A review requires its guardian-owned learner.")
-                review=db.execute("""SELECT r.id,c.course_id,c.version FROM learner_reviews r JOIN classrooms c
+                review=db.execute(f"""SELECT r.id,c.course_id,c.version FROM learner_reviews r JOIN classrooms c
                     ON c.session_id=r.session_id WHERE r.id=%s AND r.learner_id=%s AND r.due_at<=now()
-                    AND r.retake_session_id IS NULL FOR UPDATE OF r""",(review_id,learner_id)).fetchone()
+                    AND r.retake_session_id IS NULL AND {scored_completion("c")} FOR UPDATE OF r""",(review_id,learner_id)).fetchone()
                 if not review or review["course_id"]!=course_id:
                     raise HTTPException(409,"Review is not due or has already been started.")
                 selected_version=review["version"]
