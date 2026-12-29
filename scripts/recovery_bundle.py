@@ -211,9 +211,12 @@ class Postgres:
             'workbook_audio', (SELECT COALESCE(json_agg(json_build_array(
                 f.family_id,f.source_snapshot->>'reader_owner',pin.value->>'media_id',
                 pin.value->>'sha256',pin.value->'size',pin.value->>'mime',m.id,m.size,m.mime)), '[]'::json)
-                FROM public.family_courses f CROSS JOIN LATERAL jsonb_each(
+                FROM public.family_courses f CROSS JOIN LATERAL (SELECT value FROM jsonb_each(
                     CASE WHEN jsonb_typeof(f.source_snapshot->'workbook_audio_pins')='object'
-                    THEN f.source_snapshot->'workbook_audio_pins' ELSE '{}'::jsonb END) pin
+                    THEN f.source_snapshot->'workbook_audio_pins' ELSE '{}'::jsonb END)
+                    UNION ALL SELECT value FROM jsonb_each(
+                    CASE WHEN jsonb_typeof(f.source_snapshot->'pupil_audio_pins')='object'
+                    THEN f.source_snapshot->'pupil_audio_pins' ELSE '{}'::jsonb END)) pin
                 LEFT JOIN public.family_media m ON m.family_id=f.family_id AND m.id::text=pin.value->>'media_id'),
             'objects', (SELECT COALESCE(json_agg(json_build_array(object_key,sha256,size_bytes)), '[]'::json) FROM public.knowledge_documents),
             'materials', (SELECT COALESCE(json_agg(json_build_array(id,size_bytes)), '[]'::json) FROM public.teaching_materials),

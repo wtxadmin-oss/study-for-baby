@@ -62,7 +62,7 @@ try:
                     "file":{"name":"synthetic.pdf","mimeType":"application/pdf","buffer":pdf_bytes(lines)}})
                 assert response.status==201,response.text()
                 return response.json()
-            pupil=upload_reader("Synthetic original pupil",["Unit 1 Our new school","A blue door."])
+            pupil=upload_reader("Synthetic original pupil",["Unit 1 Our new school. Track P1.","A blue door. Track P2."])
             workbook=upload_reader("Synthetic original workbook",["Unit 1 Our new school","2 Listen. Track 1.01.","3 Listen. Track 1.02.","4 Draw a door."])
             data=wav_bytes(1000,3)
             def upload_audio(content):
@@ -84,6 +84,12 @@ try:
                 ("理解题 PDF 页码","2"),("理解题英语问题","What color is the door?"),
                 ("理解题正确选项","Blue"),("理解题其他选项","Red"),("理解题原页证据","blue door")]:
                 form.get_by_label(label,exact=True).fill(value)
+            form.get_by_text("学生用书原音（按原页选择，可选）",exact=True).click()
+            for n,asset in [(1,other),(2,None)]:
+                group=form.get_by_role("group",name=f"学生用书 PDF 第 {n} 页",exact=True)
+                group.get_by_label("本页需要原版音频").check()
+                group.get_by_label("学生用书印刷音轨标识").fill(f"Track P{n}")
+                if asset:group.get_by_label("学生用书对应原音").select_option(asset)
             for index,physical,task,track,asset in [(1,2,"2 Listen.","Track 1.01",exact),
                 (2,3,"3 Listen.","Track 1.02",None),(3,4,"4 Draw a door.",None,None)]:
                 if index!=1:
@@ -102,7 +108,7 @@ try:
                 group.get_by_label("我核对了练习册实际题号、原文与提示。").check()
             form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             form.get_by_role("button",name="准备原书与练习册课堂").click()
-            expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible()
+            expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=25000)
             page.get_by_text("预览课堂内容",exact=True).click()
             audio_sources=page.get_by_role("region",name="原练习册音频来源")
             expect(audio_sources).to_contain_text("Track 1.01 · 原音固定 SHA-256")
@@ -111,8 +117,26 @@ try:
             learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic audio learner","consent":True}).json()["id"]
             page.reload()
             click("开始上课")
-            click("读完这一页，继续");click("读完这一页，继续");click("选择Blue")
+            page.wait_for_function("sessionStorage.getItem('study-for-baby-s04') !== null")
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            url=origin+"/api/classrooms/"+sid
+            reading=page.get_by_role("button",name="读完这一页，继续")
+            expect(reading).to_be_disabled()
+            assert ctx.request.get(url+"/pupil-audio/w-read-1").body()==wav_bytes(2000,3)
+            click("播放学生用书原音")
+            click("停止学生用书原音")
+            expect(reading).to_be_disabled()
+            click("播放学生用书原音")
+            expect(reading).to_be_enabled(timeout=15000)
+            page.reload()
+            expect(reading).to_be_enabled()
+            click("读完这一页，继续")
+            expect(reading).to_be_disabled()
+            click("跳过学生用书原音（未验证）")
+            click("读完这一页，继续");click("选择Blue")
             expect(page.get_by_role("img",name="原练习册第 2 页")).to_be_visible()
+            evidence=[e["result"] for e in ctx.request.get(url).json()["evidence"]]
+            assert evidence==["pupil_audio_completed","reading_viewed","pupil_audio_unavailable","reading_viewed","comprehension_correct"],evidence
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             url=origin+"/api/classrooms/"+sid
             def room():return ctx.request.get(url).json()

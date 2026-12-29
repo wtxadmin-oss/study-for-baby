@@ -10,7 +10,7 @@ export type UnitObjective={index:number;unit_number?:number|null;topic:string;go
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
 type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:string|null}};
-type Source={workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
+type Source={pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -147,6 +147,9 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
               <p>模型原稿：<span lang="en">{review.original.text}</span></p>
               <p>课堂使用：<span lang="en">{review.reviewed.text}</span></p>
             </div>)}</section>}
+          {!!job.result.source.pupil_audio?.length&&<section aria-label="学生用书原音来源">
+            {job.result.source.pupil_audio.map(a=><p key={a.page}>学生用书第 {a.page} 页 · {a.track_label} · {job.result!.source.pupil_audio_pins?.['w-read-'+a.page]?'原音固定 SHA-256 '+job.result!.source.pupil_audio_pins['w-read-'+a.page].sha256.slice(0,12):'原音未提供（未验证，保留阅读）'}</p>)}
+          </section>}
           {job.result.source.workbook&&(job.result.source.workbook.exercises??[job.result.source.workbook]).some(exercise=>exercise.audio)&&<section aria-label="原练习册音频来源">
             {(job.result.source.workbook.exercises??[job.result.source.workbook]).map((exercise,i)=>{
               if(!exercise.audio)return null;

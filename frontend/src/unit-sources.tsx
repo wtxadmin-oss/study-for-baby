@@ -197,6 +197,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [check,setCheck]=useState<ReadingCheck>({page:pupil.first_page,question:'',correct:'',alternate:'',evidence:''});
   const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [pupilAudio,setPupilAudio]=useState<Record<number,AudioRequirement>>({});
   const [audioFiles,setAudioFiles]=useState<FamilyAudio[]>([]);
   useEffect(()=>{let live=true;void familyRequest<{items:FamilyAudio[]}>('family/library/media')
     .then(response=>{if(live)setAudioFiles(response.items.filter(file=>file.mime==='audio/wav'||file.mime==='audio/mpeg'));})
@@ -212,7 +213,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     if(busy)return;setBusy(true);setError('');setNotice('');
     try{
       await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
-        objective,understanding:check,...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
+        objective,understanding:check,...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
       setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
     }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
   }
@@ -228,6 +229,21 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       <label>理解题其他选项<input required maxLength={160} value={check.alternate} onChange={e=>changeCheck({alternate:e.target.value})}/></label>
       <label>理解题原页证据<textarea required maxLength={160} value={check.evidence} onChange={e=>changeCheck({evidence:e.target.value})}/></label>
     </fieldset>
+    <details><summary>学生用书原音（按原页选择，可选）</summary>
+      <p>只记录对应书页的真实音轨；未取得的原音标记为未验证，不影响原书带读。音轨需先在「我的素材」上传。</p>
+      {Array.from({length:pupil.last_page-pupil.first_page+1},(_,i)=>pupil.first_page+i).map(page=>{
+        const audio=pupilAudio[page];
+        function change(value:AudioRequirement|undefined){setPupilAudio(old=>{const next={...old};if(value)next[page]=value;else delete next[page];return next;});setReviewed(false);}
+        return <fieldset key={page} className="sfb-form" disabled={busy}><legend>学生用书 PDF 第 {page} 页</legend>
+          <label className="sfb-check"><input type="checkbox" checked={!!audio} onChange={e=>change(e.target.checked?{track_label:'',media_id:null}:undefined)}/>本页需要原版音频</label>
+          {audio&&<><details><summary>核对本页原音标识</summary><img loading="lazy" src={'/api/family/library/readers/'+pupil.reader_id+'/page/'+page} alt="学生用书原页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
+            <label>学生用书印刷音轨标识<input required maxLength={80} value={audio.track_label} onChange={e=>change({...audio,track_label:e.target.value})}/></label>
+            <label>学生用书对应原音<select value={audio.media_id??''} onChange={e=>change({...audio,media_id:e.target.value||null})}><option value="">未提供原音（保留阅读）</option>{audioFiles.map(file=><option key={file.id} value={file.id}>{file.name} · {Math.ceil(file.size/1024)} KB · {file.id.slice(0,8)}</option>)}</select></label>
+            {audio.media_id&&<audio key={audio.media_id} src={'/api/family/library/media/'+encodeURIComponent(audio.media_id)+'/content'} controls preload="metadata" style={{width:'100%'}} aria-label="试听学生用书原音"/>}
+          </>}
+        </fieldset>;
+      })}
+    </details>
     <h4>原练习册活动（按出现顺序，未评分）</h4>
     {exercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
       <legend>原练习册第 {index+1} 题</legend>
@@ -256,6 +272,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <button type="button" className="secondary" disabled={busy||exercises.length>=12} onClick={addExercise}>添加下一道原题</button>
     <small>已选择 {exercises.length} / 12 道原题，不代表已覆盖整本练习册。</small>
     <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
+    {Object.keys(pupilAudio).length>0&&<small>以上确认亦包括每个学生用书原音与原页的对应关系，或原音未提供。</small>}
     <button disabled={busy||!reviewed||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
     {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   </form>;

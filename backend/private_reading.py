@@ -89,6 +89,10 @@ class WorkbookExercise(BaseModel):
         return self
 
 
+class PupilAudio(WorkbookAudio):
+    page:int=Field(ge=1,le=MAX_PAGES,strict=True)
+
+
 class PairedUnitBrief(BaseModel):
     model_config=ConfigDict(extra="forbid")
     request_id:UUID
@@ -97,12 +101,15 @@ class PairedUnitBrief(BaseModel):
     understanding:ReviewedQuestion
     workbook:WorkbookExercise|None=None
     workbook_exercises:list[WorkbookExercise]|None=Field(default=None,min_length=2,max_length=12)
+    pupil_audio:list[PupilAudio]=Field(default_factory=list,max_length=MAX_PAGES)
     confirm_reviewed:StrictBool
 
     @model_validator(mode="after")
     def complete(self):
         if not self.confirm_reviewed or (self.workbook is None)==(self.workbook_exercises is None):
             raise ValueError("Review the selected unit and one original exercise or an ordered exercise list.")
+        if len({a.page for a in self.pupil_audio})!=len(self.pupil_audio):
+            raise ValueError("Choose at most one original recording per pupil page.")
         return self
 
     def selected_exercises(self):
@@ -195,8 +202,12 @@ def checked_workbook_exercises(source,brief):
 
 
 def validate_workbook_audio_pins(source,bindings):
-    pins=source.get("workbook_audio_pins",{})
-    required={step:exercise.audio for step,exercise in bindings if exercise.audio and exercise.audio.media_id}
+    validate_track_pins(source,"workbook_audio_pins",[(step,e.audio) for step,e in bindings])
+
+
+def validate_track_pins(source,pin_key,bindings):
+    pins=source.get(pin_key,{})
+    required={step:audio for step,audio in bindings if audio and audio.media_id}
     if not isinstance(pins,dict) or pins.keys()!=required.keys():
         raise HTTPException(422,"Original audio bindings do not match the reviewed exercises.")
     for step,audio in required.items():
@@ -209,11 +220,14 @@ def validate_workbook_audio_pins(source,bindings):
 
 
 def pin_workbook_audio(db,fid,source):
+    pin_tracks(db,fid,source,"workbook_audio_pins",[(step,e.audio) for step,e in workbook_bindings(source)])
+
+
+def pin_tracks(db,fid,source,pin_key,bindings):
     from family_media import checked_media
     from family_media_analysis import analyze
     pins={}
-    for step,exercise in workbook_bindings(source):
-        audio=exercise.audio
+    for step,audio in bindings:
         if not audio or audio.media_id is None:
             continue
         row=db.execute("SELECT id,mime,size FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
@@ -230,24 +244,59 @@ def pin_workbook_audio(db,fid,source):
         pins[step]={"media_id":str(audio.media_id),"track_label":audio.track_label,
                     "sha256":digest,"mime":row["mime"],"size":row["size"]}
     if pins:
-        source["workbook_audio_pins"]=pins
+        source[pin_key]=pins
 
 
 def checked_workbook_audio(db,source,step_id,exercise):
+    return checked_track(db,source,step_id,exercise.audio if exercise else None,"workbook_audio_pins")
+
+
+def checked_track(db,source,step_id,audio,pin_key):
     from family_media import checked_media
-    if not exercise or not exercise.audio or not exercise.audio.media_id:
+    if not audio or not audio.media_id:
         raise HTTPException(409,"Original exercise audio not provided.")
     owner=UUID(source["reader_owner"])
-    pin=source.get("workbook_audio_pins",{}).get(step_id)
-    if (not pin or pin["media_id"]!=str(exercise.audio.media_id)
-            or pin["track_label"]!=exercise.audio.track_label):
+    pin=source.get(pin_key,{}).get(step_id)
+    if (not pin or pin["media_id"]!=str(audio.media_id)
+            or pin["track_label"]!=audio.track_label):
         raise HTTPException(409,"Original exercise audio binding is unavailable.")
     row=db.execute("SELECT id,mime,size FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
-                   (exercise.audio.media_id,owner)).fetchone()
+                   (audio.media_id,owner)).fetchone()
     if not row or row["mime"]!=pin["mime"] or row["mime"] not in {"audio/wav","audio/mpeg"} or row["size"]!=pin["size"]:
         raise HTTPException(409,"Original exercise audio unavailable.")
     path,_=checked_media(owner,row,pin["sha256"])
     return path,row["mime"]
+
+
+def pupil_audio_bindings(source):
+    items=[PupilAudio.model_validate(item) for item in source.get("pupil_audio",[])]
+    if len(items)>MAX_PAGES or len({item.page for item in items})!=len(items):
+        raise HTTPException(422,"Invalid pupil audio page bindings.")
+    return [(f"w-read-{a.page}",a) for a in items]
+
+
+def pupil_audio_binding(source,step_id):
+    return next((a for step,a in pupil_audio_bindings(source) if step==step_id),None)
+
+
+def checked_pupil_audio(db,source,step_id,audio):
+    if not audio or step_id!=f"w-read-{audio.page}":
+        raise HTTPException(409,"Original pupil audio binding unavailable.")
+    _,data=read_revision(source["reader_sha"],UUID(source["reader_owner"]))
+    pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
+    check_pupil_tracks(source,pages)
+    return checked_track(db,source,step_id,audio,"pupil_audio_pins")
+
+
+def check_pupil_tracks(source,pages,brief=None):
+    from family_caption import contains_phrase
+    bindings=pupil_audio_bindings(source)
+    if brief is not None and [a for _,a in bindings]!=brief.pupil_audio:
+        raise HTTPException(422,"Pupil audio does not match reviewed pages.")
+    for _,a in bindings:
+        if a.page not in pages or not contains_phrase(pages[a.page]," ".join(a.track_label.split())):
+            raise HTTPException(422,"Printed pupil audio locator must appear on the selected original page.")
+    validate_track_pins(source,"pupil_audio_pins",bindings)
 
 
 def checked_workbook_step(source,step):
@@ -442,6 +491,7 @@ def prepare_private_reader(request:dict):
         brief=PairedUnitBrief.model_validate(request["unit"])
         pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
         _check_evidence(pages,(brief.understanding,))
+        check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
         title=source["unit_label"]
     else:
@@ -697,6 +747,9 @@ def install_private_reading(router,database,guardian):
         # Bind owned bytes, never a URL or a client-supplied digest.
         with database.transaction() as db:
             pin_workbook_audio(db,fid,source)
+            if brief.pupil_audio:
+                source["pupil_audio"]=[a.model_dump(mode="json") for a in brief.pupil_audio]
+                pin_tracks(db,fid,source,"pupil_audio_pins",pupil_audio_bindings(source))
         unit=brief.model_dump(mode="json",exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})
         if brief.workbook is not None:
             unit["workbook"]=workbook_dump(brief.workbook)
@@ -704,6 +757,8 @@ def install_private_reading(router,database,guardian):
             unit["workbook_exercises"]=[workbook_dump(e) for e in brief.selected_exercises()]
         request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
             "source":source,"mode":"template","unit":unit}
+        if not brief.pupil_audio:
+            unit.pop("pupil_audio",None)
         # Exact source and selected exercise validated now, on worker and at approval.
         prepare_private_reader(request)
         return queue.enqueue(brief.request_id,request,fid)

@@ -236,6 +236,20 @@ class PostgreSQL:
                 if check and last["result"] in {"comprehension_correct","comprehension_other","exercise_correct","exercise_other"}:
                     caption_review=check["cue"]
 
+        if activity.get("kind")=="reading" and source and source.get("pupil_audio"):
+            from private_reading import pupil_audio_binding,checked_pupil_audio
+            audio=pupil_audio_binding(source,activity["id"])
+            if audio:
+                available=False
+                try:
+                    checked_pupil_audio(db,source,activity["id"],audio)
+                    available=True
+                except (HTTPException,KeyError,ValueError,TypeError):
+                    pass
+                results={e["result"] for e in evidence if e["stage"]==activity["id"]}
+                activity["pupil_audio"]={"track_label":audio.track_label,"available":available,
+                    "played":available and "pupil_audio_completed" in results,
+                    "skipped":"pupil_audio_unavailable" in results}
         workbook_steps=[step.id for step in draft.workflow or [] if step.kind=="workbook"]
         workbook_progress=None
         if workbook_steps and source and source.get("workbook"):
@@ -403,10 +417,14 @@ class PostgreSQL:
             if step and step.kind=="workbook" and source and source.get("workbook"):
                 from private_reading import workbook_binding
                 exercise=workbook_binding(source,step.id)
+            pupil_audio=None
+            if step and step.kind=="reading" and source and source.get("pupil_audio"):
+                from private_reading import pupil_audio_binding
+                pupil_audio=pupil_audio_binding(source,step.id)
             audio_required=bool(exercise and exercise.audio)
             phase, result = transition(draft,row["phase"],event,allow_legacy=row["definition"] is None,
                 caption_media_required=caption_media_required,caption_source_missing=caption_source_missing,
-                workbook_audio_required=audio_required)
+                workbook_audio_required=audio_required,pupil_audio_required=bool(pupil_audio))
             if caption_media_required and result=="media_viewed" and not self._caption_source_available(db,source):
                 phase,result="done","media_unavailable"
             if step and step.kind=="workbook" and result in {"workbook_attempted","workbook_audio_completed"}:
@@ -426,6 +444,21 @@ class PostgreSQL:
                         raise HTTPException(409,"Original audio must play before reporting an attempt.")
                     if result=="workbook_audio_completed" and played:
                         return self._snapshot(db,sid,token)
+            if pupil_audio:
+                from private_reading import checked_pupil_audio
+                results={r["result"] for r in db.execute(
+                    "SELECT result FROM classroom_events WHERE session_id=%s AND stage=%s",
+                    (sid,step.id)).fetchall()}
+                if result in {"pupil_audio_completed","pupil_audio_unavailable"}:
+                    if result=="pupil_audio_completed":
+                        checked_pupil_audio(db,source,step.id,pupil_audio)
+                    if result in results:
+                        return self._snapshot(db,sid,token)
+                elif result=="reading_viewed":
+                    if "pupil_audio_unavailable" not in results:
+                        if "pupil_audio_completed" not in results:
+                            raise HTTPException(409,"Play the original pupil audio or explicitly skip it.")
+                        checked_pupil_audio(db,source,step.id,pupil_audio)
             ref=getattr(step,"competency_id",None) if step else None
             db.execute("INSERT INTO classroom_events (session_id,event_id,input,result,stage,competency_id) VALUES (%s,%s,%s,%s,%s,%s)",
                        (sid, event.event_id, Jsonb(payload), result, row["phase"],ref))

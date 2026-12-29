@@ -209,6 +209,8 @@ def install_family(app, database, require_editor, pilot):
                 {scored_completion("c")} AS scored_completion,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_attempted') AS workbook_attempted,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_audio_completed') AS workbook_audio_played,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='pupil_audio_completed') AS pupil_audio_played,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='pupil_audio_unavailable') AS pupil_audio_unverified,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_unavailable') AS workbook_unverified,
                 coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
                 c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
@@ -317,6 +319,8 @@ def install_family(app, database, require_editor, pilot):
                 retake.started_at AS started_at,retake.result AS terminal_result,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='workbook_attempted') AS workbook_attempted,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='workbook_audio_completed') AS workbook_audio_played,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='pupil_audio_completed') AS pupil_audio_played,
+                (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='pupil_audio_unavailable') AS pupil_audio_unverified,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=retake.session_id AND e.result='workbook_unavailable') AS workbook_unverified,
                 CASE WHEN retake.phase='done' THEN
                     (SELECT max(e.created_at) FROM classroom_events e WHERE e.session_id=retake.session_id)

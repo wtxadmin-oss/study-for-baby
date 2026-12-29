@@ -361,6 +361,23 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     assert voice_room["activity"]["workbook_audio"]["played"] and owner.get(voice_audio_url).content==upload_bytes
     assert other.get(voice_audio_url).status_code==404
     voice_path=source/"family-media"/owner_id.hex/upload.json()["id"].replace("-","")
+    # Pupil-book pins use their own namespace and original audio bytes.
+    from test_pupil_audio import pupil_pair
+    from test_workbook_audio import wav_bytes
+    pupil_brief=pupil_pair(owner)
+    pupil_bytes=wav_bytes(3210)
+    pupil_file=owner.post(family+"/library/media",files={"file":("pupil.wav",pupil_bytes,"audio/wav")})
+    assert pupil_file.status_code==201,pupil_file.text
+    pupil_brief["pupil_audio"][0]["media_id"]=pupil_file.json()["id"]
+    assert owner.post(family+"/paired-reader-authoring-jobs",json=pupil_brief).status_code==202
+    pupil_job=queue.claim(allow_model=False);queue.succeed(pupil_job,prepare_family(pupil_job["request"]),[])
+    pupil_course=owner.post(job_path+"/"+pupil_brief["request_id"]+"/approve").json()["course_id"]
+    pupil_room=owner.post(family+"/learners/"+child["id"]+"/classrooms",json={"course_id":pupil_course}).json()
+    pupil_url="/api/classrooms/"+pupil_room["session_id"]
+    pupil_audio_url=pupil_url+"/pupil-audio/w-read-1"
+    pupil_room=owner.post(pupil_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"pupil_audio_played"}).json()
+    assert pupil_room["activity"]["pupil_audio"]["played"] and owner.get(pupil_audio_url).content==pupil_bytes
+    pupil_path=source/"family-media"/owner_id.hex/pupil_file.json()["id"].replace("-","")
     # A new retake's adaptive focus is an immutable private checkpoint.
     child_path=family+"/learners/"+child["id"]
     scored=owner.post(child_path+"/classrooms",json={"course_id":"my-toys"}).json()
@@ -444,6 +461,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
     voice_path.write_bytes(upload_bytes)
+    pupil_path.write_bytes(pupil_bytes[:-1]+bytes([pupil_bytes[-1]^1]))
+    with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    pupil_path.write_bytes(pupil_bytes)
     manifest = snapshot(source, bundle, source_pg, REVISION, quiesced=True)
     assert manifest["revision"] == REVISION
     assert verify(bundle) == manifest
@@ -468,6 +489,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(workbook_url).status_code==409
         assert negative.get(voice_audio_url).status_code==409
         assert not negative.get(voice_url).json()["activity"]["workbook_audio"]["played"]
+        assert negative.get(pupil_audio_url).status_code==409
+        assert not negative.get(pupil_url).json()["activity"]["pupil_audio"]["played"]
         assert not negative.get(pair_url).json()["paired_available"]
     with pytest.raises(RecoveryError, match="existing objects"):
         restore(bundle, dest, target_pg, quiesced=True)
@@ -496,6 +519,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(retake_url).json()==retake
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.get(pupil_url).json()==pupil_room
+        assert recovered.get(pupil_audio_url).content==pupil_bytes
+        pupil_continue=recovered.post(pupil_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()
+        assert pupil_continue["phase"]=="w-read-2" and pupil_continue["result"]=="reading_viewed"
+        assert len([e for e in pupil_continue["evidence"] if e["result"]=="pupil_audio_completed"])==1
         assert recovered.get(voice_url).json()==voice_room
         assert recovered.get(voice_audio_url).content==upload_bytes
         voice_attempt=recovered.post(voice_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-workbook-1","kind":"workbook_attempt"}).json()

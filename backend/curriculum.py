@@ -323,7 +323,7 @@ def referenced_private_assets(draft):
     return {item for item in ids if item and item.startswith("asset-")}
 
 def workflow_feedback(draft, step_id, result):
-    if not draft.workflow or not step_id or not result or result in {"audio_completed","workbook_audio_completed"}:
+    if not draft.workflow or not step_id or not result or result in {"audio_completed","workbook_audio_completed","pupil_audio_completed","pupil_audio_unavailable"}:
         return None
     step=next((item for item in draft.workflow if item.id==step_id or (item.kind=="listening" and item.id+"-choice"==step_id)),None)
     if not step:

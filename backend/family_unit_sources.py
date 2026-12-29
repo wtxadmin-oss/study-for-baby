@@ -176,6 +176,12 @@ def _release_status(db,fid,row,source,availability,audio_cache=None):
             if audio_cache is None or key not in audio_cache:
                 checked_workbook_audio(db,source,step,exercise)
                 if audio_cache is not None:audio_cache.add(key)
+        from private_reading import pupil_audio_bindings,checked_pupil_audio,validate_track_pins
+        pupil_bindings=pupil_audio_bindings(source)
+        validate_track_pins(source,"pupil_audio_pins",pupil_bindings)
+        for step,audio in pupil_bindings:
+            if audio.media_id is None:missing_audio=True
+            else:checked_pupil_audio(db,source,step,audio)
         return "available_partial" if missing_audio or manifest["coverage"]!="guardian_reviewed_full" else "available"
     except (HTTPException,KeyError,ValueError,TypeError):
         return "source_unavailable"

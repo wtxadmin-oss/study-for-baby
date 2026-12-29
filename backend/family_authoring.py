@@ -299,6 +299,10 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                     for step_id,exercise in workbook_bindings(source):
                         if exercise.audio and exercise.audio.media_id:
                             checked_workbook_audio(db,source,step_id,exercise)
+                if source.get("pupil_audio"):
+                    from private_reading import pupil_audio_bindings,checked_pupil_audio
+                    for step_id,audio in pupil_audio_bindings(source):
+                        if audio.media_id:checked_pupil_audio(db,source,step_id,audio)
             elif any(step.kind=="workbook" for step in draft.workflow or []):
                 raise HTTPException(409,"Workbook source binding is unavailable.")
             step=draft.workflow[0] if draft.workflow and draft.workflow[0].kind=="media" else None

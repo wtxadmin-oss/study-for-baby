@@ -15,7 +15,7 @@ class Attempt(BaseModel):
     activity_id: ActivityID | WorkflowID | None = None
     kind: Literal["vision", "picture", "camera_unavailable", "timeout", "continue", "transfer",
                   "audio_played", "audio_fallback", "listening", "practice_done", "practice_skip", "media_skip",
-                  "workbook_attempt", "workbook_skip", "workbook_audio_played", "comprehension_skip"]
+                  "workbook_attempt", "workbook_skip", "workbook_audio_played", "comprehension_skip", "pupil_audio_played", "pupil_audio_skip"]
     choice: OptionID | None = None
     confidence: float | None = Field(default=None, ge=0, le=1)
     source: Literal["local","cloud"] | None = None
@@ -38,7 +38,7 @@ def decide(phase, event: Attempt, flow="single"):
 
 
 def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=False,
-               caption_media_required=False, caption_source_missing=False, workbook_audio_required=False):
+               caption_media_required=False, caption_source_missing=False, workbook_audio_required=False,pupil_audio_required=False):
     if event.activity_id != phase and not (allow_legacy and event.activity_id is None and event.step_id == "S04"):
         raise HTTPException(409, "Event does not match the active classroom phase.")
     if draft.workflow is not None:
@@ -86,6 +86,9 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                       and draft.workflow[-1].kind=="workbook"):
                     _no_answer(event)
                     result="comprehension_unverified"
+                elif step.kind=="reading" and pupil_audio_required and event.kind in {"pupil_audio_played","pupil_audio_skip"}:
+                    _no_answer(event)
+                    return step.id,"pupil_audio_completed" if event.kind=="pupil_audio_played" else "pupil_audio_unavailable"
                 elif step.kind == "reading" and event.kind == "continue":
                     _no_answer(event)
                     result="reading_viewed"
