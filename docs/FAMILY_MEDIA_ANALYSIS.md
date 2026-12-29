@@ -82,3 +82,8 @@
 固定 v1.8.6 Whisper 可执行文件与权重逐次核验哈希，单本机处理槽、2 CPU 线程、20 秒识别截止，WAV 从 stdin 一次有界写入且 stdout 只返回草稿（模型加载可能延后读入，不能在轮询超时后丢掉未写完的管道），**不生成临时 WAV/JSON、无持久录音或转写文本、无网络调用**。关闭对话框、页面后台、取消、换题时释放麦克风，连接关闭时通知本地子进程停止；已送到个人应用主机的字节无法撤回，撤销后不返回迟到文字。候选文字可编辑/本地朗读，只有点击确认或“我练习了”才写一条未验证表达练习事件，不包含录音或文字，不判对错。可选外部文字反馈仍是独立功能，另有明确发给模型的许可，不自动发送录音稿。
 
 合成英文实际 Chromium MediaRecorder、真实 CPU Whisper 和独立 PostgreSQL 验收；分片 MP4/AAC 与 WebM/Ogg/Opus 实际解码识别通过。真实儿童录音、Windows 二进制实际管道输出、手机麦克风/语音准确度、全双工交互与发音评分仍未验收。
+
+
+### Provider-free Momo speaking coach
+
+Speaking activities display repeat, slow, help and wait controls immediately. The local coach uses only the immutable current exercise prompt plus fixed supportive phrases. Confirmed typed or transcribed text can be sent explicitly to this coach: exact short English/Chinese classroom requests select a bounded action; unrecognized or ambiguous input receives neutral encouragement. Request text is never scored, persisted, or passed to a language model; skip remains a separate explicit classroom action, and a request cannot count as a confirmed speaking attempt. Wait cancels current speech and requires another explicit ready action. Slow speech uses the device's local English voice at a slower pace, and missing/blocked voices retain visible feedback. The same audio owner stops on mic capture, navigation, or page hiding. Local ASR takes priority even when cloud media consent is also granted; its text cannot be submitted through the separate cloud-feedback UI. A separately authorized cloud dialogue path for non-local mode remains explicit, with cancellation and stale-response protection.

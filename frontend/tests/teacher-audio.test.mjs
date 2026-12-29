@@ -97,7 +97,7 @@ test('local-device speech controls the same cue and stale utterance callback is 
   try{
     const first=player.local('One');const oldEnd=utterance.onend;
     utterance.onstart();assert.equal(player.snapshot(),'speaking');
-    const second=player.local('Two');assert.equal(await first,'interrupted');
+    const second=player.local('Two','slow');assert.equal(await first,'interrupted');assert.equal(utterance.rate,.65);
     oldEnd();assert.equal(player.snapshot(),'preparing');
     utterance.onstart();utterance.onend();assert.equal(await second,'finished');
   }finally{globalThis.SpeechSynthesisUtterance=original;}

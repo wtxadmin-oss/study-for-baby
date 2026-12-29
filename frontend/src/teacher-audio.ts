@@ -92,7 +92,7 @@ export class TeacherAudio {
     });
   }
 
-  local(text:string):Promise<AudioOutcome>{
+  local(text:string,pace:'normal'|'slow'='normal'):Promise<AudioOutcome>{
     this.stop();
     const speech=this.speech();
     const voice=speech?.getVoices().find(v=>v.localService&&v.lang.toLowerCase().startsWith('en'));
@@ -102,7 +102,7 @@ export class TeacherAudio {
     this.update('preparing');
     return new Promise(resolve=>{
       const line=new SpeechSynthesisUtterance(text);
-      line.voice=voice;line.rate=.82;
+      line.voice=voice;line.rate=pace==='slow'?.65:.82;
       let alarm:ReturnType<typeof setTimeout>|undefined;
       const clearAlarm=()=>{if(alarm!==undefined)clearTimeout(alarm);alarm=undefined;};
       const run:Running={settle:resolve,cleanup:()=>{

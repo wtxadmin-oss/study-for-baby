@@ -8,17 +8,17 @@ Three separate audiences use the same React/FastAPI modular backend: teaching St
 
 ## T01–T09 implementation
 
-| ID | Implemented scope | Remaining external or product validation |
+| ID | Implemented scope (current dev) | Remaining gates / gaps |
 |---|---|---|
-| T01 | Word, sentence, relationship and competency entries; source versioning, local text/PDF/DOCX extraction, HTTPS search, candidate approval, source references | Authorized PDF complete-unit pages, paired publisher references and local media previews are now supported; widen curriculum, OCR and semantic transcription still open; no vector index required |
-| T02 | Repeatable unique step IDs, bounded ordered workflow, forward-only branches, picture/letter/speaking/vision/listening kinds, feedback by result, legacy versions, event idempotency | Validated whole selected PDF unit + source-linked comprehension and distinct homework now supported; richer templates and competency content remain |
-| T03 | Step editor, preview, local/cloud draft persistence, approved image and exact-transcript WAV selection with private pinned-version access; local illustrated teacher states | Momo cue follows the active clip and owner-authorized exact original pages; richer editor layout/drag-drop and animation assets remain |
-| T04 | Durable async authoring queue, capped attempts/lease/idempotency, structured brief, arbitrary approved English word with teacher-selected approved target/foil images, and generated 3–8-step validated plan, knowledge sourcing, teacher handoff | Local Qwen Token Plan and real TTS previously verified; revalidate arbitrary whole-unit model output and any new configured provider under explicit consent |
-| T05 | Independent reviewer key, completed rehearsal submission, explicit test → gray → formal release, invitation-scoped nonformal version, existing sessions remain pinned, version provenance | Operational reviewer identities and broader release cohort management before multi-staff deployment |
-| T06 | Local TTS, text fallback, bounded microphone speech + optional public HTTPS ASR adapter, per-use consent, interrupt/cancel and stale activity checks, constrained teacher response | Persistent one-tap audio player, actual `playing`/buffering state and recovery tested; synthetic microphone race cases release tracks and abandon pre-send work on backgrounding; true duplex ASR/dialogue, actual handset audibility and speaking validation remain |
-| T07 | Local ball recognition, explicit guardian-authorized single-frame cloud visual supplement, low confidence and skip fallback | Approved local targets ball/book/cup/bottle/teddy-bear (synthetic classifier and domain tests only); camera hardware, actual accuracy and cloud service remain unverified |
-| T08 | Separate guardian credentials, learner-scoped alias/consent, initial/retake evidence and course versions, 1/7-day due retakes, delete own child records, teaching analytics, approved competency IDs and cross-course evidence memory with explicit denominator | Explicit same-room continuation of unfinished expired reviews; due list and completed history separated/paginated. Longitudinal family evaluation and richer adaptive practice remain |
-| T09 | Isolated PostgreSQL schema/test DBs, browser end-to-end, previous course compatibility, no PII in fixtures | Complete DB+five roots clean-target restore tooling and isolated HTTPS pilot recipe; actual E restore, independent hosted HTTPS, security/operations, physical device and longitudinal study remain |
+| T01 | Words, patterns, relationships, competency entries, versioned sources and approved publisher references; owned PDF native text or reviewed local English OCR, private media and English ASR selected windows (up to 90 s), corrected or confirmed transcript cues, original bytes pinned | Licensed complete requested publisher unit, original pupil-recording exercise support, complex page layout / handwriting, multilingual and long multi-segment visual semantic analysis |
+| T02 | Versioned ordered classroom workflow, guarded choices, reading every selected reviewed PDF page, referenced comprehension, ordered original-workbook activity list with scan region and optional pinned original audio; supplemental media-based exercises remain separate | Broader whole-unit types and competency mappings; no automatic publisher answer verification or pronunciation score |
+| T03 | Teaching Studio step editor/rehearsal, approved assets, draft persistence and source preview; guardian paired unit editor with source evidence and original audio/scan review | Richer teaching authoring UX, animation assets, lesson simulator depth and teacher workflow evaluation |
+| T04 | Durable bounded async authoring queue, optional consent-scoped model suggestions, guardian-reviewed private sources, deterministic template preparation and per-version source bindings; local OCR/ASR without providers | Automatic full-unit model plans for arbitrary verified materials, multi-segment lesson preparation, wider reviewed course set |
+| T05 | Independent review, test → gray → formal, release-scoped invitation, old sessions pinned; private family confirmation separate | Real multi-staff reviewer identities, release-cohort operational administration |
+| T06 | Shared playback owner, animated cue states, local device voice/text, guardian-controlled 5-second private offline ASR, editable transcript, exact local Momo requests (repeat/slow/help/wait/ready), separate explicit cloud option, no raw recording/transcript evidence | Continuous duplex dialogue and richer teaching intent, native Windows and real phone microphone/audibility, individual pronunciation validation |
+| T07 | Approved local physical targets ball/book/cup/bottle/teddy bear, exact result guard, optional guardian-approved ball cloud snapshot, weak recognition remains unverified | Real handset camera and detection accuracy across objects and scenes; no unsupported category inference |
+| T08 | Guardian and learner scope, consent, exact evidence, due 1/7-day retakes, review recovery/actual interval, alternate published exercises by approved competency, wrong-answer source recap, original-audio observation separate from attempts | Longitudinal family evaluation, differentiated exercise set, no inference of mastery from a single attempt; true multi-device test |
+| T09 | Isolated real PostgreSQL tests, actual mobile-width browser, complete quiesced backup/restore incl pinned source bytes, tested PostgreSQL 18.7 old-schema migration and rollback, independent HTTPS pilot recipe | Actual E runtime cutover and local dependencies, physical phone test, independent persistent HTTPS backend and production identity, retention, operations; no account signup or paid provider without approval |
 
 Status reflects implementation scope and does not equate simulated provider results with real provider validation. The local release keeps existing personal records and does not expose E-drive DB or third-party services. Real children are not needed for synthetic engineering tests.
 
@@ -75,10 +75,17 @@ T08 家长端新增基于真实答题的同能力点拓展练习：仅从仍有�
 
 T08 拓展课程启动在移动网络中断时重新读取学习进度与最近课堂，不自动重发创建请求。若同档案出现唯一可继续、同课程同版本且之前列表中没有的课堂，提供显式恢复入口，使用原课堂 ID 和已有进度；非唯一、过期或版本不同仅展示真实的最近课堂，不推测匹配。切换档案不泄露前一个档案的恢复入口；没有新课堂且推荐仍有效时，家长可以自己重试。
 
-T01/T04 扫描版教材：原页无 PDF 文字层时可逐页以本机英文 Tesseract 识别草稿或手工录入，必须家长逐字对照原页后保存。默认 OCR 关闭，仅配置可信本机依赖、校验可执行文件和英文模型摘要后使用；不发给外部服务。迁移 025 保存当前家长校对文字，队列与发布快照独立固定其内容，修改不影响旧课，原 PDF 字节仍按 SHA-256 验证。整单元必须全部有原生或已校对文字；理解与补充练习仅依据已校对文字，回看明确区分；配套教材首标题和练习册活动仍要求原生文字，图片语义理解、手写识别、长页及真实 Windows 依赖安装未完成。
+T01/T04 扫描版教材：原页无 PDF 文字层时可逐页以本机英文 Tesseract 识别草稿或手工录入，必须家长逐字对照原页后保存。默认 OCR 关闭，仅配置可信本机依赖、校验可执行文件和英文模型摘要后使用；不发给外部服务。迁移 025 保存当前家长校对文字，队列与发布快照独立固定其内容，修改不影响旧课，原 PDF 字节仍按 SHA-256 验证。整单元必须全部有原生或已校对文字；理解与补充练习仅依据已校对文字，回看明确区分；配套教材首标题仍要求原生文字（后续记录已增加扫描内页练习册活动），图片语义理解、手写识别、长页及真实 Windows 依赖安装未完成。
 
 T02/T04 配套练习册支持已核验配对的扫描内页：内联本机 OCR/家长校对、唯一原题短语、原图两角选区；练习册 SHA、选区与校对文字独立固定，儿童课堂突出该原题范围，仍是原题陪做未评分。每扫描页最多一道，禁止以 OCR 线性文本推断同页题序；原生文字配套题序和首标题匹配不变。全扫描首页匹配、复杂布局及手写/音视频原题验收仍未完成。
 
 T01/T02/T04 长影音素材选段：家长可在最多一小时的授权私有影音里选 0.1–90 秒音轨窗口，FFmpeg 裁剪后仅本机 Whisper 处理选段，保持原媒体绝对毫秒时间戳，窗口与审核后的两处证据固定于课程来源。儿童由 Momo 带读、定位原素材选段并在选段结束后进入独立理解检查、补充练习；其余内容未转写。短素材完整流程保持不变，仍需真实长影音、语音准确性、多个选段组织及真机验收；无自动整部教材理解或外部语音服务。
 
 T06 私有本机课堂语音单轮：独立家长录音许可（迁移 026，默认拒绝）、每次允许、仅有效 speaking 活动和回环本机；真实 WebM/Opus、MP4/AAC、Ogg/Opus 经 bounded pipe 与 Whisper stdin/stdout 生成可编辑文本草稿，不使用外部服务、不保存录音或转写、不评分。浏览器取消/后台释放，后端断连取消和处理后复核授权，显式确认后仅产生未验证表达事件。真实设备、Windows 运行验证、连续双向语音和发音证据仍未完成。
+
+
+T01/T04 语音转写可在两段选定的签名时间依据上进行家长校对。原模型文字和审核文字均固定于私人课程快照，题目与选项按校对文字重新验证；儿童课堂仅投影审核后的依据。修改新课不会变更之前发布或复习的版本。原字幕路径维持原文。
+
+T02/T04/T08 原练习册听音题：家长选择原页印刷轨号和已有私人单音轨 WAV/MP3，或声明未取得原音。固定音轨与原题版本独立绑定。儿童可停止、重播、完成原音后独立报告尝试；缺失原音只跳过该题，原书知识题证据及后续原题不被覆盖。播放结束只算观察，不声称听懂或作答正确。恢复验收包括原音字节、同文件名不替换、数据库单独恢复缺失能力与原始证据。
+
+T06 Momo 本地课堂陪练：重读、慢读、帮助、等待和准备好等固定可控指令可直接点击或通过已确认文字触发。私有本机 5 秒 ASR 可转写英语请求，但需要孩子/家长明确核对并点击本地回应；仅使用固定支持语和本节已发布提示，未识别内容仅中性鼓励，不自动跳过、计分或改变流程。独立云端反馈在本机 ASR 模式不显示，且非本机模式仍逐次明确授权。实际合成语音转写、移动宽度浏览器、慢速本地设备朗读控制与等待取消验收通过；本机音频输出使用测试设备语音状态，并非真实手机听感测试。

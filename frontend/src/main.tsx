@@ -281,11 +281,11 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   function stopPractice(){
     if(practiceOperation.current===audioOperation.current)stopPlayback('paused');
   }
-  function readPractice(text:string){
+  function readPractice(text:string,pace:'normal'|'slow'='normal'){
     if(micActive.current||document.hidden||sending.current)return;
     stopPlayback();
     practiceOperation.current=audioOperation.current;
-    void teacherAudio.local(text);
+    void teacherAudio.local(text,pace);
   }
   const [initialGreeting]=useState(()=>initialRoom?takeFamilyGreeting():null);
   const greeting=useRef(initialGreeting);
@@ -547,8 +547,8 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
-          <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
-            onRead={readPractice} onStopRead={stopPractice} onCaptureChange={captureChanged}
+          <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id} approvedPrompt={room.activity.prompt??''}
+            onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}
             onTranscript={()=>record('practice_done')}/>
           <button disabled={busy||micBusy} onClick={()=>record('practice_done')}>我练习了</button>
           <button disabled={busy||micBusy} onClick={()=>record('practice_skip')}>跳过跟读</button>

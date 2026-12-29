@@ -66,3 +66,14 @@
 .caption-teaching-card p{font-size:1.18rem;font-weight:600;overflow-wrap:anywhere;margin:.35rem 0 .6rem}
 .caption-teaching-card.is-current{border-color:#219b85;background:#def6ed}
 .caption-teaching-card .actions{flex-wrap:wrap}
+
+.speaking-coach{width:100%;min-width:0;display:grid;gap:.65rem;padding:.85rem;border:1px solid #c7dfd4;border-radius:1rem;background:#f2faf6}
+.speaking-coach-intro{display:grid;gap:.2rem}
+.speaking-coach-intro small,.coach-reply small{color:#405d55;line-height:1.45}
+.coach-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+.coach-actions button{margin:0;min-width:0;white-space:normal}
+.coach-reply{background:#fff;border:1px solid #ddede5;border-radius:.8rem;padding:.7rem;display:grid;gap:.5rem;text-align:left}
+.coach-reply p{margin:0;font-size:1rem;overflow-wrap:anywhere}
+.speaking-coach details{display:grid;gap:.5rem;min-width:0}
+.speaking-coach details[open]>*:not(summary){margin-top:.45rem}
+.speaking-coach details input{box-sizing:border-box;width:100%;max-width:100%}

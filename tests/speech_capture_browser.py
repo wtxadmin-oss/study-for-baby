@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Thread
 import json
 import os
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright, expect, Error
 
 root = Path(__file__).resolve().parents[1]
 dist = root / "frontend/dist"
@@ -83,7 +83,8 @@ try:
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.getenv("SFB_CHROME","/usr/bin/chromium"),
                                    headless=True,args=["--no-sandbox"])
-        def scenario(*,start=True,enabled=True):
+        deferred_dialogue=[]
+        def scenario(*,start=True,enabled=True,defer_dialogue=False):
             ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             ctx.add_init_script(init)
             events=[]
@@ -94,6 +95,9 @@ try:
                 elif path==f"/api/classrooms/{sid}": value=room
                 elif path==f"/api/classrooms/{sid}/media": value={"speech":enabled,"vision":False}
                 elif path==f"/api/classrooms/{sid}/dialogue":
+                    if defer_dialogue and route.request.method=="POST":
+                        deferred_dialogue.append(route)
+                        return
                     value={"feedback":"Great job!"} if route.request.method=="POST" else {"enabled":True}
                 elif path==f"/api/classrooms/{sid}/events":
                     events.append(route.request.post_data_json)
@@ -134,7 +138,7 @@ try:
         page.get_by_role("button",name="停止朗读",exact=True).click()
         expect(page.locator(".teacher-owl.teacher-listen")).to_be_visible()
         assert page.evaluate("!speechTest.speaking")
-        page.get_by_role("button",name="请求老师反馈",exact=True).click()
+        page.get_by_role("button",name="请求云端老师反馈",exact=True).click()
         page.get_by_role("button",name="朗读反馈",exact=True).click()
         expect(page.locator(".teacher-owl.teacher-speak")).to_be_visible()
         assert page.evaluate("speechTest.lines.at(-1).text==='Great job!'")
@@ -153,6 +157,26 @@ try:
         page.get_by_role("button",name="本地朗读",exact=True).click()
         page.get_by_role("link",name="家长端",exact=True).click()
         assert page.evaluate("!speechTest.speaking")
+        ctx.close()
+
+        # A changed local turn invalidates an in-flight cloud response.
+        # Without a local device voice the response remains legible, not
+        # falsely marked spoken or completed.
+        ctx,page,events=scenario(start=False,enabled=False,defer_dialogue=True)
+        page.get_by_label("练习文字").fill("Hello Momo")
+        page.get_by_role("button",name="请求云端老师反馈",exact=True).click()
+        page.wait_for_timeout(100)
+        assert len(deferred_dialogue)==1
+        page.evaluate("speechTest.localVoice=false")
+        page.get_by_role("button",name="慢一点",exact=True).click()
+        expect(page.get_by_text("Let's say it slowly. Say hello.",exact=True)).to_be_visible()
+        expect(page.get_by_text("声音未准备好，仍可看文字",exact=True).first).to_be_visible()
+        try:
+            deferred_dialogue[0].fulfill(status=200,content_type="application/json",body=json.dumps({"feedback":"Obsolete cloud reply"}))
+        except Error:
+            pass # aborted on local intervention
+        expect(page.get_by_text("Obsolete cloud reply",exact=True)).to_have_count(0)
+        assert events==[] and page.evaluate("speechTest.lines.length===0")
         ctx.close()
 
         # Declined consent leaves current MP3 alone; affirmative consent

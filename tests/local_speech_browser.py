@@ -34,6 +34,8 @@ from main import create_app
 from test_local_classroom_speech import publish_speaking
 import local_classroom_speech as speech
 import media_runtime
+import teacher_dialogue
+teacher_dialogue._intent=lambda *args: (_ for _ in ()).throw(AssertionError("Local coach must not send text to a dialogue provider"))
 media_runtime._request=lambda *args,**kw: (_ for _ in ()).throw(AssertionError("No external speech"))
 cfg=speech.configured()
 assert cfg
@@ -48,8 +50,11 @@ try:
     with tempfile.TemporaryDirectory() as tmp:
         wav=Path(tmp)/"synthetic.wav"
         phrase=Path(tmp)/"phrase.wav"
-        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","flite=text='The book is on the table.':voice=slt",
-                        "-af","atempo=0.85","-ac","1","-ar","48000","-c:a","pcm_s16le",str(phrase)],
+        command_case=os.getenv("SFB_COACH_COMMAND_BROWSER")=="1"
+        phrase_text="Please say it again." if command_case else "The book is on the table."
+        af="atempo=0.85,apad=pad_dur=5,atrim=duration=5" if command_case else "atempo=0.85"
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"flite=text='{phrase_text}':voice=slt",
+                        "-af",af,"-ac","1","-ar","48000","-c:a","pcm_s16le",str(phrase)],
                        check=True,timeout=20)
         # The fake device can keep its cursor between a canceled and new
         # recording. Repeat synthetic speech, not a one-time burst + silence.
@@ -69,9 +74,20 @@ try:
                 "--use-file-for-fake-audio-capture="+str(wav)])
             ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,permissions=["microphone"])
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
-            ctx.add_init_script("""(()=>{window.localConsentPrompts=[];window.confirm=text=>{localConsentPrompts.push(text);return true;};})()""")
+            ctx.add_init_script("""(()=>{
+              window.localConsentPrompts=[];window.confirm=text=>{localConsentPrompts.push(text);return true;};
+              window.localCoachSpeech={lines:[],speaking:false};
+              window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
+              Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{
+                getVoices:()=>[{localService:false,lang:'en-US'},{localService:true,lang:'en-US'}],
+                speak(line){localCoachSpeech.lines.push({text:line.text,rate:line.rate,local:line.voice.localService});
+                  localCoachSpeech.speaking=true;line.onstart?.();},
+                cancel(){localCoachSpeech.speaking=false;}
+              }});
+            })()""")
             page=ctx.new_page();page.set_default_timeout(30000)
-            sockets=[];sent=[];received=[]
+            sockets=[];sent=[];received=[];dialogue_posts=[]
+            ctx.on("request",lambda req:dialogue_posts.append(req.url) if req.method=="POST" and req.url.endswith("/dialogue") else None)
             def socket(ws):
                 sockets.append(ws.url)
                 ws.on("framesent",lambda payload:sent.append(payload))
@@ -91,12 +107,25 @@ try:
             local.click();expect(local).to_be_checked();expect(cloud).not_to_be_checked()
             children=ctx.request.get(origin+"/api/family/learners").json()["learners"]
             assert len(children)==1 and children[0]["local_speech_consent"] and not children[0]["media_consent"]
+            # Also grant cloud permission to ensure the local microphone lane
+            # never offers cloud text feedback merely because both are allowed.
+            assert ctx.request.put(origin+"/api/family/learners/"+children[0]["id"]+"/media-consent",data={"consent":True}).ok
             room=ctx.request.post(origin+"/api/family/learners/"+children[0]["id"]+"/classrooms",data={"course_id":"my-colors"}).json()
             sid=room["session_id"]
             page.evaluate("(sid)=>sessionStorage.setItem('study-for-baby-s04',sid)",sid)
             page.goto(origin+"/")
             page.get_by_text("语音与文字练习",exact=True).click()
             expect(page.get_by_text("本机离线转写",exact=False).first).to_be_visible()
+            expect(page.get_by_role("button",name="请求云端老师反馈")).to_have_count(0)
+            # Quick responses use only the pinned current prompt.
+            click("慢一点")
+            assert page.evaluate("localCoachSpeech.lines.at(-1)")=={"text":"Let's say it slowly. Say: The book is on the table.","rate":.65,"local":True}
+            click("等一下")
+            expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。")).to_be_visible()
+            assert page.evaluate("!localCoachSpeech.speaking")
+            click("我准备好了")
+            assert page.evaluate("localCoachSpeech.lines.at(-1).text")=="Let's try together. Say: The book is on the table."
+            assert ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"]==[]
             click("开始本机录音")
             expect(page.get_by_role("button",name="停止录音",exact=True)).to_be_visible()
             click("取消录音")
@@ -104,12 +133,30 @@ try:
             assert not sockets
             click("开始本机录音")
             expect(page.get_by_role("button",name="停止录音",exact=True)).to_be_visible()
-            expect(page.get_by_label("练习文字")).to_have_value(re.compile("book",re.I),timeout=35000)
+            expect(page.get_by_label("练习文字")).to_have_value(re.compile("say.*again" if command_case else "book",re.I),timeout=35000)
             expect(page.get_by_text("这是本机转写草稿，可以修改；不代表发音正确。")).to_be_visible()
             assert len(sockets)==len(sent)==len(received)==1 and sockets[0].endswith("/media/local-speech")
             assert json.loads(sent[0])["activity_id"]=="w-speak" and json.loads(received[0])["status"]=="draft"
             assert any("不交给外部服务" in t for t in page.evaluate("localConsentPrompts"))
             assert ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"]==[]
+            # ASR draft does not itself speak, navigate, or score.
+            assert page.evaluate("!localCoachSpeech.speaking")
+            recognized=page.get_by_label("练习文字").input_value()
+            # Exact commands are actionable only after a deliberate tap. If
+            # a repeated recording contains extra words, a user may edit it.
+            normalized=recognized.strip().lower().rstrip(".!?")
+            if normalized not in {"please say it again","say it again","repeat"}:
+                page.get_by_label("练习文字").fill("Please say it again.")
+            click("让 Momo 回应（本地）")
+            expect(page.get_by_text("Of course. Listen again. Say: The book is on the table.",exact=True)).to_be_visible()
+            assert page.evaluate("localCoachSpeech.lines.at(-1).text")=="Of course. Listen again. Say: The book is on the table."
+            expect(page.get_by_role("button",name="确认文字",exact=True)).to_be_disabled()
+            page.get_by_label("练习文字").fill("Please skip.")
+            # A command never advances or records a practice.
+            click("让 Momo 回应（本地）")
+            expect(page.get_by_text("That's okay. Use the skip button if you want to move on.",exact=True)).to_be_visible()
+            assert ctx.request.get(origin+"/api/classrooms/"+sid).json()["evidence"]==[]
+            assert not dialogue_posts
             page.get_by_label("练习文字").fill("The book is on the table.")
             click("确认文字")
             expect(page.get_by_role("button",name="选择红色圆形")).to_be_visible()
@@ -123,7 +170,7 @@ try:
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
             assert set(cfg[1][0].parent.iterdir())==before
             browser.close()
-            print("PASS 390px real Chromium MediaRecorder synthetic microphone, separate guardian permission, cancel/no send, fileless real offline Whisper, editable draft and one ungraded event")
+            print("PASS 390px real Chromium MediaRecorder",repr(phrase_text),"actual ASR draft, local Momo coach with repeat/slow/wait/ready/skip, no dialogue request, editable draft and one ungraded event")
 finally:
     if server:
         server.should_exit=True;thread.join(10)
