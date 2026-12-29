@@ -6,7 +6,8 @@ param(
     [switch]$ShowReviewerKey,
     [switch]$UseTokenPlanPrototype,
     [switch]$UseLocalASR,
-    [switch]$UseLocalClassroomASR
+    [switch]$UseLocalClassroomASR,
+    [switch]$UseLocalOCR
 )
 $ErrorActionPreference = 'Stop'
 $backend = Join-Path $PSScriptRoot '..\backend'
@@ -68,6 +69,13 @@ $variables = @{
     STUDY_LOCAL_ASR_EXECUTABLE_SHA256 = $null
     STUDY_LOCAL_ASR_MODEL = $null
     STUDY_LOCAL_ASR_MODEL_SHA256 = $null
+    STUDY_LOCAL_READER_OCR = $null
+    STUDY_LOCAL_OCR_EXECUTABLE = $null
+    STUDY_LOCAL_OCR_EXECUTABLE_SHA256 = $null
+    STUDY_LOCAL_OCR_MODEL = $null
+    STUDY_LOCAL_OCR_MODEL_SHA256 = $null
+    STUDY_LOCAL_OCR_LOCK = $null
+    STUDY_LOCAL_OCR_LOCK_SHA256 = $null
     STUDY_REVIEWER_KEY = $reviewer.GetNetworkCredential().Password
     STUDY_REQUIRE_REVIEW = '1'
     STUDY_MEDIA_SPEECH_URL=$null
@@ -118,6 +126,17 @@ if ($UseLocalASR) {
     $variables.STUDY_LOCAL_ASR_EXECUTABLE_SHA256=$manifest.executable_sha256
     $variables.STUDY_LOCAL_ASR_MODEL=$model
     $variables.STUDY_LOCAL_ASR_MODEL_SHA256=$manifest.model_sha256
+}
+# Explicitly opt into the verified E-drive OCR runtime for this process.
+if ($UseLocalOCR) {
+    $ocr = & (Join-Path $PSScriptRoot 'verify-local-ocr.ps1')
+    $variables.STUDY_LOCAL_READER_OCR = '1'
+    $variables.STUDY_LOCAL_OCR_EXECUTABLE = $ocr.executable
+    $variables.STUDY_LOCAL_OCR_EXECUTABLE_SHA256 = $ocr.executable_sha256
+    $variables.STUDY_LOCAL_OCR_MODEL = $ocr.model
+    $variables.STUDY_LOCAL_OCR_MODEL_SHA256 = $ocr.model_sha256
+    $variables.STUDY_LOCAL_OCR_LOCK = $ocr.lock
+    $variables.STUDY_LOCAL_OCR_LOCK_SHA256 = $ocr.lock_sha256
 }
 # Never inherit search/model credentials from unrelated environments.
 $personalConfig='E:\study-for-baby-knowledge\personal-providers.xml'

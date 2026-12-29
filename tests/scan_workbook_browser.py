@@ -81,8 +81,17 @@ try:
             panel.get_by_text("查看原练习册活动页",exact=True).click()
             button=panel.get_by_role("button",name="本机识别练习册英文")
             expect(button).to_be_enabled();button.click()
-            expect(panel.get_by_label("扫描练习册校对文字")).to_have_value(re.compile(r"^2 Draw a chair\.\s*$",re.I))
-            panel.get_by_label("扫描练习册校对文字").fill("2 Draw a chair.")
+            # OCR is a draft, not authoritative. The real Windows engine
+            # can return "chatr" for this synthetic Arial scan. Require a
+            # plausible recognized line, then explicitly correct and review.
+            from difflib import SequenceMatcher
+            draft=panel.get_by_label("扫描练习册校对文字")
+            expect(draft).to_have_value(re.compile(r"^2 Draw a .+\s*$",re.I))
+            recognized=draft.input_value().strip()
+            assert SequenceMatcher(None,recognized.casefold(),"2 draw a chair.").ratio()>=.85,recognized
+            expect(panel.get_by_role("button",name="保存练习册校对文字")).to_be_disabled()
+            print("Actual OCR draft:",recognized)
+            draft.fill("2 Draw a chair.")
             assert ctx.request.get(library+"/readers/"+workbook["id"]+"/text/2").json()["origin"]=="scan_unreviewed"
             panel.get_by_label("我已对照练习册原页校对文字。").check()
             panel.get_by_role("button",name="保存练习册校对文字").click()

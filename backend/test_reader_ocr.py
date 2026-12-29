@@ -130,3 +130,41 @@ def test_actual_local_ocr(database,monkeypatch,tmp_path):
     monkeypatch.setenv("STUDY_PILOT_MODE","1")
     assert not a.get(ROOT+"/library/readers/ocr-capability").json()["available"]
     assert a.post(url+"/ocr/1",json={"confirm":True}).status_code==503
+
+
+def test_runtime_lock_rejects_modified_and_extra_files(monkeypatch,tmp_path):
+    import json
+    from fastapi import HTTPException
+    from reader_ocr import verify_runtime_lock
+    runtime=tmp_path/"locked"
+    runtime.mkdir()
+    (runtime/"tessdata").mkdir()
+    files={"tesseract.exe":b"not executable fixture", "libsample.dll":b"fixture-library",
+           "tessdata/eng.traineddata":b"fixture-model"}
+    for path,contents in files.items():
+        (runtime/path).write_bytes(contents)
+    lock=tmp_path/"lock.json"
+    lock.write_text(json.dumps({"runtime_files":[
+        {"path":path,"size":len(data),"sha256":sha256(data).hexdigest()} for path,data in files.items()]}),
+        encoding="utf-8")
+    monkeypatch.setenv("STUDY_LOCAL_OCR_LOCK",str(lock))
+    monkeypatch.setenv("STUDY_LOCAL_OCR_LOCK_SHA256",sha256(lock.read_bytes()).hexdigest())
+    executable=runtime/"tesseract.exe"
+    model=runtime/"tessdata/eng.traineddata"
+    verify_runtime_lock(executable,model)
+    # A same-size library substitution cannot pass the digest check.
+    (runtime/"libsample.dll").write_bytes(b"fixture-LIBRARY")
+    with pytest.raises(HTTPException) as mismatch:
+        verify_runtime_lock(executable,model)
+    assert mismatch.value.status_code==503
+    (runtime/"libsample.dll").write_bytes(files["libsample.dll"])
+    unknown=runtime/"unlisted.dll"
+    unknown.write_bytes(b"not executed")
+    with pytest.raises(HTTPException) as extra:
+        verify_runtime_lock(executable,model)
+    assert extra.value.status_code==503
+    unknown.unlink()
+    monkeypatch.setenv("STUDY_LOCAL_OCR_LOCK_SHA256","0"*64)
+    with pytest.raises(HTTPException) as forged:
+        verify_runtime_lock(executable,model)
+    assert forged.value.status_code==503

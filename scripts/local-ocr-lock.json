@@ -1,0 +1,350 @@
+{
+  "version": "5.5.3.20260724",
+  "extractor_version": "26.06",
+  "model_version": "tessdata_fast/4.1.0",
+  "archives": [
+    {
+      "path": "7zr.exe",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+      "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc",
+      "size": 600064
+    },
+    {
+      "path": "7z2606-x64.exe",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe",
+      "sha256": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+      "size": 1659704
+    },
+    {
+      "path": "tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+      "url": "https://github.com/tesseract-ocr/tesseract/releases/download/5.5.3/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+      "sha256": "bee9e3434bd94fd65387d9be28cd467a41f61b1275383b55b0f59a1331270ae4",
+      "size": 26573224
+    }
+  ],
+  "model": {
+    "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata",
+    "git_blob": "bbef4675053b5b468cdb477053e28b1c698ba08e",
+    "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "size": 4113088
+  },
+  "extractor_files": [
+    {
+      "path": "7z.exe",
+      "size": 574464,
+      "sha256": "dc0493429fe28136fcb177a0e77c9875cbb3b0bff5f2f8eeba4df302e98cef76"
+    },
+    {
+      "path": "7z.dll",
+      "size": 1897984,
+      "sha256": "500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e"
+    },
+    {
+      "path": "License.txt",
+      "size": 6031,
+      "sha256": "519ac0a4bded9c18ea02e0afb71f663d8c47373bd9facd3ac96a79f51d77765d"
+    }
+  ],
+  "runtime_files": [
+    {
+      "path": "doc/AUTHORS",
+      "size": 787,
+      "sha256": "720862b7253993b348fe15f37ed6e0d4feb0fc8df8324284d75975d54dd29923"
+    },
+    {
+      "path": "doc/LICENSE",
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "doc/README.md",
+      "size": 8152,
+      "sha256": "35ca53a67a2895ebdc2cf6777fc5808c1b0c5df650b896b79c82b2c4a004bd76"
+    },
+    {
+      "path": "libarchive-13.dll",
+      "size": 972210,
+      "sha256": "ddabddfdc98e1e1342ce4a7069fb4004de6c870d7bc9f4e95ef243dd18468e97"
+    },
+    {
+      "path": "libb2-1.dll",
+      "size": 34653,
+      "sha256": "77bab532b5421d6cdddb96c3ae9a4bde144eb481ccaf243336c9f8c690a50987"
+    },
+    {
+      "path": "libbrotlicommon.dll",
+      "size": 143429,
+      "sha256": "ca7bc06ead80259971badf2cd0bfc688db9154dad65f139f49a38b4be9976f97"
+    },
+    {
+      "path": "libbrotlidec.dll",
+      "size": 62461,
+      "sha256": "a142dc6cfa77cb907028aa9426f486f3d8de37855e8db2ae2894147908121881"
+    },
+    {
+      "path": "libbz2-1.dll",
+      "size": 100964,
+      "sha256": "b79cd3a7102e359ef6324e98966a67939e58ec2b651ae2847cae84a4dfa453f7"
+    },
+    {
+      "path": "libcairo-2.dll",
+      "size": 1247164,
+      "sha256": "c474166543aed18b389b20122ca2741189504994dafd86cd5ed121e95bd82ce4"
+    },
+    {
+      "path": "libcurl-4.dll",
+      "size": 1226963,
+      "sha256": "3d302f9690e810fdfd950254e2f0663d0ff768737f350c602a4ed3a06e9b6b2b"
+    },
+    {
+      "path": "libdatrie-1.dll",
+      "size": 35033,
+      "sha256": "2f784872e6404e57847201fe1e7e591bd5b5be4a319ef38ebcb36014ac7f385d"
+    },
+    {
+      "path": "libdeflate.dll",
+      "size": 99228,
+      "sha256": "3f3fc3a73bc3623dc93b37bb321c484d3731d93006fd01c0495d15711826eb44"
+    },
+    {
+      "path": "libexpat-1.dll",
+      "size": 237603,
+      "sha256": "92ae866c6c58dd2d8366aa0e6230ba8d434d5306e8d8c3a08b7e61750fc16153"
+    },
+    {
+      "path": "libffi-8.dll",
+      "size": 40945,
+      "sha256": "390e4bf8abd037abd0e1dd1f311606715e43f8efe812e5c5b8775acf2cb2f21e"
+    },
+    {
+      "path": "libfontconfig-1.dll",
+      "size": 502866,
+      "sha256": "661c44249b9b06820554940a984b783b1daae9740a4a2eb265fe77205962486f"
+    },
+    {
+      "path": "libfreetype-6.dll",
+      "size": 790651,
+      "sha256": "bbb3e6390ee229c867ef31f10e42a49a61a92e434a11d40c6139a2608ebc6194"
+    },
+    {
+      "path": "libfribidi-0.dll",
+      "size": 156403,
+      "sha256": "84930fd86a3b46b62794a3bbaff21fbbaeaade5ff7cdc70be7f717ad29af87ed"
+    },
+    {
+      "path": "libgcc_s_seh-1.dll",
+      "size": 954773,
+      "sha256": "172cfdc9d83703ec0a0ca2cee08f6cf2a166b801717ee51a56b3a63b36bc2f83"
+    },
+    {
+      "path": "libgif-7.dll",
+      "size": 45777,
+      "sha256": "5b3d837ccaab84683dd93fbaddf2d98e1a9f90e0ddb8ea73dc70157adb4d26f1"
+    },
+    {
+      "path": "libgio-2.0-0.dll",
+      "size": 1915159,
+      "sha256": "3dc3d4d477633cc9265b0796f9037a9fa387f4a1e8b7258890987a8c2c21eb0a"
+    },
+    {
+      "path": "libglib-2.0-0.dll",
+      "size": 1566649,
+      "sha256": "43f2015fccfb10e22ecece61855d9ea21835f833b6533bc53ab77b54f4d66c34"
+    },
+    {
+      "path": "libgmodule-2.0-0.dll",
+      "size": 26748,
+      "sha256": "69cf44cda7756a6ec4a926e0cf9fe81721f05d65abfab88ff83004fa508bb0e7"
+    },
+    {
+      "path": "libgobject-2.0-0.dll",
+      "size": 359475,
+      "sha256": "acf20d5ddd3d2e4b4355576f5cf662c18f42746c50f43eaccc0596592616602a"
+    },
+    {
+      "path": "libgraphite2.dll",
+      "size": 167155,
+      "sha256": "063a9ad34a5ec87d038b4646660957395224ecf2cf707917256b7d251a7c5f57"
+    },
+    {
+      "path": "libharfbuzz-0.dll",
+      "size": 1541957,
+      "sha256": "54fb644a1143b3b81d494684f299aca9ff4b72134f12a7b1cfb2bd0f8fa9cef7"
+    },
+    {
+      "path": "libiconv-2.dll",
+      "size": 1143148,
+      "sha256": "7a282a854e01be726c6cccfe46f548c716aa45b3014818468253aaa4efbcd067"
+    },
+    {
+      "path": "libicudt78.dll",
+      "size": 33120806,
+      "sha256": "47d19b605a28461d44e0d8c062c465e92c9edfb0244f023a8066f7337d317d0e"
+    },
+    {
+      "path": "libicuin78.dll",
+      "size": 3186867,
+      "sha256": "af3341827897a41ab16667ee0699acdb2b0338c3bf4ecc7f510a324f18755422"
+    },
+    {
+      "path": "libicuuc78.dll",
+      "size": 1999466,
+      "sha256": "3186171e946552e2a5e371cd0bc68bf37bd6e229a85dbb0d3c40231cf0858b49"
+    },
+    {
+      "path": "libidn2-0.dll",
+      "size": 247081,
+      "sha256": "9880b52651a0247640a2531d777380f7c35fac7efa7e3979b265ddcb78db8642"
+    },
+    {
+      "path": "libintl-8.dll",
+      "size": 298731,
+      "sha256": "0537c3dd2378218508ebe3cc416d72a99ee2d24ae1c5525e23458f32544ef861"
+    },
+    {
+      "path": "libjbig-0.dll",
+      "size": 62083,
+      "sha256": "275a827ba6839d47cfdbe059db1b1b403a92ff26e2b76a29362915487868bef2"
+    },
+    {
+      "path": "libjpeg-8.dll",
+      "size": 967968,
+      "sha256": "b564d34adaca83e73af0e2231719dd0198ea6cd074c64b2ba85bfd7182f27db7"
+    },
+    {
+      "path": "libleptonica-6.dll",
+      "size": 2850600,
+      "sha256": "1869b44e3d46fd830620b042477e5d60a950779582f38f60291547efb27792f1"
+    },
+    {
+      "path": "libLerc.dll",
+      "size": 804265,
+      "sha256": "6887fb5aeabf382a835a4cb693025e8d48d9c90e82ca4eae5d2d8ffb70c6ca9a"
+    },
+    {
+      "path": "liblz4.dll",
+      "size": 158649,
+      "sha256": "35f917274bca8f19677ba66f1b3cc3c83568c3249fc43215fc16e76439c8e856"
+    },
+    {
+      "path": "liblzma-5.dll",
+      "size": 191836,
+      "sha256": "dc9edb9bd83b0371fe68d96cb3e70cd17b7a5aba958326a18f8210cb812432e9"
+    },
+    {
+      "path": "libopenjp2-7.dll",
+      "size": 519082,
+      "sha256": "123587086cb1a25d2a338fb9b7c1d6bda10bf9062625b4f08c6a92b3d9cafe47"
+    },
+    {
+      "path": "libpango-1.0-0.dll",
+      "size": 437317,
+      "sha256": "a7722692aa345f88cd0cb0296ad144e14b89a25c9926b5c3bac815331bba2127"
+    },
+    {
+      "path": "libpangocairo-1.0-0.dll",
+      "size": 84876,
+      "sha256": "f0efa65511bc8f35186e9adf4628fb9ed505b31435a93afe218ae6c348197954"
+    },
+    {
+      "path": "libpangoft2-1.0-0.dll",
+      "size": 112015,
+      "sha256": "adeeffc8438397998f449f8da1bd3832f4c031215415d7ed21109582dc6908a6"
+    },
+    {
+      "path": "libpangowin32-1.0-0.dll",
+      "size": 112948,
+      "sha256": "08a8ac72c621158d47eb713139e0ad9021c43bef1af01f1365a41fb7f33272c8"
+    },
+    {
+      "path": "libpcre2-8-0.dll",
+      "size": 717955,
+      "sha256": "a499fb8a7eff453d6e4f0842576bc5171d40a1505d8f7f13fff6cee51b738a62"
+    },
+    {
+      "path": "libpixman-1-0.dll",
+      "size": 740378,
+      "sha256": "55ce45825eb8e825c635416171be4736147a6b0b690469f545d8c4ae8e85b4a3"
+    },
+    {
+      "path": "libpng16-16.dll",
+      "size": 264269,
+      "sha256": "3737838ee8d6b893df7bdabf7439775371a57dce7e17ee6b35586023c64bd9ab"
+    },
+    {
+      "path": "libpsl-5.dll",
+      "size": 105304,
+      "sha256": "b31fc70eda598a39b65fe2736d815518db0652d641346f75eac40c2a0499b058"
+    },
+    {
+      "path": "libsharpyuv-0.dll",
+      "size": 53757,
+      "sha256": "ab0c9f61dc69b6bcdff1011e215f8d5fd6e5096aba9be3386ab87f217fbbeffe"
+    },
+    {
+      "path": "libssh2-1.dll",
+      "size": 271318,
+      "sha256": "ee7fe3e749859334c99e9261689481dd879811122598d22585421f95d29fc7ae"
+    },
+    {
+      "path": "libstdc++-6.dll",
+      "size": 26390974,
+      "sha256": "5fe5d4d8f6636eb6f2dc55be99dc5dc8a6c40db1abdf592e84480d1e6985abd0"
+    },
+    {
+      "path": "libtesseract-5.dll",
+      "size": 3501048,
+      "sha256": "54d54528b453ce3a5ba79487687f8df43e7b194b9ea97beba74200453fe1fb46"
+    },
+    {
+      "path": "libthai-0.dll",
+      "size": 72294,
+      "sha256": "5d741974fdec19e0f6cddbcdb539428af0c7392740a056634714c2884157fdb9"
+    },
+    {
+      "path": "libtiff-6.dll",
+      "size": 625178,
+      "sha256": "47fe69165bf8e211aaa84224f51f145dc894e330fe7ca167f7c99419e0c8c894"
+    },
+    {
+      "path": "libunistring-5.dll",
+      "size": 2251328,
+      "sha256": "b91e2850d3668d4931056a8f4d35783b8ec3eea3735485108a936a072cd16071"
+    },
+    {
+      "path": "libwebp-7.dll",
+      "size": 749724,
+      "sha256": "c6c21a10f8cfe13270832e64640b82709e1d87b956b5f15af435a6c25acd6bbf"
+    },
+    {
+      "path": "libwebpmux-3.dll",
+      "size": 82858,
+      "sha256": "2c8a2e9d7901ec65330f31f9989c2a07ef0506e903b485fcd8b241a6bab9b88f"
+    },
+    {
+      "path": "libwinpthread-1.dll",
+      "size": 65955,
+      "sha256": "6a661d5846d80a91394dbb9b2dab87ba3cc705eac80ad45fe73677bff70cd6d2"
+    },
+    {
+      "path": "libzstd.dll",
+      "size": 1218273,
+      "sha256": "b95c223a9548a9ecf51377c962e0bc8f0c51eb0c6f67a296dbc885996f0dd40d"
+    },
+    {
+      "path": "tessdata/eng.traineddata",
+      "size": 4113088,
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+    },
+    {
+      "path": "tesseract.exe",
+      "size": 1867784,
+      "sha256": "c66f0f12ed76f6aa455dac97684bbc86756d6a732380bee09122454cfda3f420"
+    },
+    {
+      "path": "zlib1.dll",
+      "size": 128488,
+      "sha256": "93e9243a44c29200eeacaf9658efe2558581770e4b11ca4b500e18e424a6e3b5"
+    }
+  ]
+}
