@@ -220,7 +220,9 @@ def paired_prepare_recovery(mobile,editor,outsider):
             page.get_by_label("课程来源").select_option("reader")
             page.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
             page.locator('details[aria-label="单元原书与练习册配对"]').get_by_role("button",name="核验固定版本").click()
-            return page.get_by_role("form",name="原书与原练习册课堂")
+            form=page.get_by_role("form",name="原书与原练习册课堂")
+            form.get_by_role("button",name="展开全部（高级）").click()
+            return form
 
         page.reload()
         form=open_pair()

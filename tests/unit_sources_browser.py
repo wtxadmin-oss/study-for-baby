@@ -121,6 +121,7 @@ try:
             panel.get_by_role("button",name="核验固定版本").click()
             companion=panel.get_by_role("form",name="原书与原练习册课堂")
             expect(companion).to_be_visible()
+            companion.get_by_role("button",name="展开全部（高级）").click()
             for label,value in [
                 ("本次原页学习目标","Learn a classroom object."),
                 ("理解题 PDF 页码","4"),
@@ -171,16 +172,23 @@ try:
             assert ctx.request.get(origin+"/api/classrooms/"+sid+"/workbook-page/4").body()!=pupil_page
             assert ctx.request.get(origin+"/api/classrooms/"+sid+"/reader-page/4").status==404
             companion=page.get_by_role("region",name="原练习册陪伴")
-            companion.get_by_text("需要 Momo 的提示？",exact=True).click()
+            hint=companion.get_by_text("需要 Momo 的提示？",exact=True)
+            expect(hint).to_have_count(1)
+            hint.click()
             expect(companion.get_by_text("Think about its shape.",exact=True)).to_be_visible()
             companion.get_by_role("button",name="听 Momo 提示",exact=True).click()
             page.wait_for_function("workbookSpeech.includes('Think about its shape.')")
+            # The teacher cue and source coach share a phase but are separate
+            # siblings. Re-renders must not duplicate the original hint.
+            expect(hint).to_have_count(1)
+            expect(companion.get_by_role("button",name="听 Momo 提示",exact=True)).to_have_count(1)
             page.reload()
             expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
             expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_enabled()
             page.get_by_role("button",name="我尝试了（未评分）").click()
             expect(page.get_by_text("原练习册第 2 / 3 题",exact=True)).to_be_visible()
             expect(page.get_by_role("img",name="原练习册第 4 页")).to_be_visible()
+            expect(page.get_by_text("需要 Momo 的提示？",exact=True)).to_have_count(1)
             page.get_by_text("需要 Momo 的提示？",exact=True).click()
             expect(page.get_by_text("Point at each pencil.",exact=True)).to_be_visible()
             expect(page.get_by_text("Think about its shape.",exact=True)).to_have_count(0)

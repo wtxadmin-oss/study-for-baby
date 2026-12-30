@@ -80,6 +80,7 @@ try:
             page.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
             click("核验固定版本")
             form=page.get_by_role("form",name="原书与原练习册课堂")
+            form.get_by_role("button",name="展开全部（高级）").click()
             for label,value in [("本次原页学习目标","Learn a classroom object."),
                 ("理解题 PDF 页码","2"),("理解题英语问题","What color is the door?"),
                 ("理解题正确选项","Blue"),("理解题其他选项","Red"),("理解题原页证据","blue door")]:

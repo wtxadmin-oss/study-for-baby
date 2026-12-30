@@ -559,7 +559,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   }
 
   const sourceCoach=room?.activity&&(room.activity.kind==='reading'||room.activity.kind==='workbook')&&originalPageReady&&!pending.current?
-    <SourceCoach key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
+    <SourceCoach key={'source-coach:'+room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
       sourceMode={room.activity.kind} disabled={busy}
       approvedPrompt={room.activity.kind==='reading'&&'reader_text' in room.activity&&typeof room.activity.reader_text==='string'?room.activity.reader_text:''}
       onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>:null;
@@ -645,7 +645,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
             </>:<p role="status">对应原音未提供或固定文件不可用。本题只能跳过（未验证）。</p>}
           </section>}
 
-          {originalPageReady&&room.activity.workbook_hint&&<details key={room.session_id+':'+room.phase}><summary>需要 Momo 的提示？</summary>
+          {originalPageReady&&room.activity.workbook_hint&&<details key={'workbook-hint:'+room.session_id+':'+room.phase}><summary>需要 Momo 的提示？</summary>
             <p lang="en">{room.activity.workbook_hint}</p>
             <button className="secondary" disabled={busy||micBusy||workbookAudioPlaying} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
           </details>}

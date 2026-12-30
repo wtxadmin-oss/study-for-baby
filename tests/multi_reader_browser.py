@@ -143,6 +143,7 @@ try:
             panel.get_by_role("button",name="核验固定版本").click()
             form=panel.get_by_role("form",name="原书与原练习册课堂")
             expect(form).to_be_visible()
+            form.get_by_role("button",name="展开全部（高级）").click()
             form.get_by_label("本次原页学习目标").fill("Read the two classroom pages.")
             draft_path=base+"/unit-sources/"+created.json()["id"]+"/draft"
             # A partly filled form is saveable without satisfying the course's required fields.
@@ -216,7 +217,9 @@ try:
                 target.get_by_label("课程来源").select_option("reader")
                 target.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
                 target.locator('details[aria-label="单元原书与练习册配对"]').get_by_role("button",name="核验固定版本").click()
-                return target.get_by_role("form",name="原书与原练习册课堂")
+                result=target.get_by_role("form",name="原书与原练习册课堂")
+                result.get_by_role("button",name="展开全部（高级）").click()
+                return result
             peer_form=reopen_pair(other_page)
             expect(peer_form.get_by_label("本次原页学习目标")).to_have_value("Read the two classroom pages.")
             expect(peer_form.get_by_label("原题编号与短语（从该页复制）")).to_have_value("2 Draw a chair.")

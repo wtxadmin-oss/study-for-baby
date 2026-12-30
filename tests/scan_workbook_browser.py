@@ -74,6 +74,7 @@ try:
             page.get_by_role("button",name="核验固定版本").click()
             panel=page.get_by_role("form",name="原书与原练习册课堂")
             expect(panel).to_be_visible()
+            panel.get_by_role("button",name="展开全部（高级）").click()
             for label,value in (("本次原页学习目标","Classroom objects"),("理解题 PDF 页码","2"),("理解题英语问题","Where is the book?"),
                 ("理解题正确选项","On the table"),("理解题其他选项","Under the chair"),("理解题原页证据","book is on the table"),
                 ("练习册 PDF 页码","2"),("Momo 的一条英语提示（家长核对）","Think of the four legs.")):

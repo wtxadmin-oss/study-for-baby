@@ -1,0 +1,45 @@
+import type {PairedDraft,Exercise} from './paired-draft';
+
+export const prepSteps = ['goal','reading','workbook','review'] as const;
+export type PrepStep = typeof prepSteps[number];
+type Range = {first_page:number;last_page:number};
+export type PrepIssues = Record<Exclude<PrepStep,'review'>,string[]>;
+export const prepLabels:Record<PrepStep,string>={goal:'学习目标',reading:'原书共读',workbook:'原练习册',review:'核对并准备'};
+
+const text=(s:string,max=160)=>s.trim().length>0&&s.trim().length<=max;
+const inRange=(page:number,range:Range)=>Number.isInteger(page)&&page>=range.first_page&&page<=range.last_page;
+const normalized=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase();
+const ordered=(items:{page:number}[])=>items.every((item,i)=>i===0||items[i-1].page<=item.page);
+
+/** Local completeness only. Exact original text, authorization, audio locator,
+ * media bytes and source order are still independently verified by the server. */
+export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,workbook:Range):PrepIssues{
+  const issues:PrepIssues={goal:[],reading:[],workbook:[]};
+  if(!text(packet.objective))issues.goal.push('填写本单元学习目标。');
+  const checks=packet.checks;
+  if(checks.length<1||checks.length>8||!ordered(checks)||checks.some(c=>!inRange(c.page,pupil)))
+    issues.reading.push('理解题必须在固定学生用书范围内，按原页顺序排列。');
+  if(checks.some(c=>![c.question,c.correct,c.alternate,c.evidence].every(s=>text(s))||normalized(c.correct)===normalized(c.alternate)))
+    issues.reading.push('补齐问题、两个不同选项及原页证据。');
+  if(new Set(checks.map(c=>normalized(c.question))).size!==checks.length)
+    issues.reading.push('理解题问题不能重复。');
+  if(packet.pupil_audio.some(a=>!inRange(a.page,pupil)||!text(a.track_label,80)))
+    issues.reading.push('填写已选择的学生用书印刷音轨标识。');
+  const media=packet.unit_media??[];
+  if(media.length>4||!ordered(media)||new Set(media.map(m=>m.page)).size!==media.length||
+    media.some(m=>!inRange(m.page,pupil)||!text(m.label)||!/^[a-f0-9]{64}$/.test(m.sha256)))
+    issues.reading.push('重新核对补充素材的位置、提示和固定版本。');
+  if(exercises.length<1||exercises.length>12||!ordered(exercises)||exercises.some(e=>!inRange(e.page,workbook)||
+    e.printed_page!==null&&(!Number.isInteger(e.printed_page)||e.printed_page<1||e.printed_page>9999)))
+    issues.workbook.push('原练习册活动必须在固定页码范围内，按原页顺序排列。');
+  if(exercises.some(e=>!text(e.label)||e.label.trim().split(/\s+/).length<2||!text(e.hint)))
+    issues.workbook.push('填写每道原题编号与短语、Momo 英语提示。');
+  if(exercises.some(e=>e.audio&&!text(e.audio.track_label,80)))
+    issues.workbook.push('填写已选择的练习册印刷音轨标识。');
+  if(new Set(exercises.map(e=>e.page+':'+normalized(e.label))).size!==exercises.length)
+    issues.workbook.push('同一原页的原题短语不能重复。');
+  if(exercises.some(e=>!e.confirm_reviewed))
+    issues.workbook.push('逐道核对原题和提示，完成本次勾选。');
+  return issues;
+}
+export function prepComplete(issues:PrepIssues){return Object.values(issues).every(items=>items.length===0);}

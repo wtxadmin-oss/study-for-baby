@@ -87,8 +87,23 @@ try:
                 expect(form.get_by_role("button",name="保存备课草稿")).to_be_visible()
                 return form
             form=open_form()
-            for label,value in [("本次原页学习目标","Learn a classroom object."),
-                ("理解题 PDF 页码","2"),("理解题英语问题","What color is the door?"),
+            def go(part):
+                form.get_by_role("navigation",name="备课步骤").get_by_role("button",name=part,exact=False).click()
+            expect(form.get_by_label("本次原页学习目标")).to_be_visible()
+            assert form.locator("input:visible,select:visible,textarea:visible").count()==1
+            assert form.evaluate("(el)=>el.getBoundingClientRect().height")<1200
+            form.evaluate("(el)=>el.scrollIntoView({block:'start'})")
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-paired-prep-after.png"))
+            print("STAGED visible fields",form.locator("input:visible,select:visible,textarea:visible").count(),
+                  "height",form.evaluate("(el)=>Math.round(el.getBoundingClientRect().height)"))
+            go("核对并准备")
+            expect(form.get_by_role("button",name="准备原书与练习册课堂")).to_be_disabled()
+            expect(form.get_by_text("还需完成以下内容")).to_be_visible()
+            assert not ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]
+            form.get_by_role("button",name="返回学习目标").click()
+            form.get_by_label("本次原页学习目标").fill("Learn a classroom object.")
+            form.get_by_role("button",name="下一步：原书共读").click()
+            for label,value in [("理解题 PDF 页码","2"),("理解题英语问题","What color is the door?"),
                 ("理解题正确选项","Blue"),("理解题其他选项","Red"),("理解题原页证据","blue door")]:
                 form.get_by_label(label,exact=True).fill(value)
             form.get_by_text("加入家庭补充图片 / 视频",exact=False).click()
@@ -100,22 +115,48 @@ try:
                 expect(form.get_by_text(f"PDF 第 {n} 页之后 · {label}",exact=True)).to_be_visible()
             expect(form.get_by_role("img",name="已选补充图片")).to_be_visible()
             expect(form.get_by_label("已选补充视频")).to_be_visible()
+            form.get_by_role("button",name="下一步：原练习册").click()
             group=form.get_by_role("group",name="原练习册第 1 题",exact=True)
             group.get_by_label("练习册 PDF 页码").fill("2")
             group.get_by_label("原题编号与短语（从该页复制）").fill("2 Draw a door.")
             group.get_by_label("Momo 的一条英语提示（家长核对）").fill("Take your time.")
             group.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            form.get_by_role("button",name="下一步：核对并准备").click()
+            expect(form.get_by_text("家庭补充素材 · 2 项",exact=True)).to_be_visible()
+            expect(form.get_by_text("原书共读 · 2 页",exact=True)).to_be_visible()
+            form.get_by_text("查看原页顺序与所有题目",exact=True).click()
+            timeline=form.locator(".sfb-prep-overview details")
+            content=timeline.inner_text()
+            assert content.index("PDF 1 · 原书共读")<content.index("Look at these shapes.")<content.index("PDF 2 · 原书共读")<content.index("What color is the door?")<content.index("Watch the colors.")<content.index("2 Draw a door.")
+            form.get_by_text("查看原页顺序与所有题目",exact=True).click()
+            expect(form.get_by_role("button",name="准备原书与练习册课堂")).to_be_disabled()
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-paired-prep-review.png"))
             form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             form.get_by_role("button",name="保存备课草稿").click()
             expect(form.get_by_text("备课草稿已保存",exact=False)).to_be_visible()
             draft=ctx.request.get(base+"/unit-sources/"+pair["id"]+"/draft").json()["draft"]
             assert [x["media_id"] for x in draft["unit_media"]]==[image_id,video_id]
             form=open_form()
+            expect(form.get_by_label("本次原页学习目标")).to_have_value("Learn a classroom object.")
+            go("核对并准备")
             expect(form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")).not_to_be_checked()
+            expect(form.get_by_role("button",name="准备原书与练习册课堂")).to_be_disabled()
+            go("原书共读")
             form.get_by_text("加入家庭补充图片 / 视频",exact=False).click()
             expect(form.get_by_text("PDF 第 1 页之后 · Look at these shapes.",exact=True)).to_be_visible()
             expect(form.get_by_text("PDF 第 2 页之后 · Watch the colors.",exact=True)).to_be_visible()
+            go("原练习册")
+            expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
             form.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            go("核对并准备")
+            form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
+            expect(form.get_by_role("button",name="准备原书与练习册课堂")).to_be_enabled()
+            # Editing an earlier step must invalidate only final review, never lose selected sources.
+            go("学习目标")
+            form.get_by_label("本次原页学习目标").fill("Learn a classroom object. Read together.")
+            go("核对并准备")
+            expect(form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")).not_to_be_checked()
+            expect(form.get_by_role("button",name="准备原书与练习册课堂")).to_be_disabled()
             form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             form.get_by_role("button",name="准备原书与练习册课堂").click()
             expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=25000)
@@ -165,7 +206,7 @@ try:
             assert history["unit_progress"]["media"]=={"total":2,"viewed":2,"unverified":0}
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
             browser.close()
-            print("PASS 390px paired source authoring, exact draft restore without approval, image display, real video playback, version-bound source routes and independent evidence.")
+            print("PASS 390px four-step paired authoring, incomplete review gate, saved draft reload, edit invalidates review, real image/video playback and independent original evidence.")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

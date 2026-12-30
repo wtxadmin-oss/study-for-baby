@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitMediaPicker} from './unit-media-picker';
+import {prepSteps,prepLabels,prepIssues,prepComplete,type PrepStep} from './paired-prep';
 import type {WorkbookRegion} from './api';
 import {prepareLocatorKey,readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
 import {newExercise,pairedDraftPayload,restorePairedDraft,type AudioRequirement,type Exercise,type DraftReceipt,type UnitMedia} from './paired-draft';
@@ -51,19 +52,22 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
   const [workbook,setWorkbook]=useState<Component>(()=>initial('9781009810081'));
   const [hasWorkbook,setHasWorkbook]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState<Manifest[]>([]),[detail,setDetail]=useState<Manifest|null>(null);
+  const [newSource,setNewSource]=useState(false);
   const detailsRef=useRef<HTMLDetailsElement|null>(null);
+  const selectedRef=useRef<HTMLElement|null>(null);
   const selectionLoad=useRef(0);
   async function refresh(){const r=await familyRequest<{items:Manifest[]}>(root);setSaved(r.items);}
-  useEffect(()=>{void refresh().catch(()=>setError('无法加载已有单元来源。'));},[]);
+  useEffect(()=>{let live=true;void familyRequest<{items:Manifest[]}>(root).then(r=>{if(live){setSaved(r.items);if(!r.items.length)setNewSource(true);}}).catch(()=>{if(live)setError('无法加载已有单元来源。');});return()=>{live=false;};},[]);
   useEffect(()=>{
     if(!manifestSelection)return;
     let live=true;const current=++selectionLoad.current;
     if(detailsRef.current){detailsRef.current.open=true;detailsRef.current.scrollIntoView({block:'start'});}
-    setDetail(null);setError('');
+    setDetail(null);setError('');setNewSource(false);
     void familyRequest<Manifest>(root+'/'+manifestSelection.id)
       .then(result=>{if(live&&current===selectionLoad.current)setDetail(result);}).catch(()=>{if(live&&current===selectionLoad.current)setError('固定原书来源暂不可用，请重新核验。');});
     return()=>{live=false;};
   },[manifestSelection?.nonce]);
+  useEffect(()=>{if(detail)selectedRef.current?.scrollIntoView({block:'start'});},[detail]);
   async function run(fn:()=>Promise<void>){
     selectionLoad.current++;setBusy(true);setError('');try{await fn();}catch(e){
       const code=e instanceof Error?e.message:'';
@@ -76,10 +80,11 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
   return <details ref={detailsRef} className="sfb-panel" aria-label="单元原书与练习册配对">
     <summary>配对学生用书与配套练习册（可选）</summary>
     <p>同一 ISBN 系列不代表同一个单元。这里分别核对实际单元首页并保存两个独立版本，也可记录练习册尚未取得。保存来源后可按顺序选原练习册活动，和学生用书带读一起准备课堂；不会自动生成原版答案或发布课堂。</p>
-    <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
+    <button type="button" className="secondary" aria-expanded={newSource} disabled={busy} onClick={()=>setNewSource(v=>!v)}>{newSource?'收起新增配对':'新增单元配对'}</button>
+    <form hidden={!newSource} className="sfb-form sfb-pair-hidden" onSubmit={e=>{e.preventDefault();void run(async()=>{
       const result=await familyRequest<Manifest>(root,'POST',{unit_number:number,unit_title:title,pupil_book:submitSource(reading),
         activity_book:hasWorkbook?submitSource(workbook):null});
-      setDetail(result);await refresh();
+      setDetail(result);setNewSource(false);await refresh();
     });}}>
       <label>原书单元编号<input required type="number" min={1} max={99} value={number} disabled={busy} onChange={e=>{setNumber(Number(e.target.value));resetReview();}}/></label>
       <label>原书单元标题<input required maxLength={100} value={title} disabled={busy} onChange={e=>{setTitle(e.target.value);resetReview();}}/></label>
@@ -93,9 +98,9 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
     {!!saved.length&&<div><h4>已保存的单元来源</h4>{saved.map(s=><article className="sfb-result" key={s.id}>
       <strong>Unit {s.manifest.unit_number} · {s.manifest.unit_title}</strong>
       <p>{s.manifest.pupil_book.title} / {s.manifest.activity_book?.title??'未提供练习册'}</p>
-      <button className="secondary" disabled={busy} onClick={()=>void run(async()=>setDetail(await familyRequest<Manifest>(root+'/'+s.id)))}>核验固定版本</button>
+      <button className="secondary" disabled={busy} onClick={()=>void run(async()=>{setDetail(await familyRequest<Manifest>(root+'/'+s.id));setNewSource(false);})}>核验固定版本</button>
     </article>)}</div>}
-    {detail&&<section aria-label="已核对的单元来源"><h4>Unit {detail.manifest.unit_number} · {detail.manifest.unit_title}</h4>
+    {detail&&<section ref={selectedRef} aria-label="已核对的单元来源"><h4>Unit {detail.manifest.unit_number} · {detail.manifest.unit_title}</h4>
       {(['pupil_book','activity_book'] as const).map(role=>{const s=detail.manifest[role],status=detail.availability?.[role];return <article className="sfb-result" key={role}>
         <strong>{role==='pupil_book'?'学生用书':'配套练习册'} · {status==='available'?'固定版本可用':status==='unavailable'?'原文件缺失，未验证':'未提供'}</strong>
         {s&&<><p>{s.title} · PDF 第 {s.first_page}–{s.last_page} 页{s.printed_first_page!==null?' · 首页印刷页 '+s.printed_first_page:''}</p>
@@ -225,6 +230,27 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [pendingPrepareId,setPendingPrepareId]=useState<string|null>(initialPrepare?.id??null);
   const [prepareNotice,setPrepareNotice]=useState('');
   const preparing=useRef(false);
+  const [step,setStep]=useState<PrepStep>('goal');
+  const [showAll,setShowAll]=useState(false);
+  const formRef=useRef<HTMLFormElement|null>(null);
+  const headingRef=useRef<HTMLHeadingElement|null>(null);
+  const focusStep=useRef(false);
+  const issues=prepIssues(packet,exercises,pupil,workbook);
+  const complete=prepComplete(issues);
+  const editingBlocked=busy||mediaResolving;
+  function navigate(next:PrepStep){
+    if(editingBlocked)return;
+    formRef.current?.querySelectorAll<HTMLMediaElement>('audio,video').forEach(media=>media.pause());
+    setSharing(false);
+    if(next===step&&!showAll){headingRef.current?.focus({preventScroll:true});headingRef.current?.scrollIntoView({block:'start'});return;}
+    focusStep.current=true;setShowAll(false);setStep(next);
+  }
+  useEffect(()=>{
+    if(!focusStep.current)return;
+    focusStep.current=false;headingRef.current?.focus({preventScroll:true});headingRef.current?.scrollIntoView({block:'start'});
+  },[step,showAll]);
+  const visible=(part:PrepStep)=>showAll||step===part;
+  const stepIndex=prepSteps.indexOf(step);
 
   function clearOperation(op:PrepareOperation){
     if(operation.current!==op)return;
@@ -342,7 +368,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   function removeExercise(key:string){setExercises(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
   const stripKey=({key,...value}:Exercise)=>value;
   async function prepare(){
-    if(busy||mediaResolving||preparing.current||!checksOrdered||draftConflict||!reviewed||exercises.some(x=>!x.confirm_reviewed))return;
+    if(busy||mediaResolving||preparing.current||!complete||draftConflict||!reviewed||!visible('review'))return;
     preparing.current=true;setBusy(true);setError('');setNotice('');setPrepareNotice('');
     let op=operation.current;
     const first=op===null;
@@ -384,18 +410,36 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       }
     }finally{preparing.current=false;setBusy(false);}
   }
-  return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
-    <h4>准备原书与原练习册课堂</h4>
-    <section className="sfb-result" aria-label="家庭备课草稿">
+  return <form ref={formRef} noValidate className="sfb-form sfb-pair-prep" aria-label="原书与原练习册课堂"
+    onSubmit={e=>{e.preventDefault();if(visible('review'))void prepare();}}>
+    <header className="sfb-prep-header">
+      <small>整单元备课 · Unit {detail.manifest.unit_number}</small><h3>跟 Momo 一起学</h3>
+      <p>{detail.manifest.unit_title} · 原书、理解检查、配套练习</p>
+    </header>
+    <nav aria-label="备课步骤" className="sfb-prep-nav">{prepSteps.map((part,index)=>{
+      const ready=part==='review'?complete&&reviewed:issues[part].length===0;
+      return <button key={part} type="button" className="secondary" aria-current={!showAll&&step===part?'step':undefined}
+        disabled={editingBlocked} onClick={()=>navigate(part)}><span className="sfb-step-number">{index+1}</span><span>{prepLabels[part]}<small>{ready?'已填写':'待完成'}</small></span></button>;
+    })}</nav>
+    <button type="button" className="secondary sfb-prep-expand" aria-pressed={showAll} disabled={editingBlocked} onClick={()=>{
+      formRef.current?.querySelectorAll<HTMLMediaElement>('audio,video').forEach(media=>media.pause());setSharing(false);setShowAll(v=>!v);
+    }}>{showAll?'返回分步备课':'展开全部（高级）'}</button>
+    <section className="sfb-prep-draft" aria-label="家庭备课草稿">
       <strong>备课草稿 {draftRevision!==null&&draftRevision>0?('V'+draftRevision):''}</strong>
       <p>{draftRevision===null?'正在读取或尚未取得草稿版本。':dirty?'本次输入尚未保存。':draftRevision>0?'当前输入与已保存草稿一致。':'尚未保存，可填写后保存。'}</p>
-      <small>支持暂存未完成的题目、提示、原音及补充素材选择。再次打开时必须重新核对，不保留审核或模型发送许可。</small>
       <div className="actions"><button type="button" disabled={busy||mediaResolving||draftRevision===null||!dirty||draftConflict} onClick={()=>void saveDraft()}>保存备课草稿</button>
         <button type="button" className="secondary" disabled={busy||mediaResolving} onClick={()=>void reloadDraft()}>读取服务器草稿</button></div>
       {draftNotice&&<p role="status">{draftNotice}</p>}
     </section>
-    <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的原练习册活动（最多 12 道，按原页顺序），不把绘画、手写或操作题改成选择题，不自动评分。</p>
+    <h4 ref={headingRef} tabIndex={-1} className="sfb-prep-heading">{showAll?'全部备课内容':(stepIndex+1)+' / 4 · '+prepLabels[step]}</h4>
+    <section hidden={!visible('goal')} className="sfb-prep-part" aria-label="学习目标">
+    <div className="sfb-prep-sources">
+      <div><strong>学生用书 · {pupil.last_page-pupil.first_page+1} 页</strong><small>{pupil.title} · PDF {pupil.first_page}–{pupil.last_page}</small></div>
+      <div><strong>配套练习册 · {workbook.last_page-workbook.first_page+1} 页</strong><small>{workbook.title} · PDF {workbook.first_page}–{workbook.last_page}</small></div>
+    </div>
+    <small>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 原题不自动评分。</small>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
+    <details open={showAll||undefined}><summary>学生用书 AI 辅助备课（可选）</summary>
     <fieldset className="sfb-form" disabled={busy}><legend>学生用书 AI 辅助备课（可选）</legend>
       <p>只建议学生用书学习目标和 1–8 道理解题。不发送原练习册、原音或扫描校对文字，不生成原练习册答案。每次限 16 页、6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次（与其他原书建议共用）。</p>
       {suggestionScope?<><p>{suggestionScope==='hosted'?'受邀 HTTPS 试点的第三方应用模型可能产生普通按量费用。':'本机个人模型服务。'} 只发送当前固定学生用书范围内的教育文字。</p>
@@ -404,7 +448,9 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       <label className="sfb-check"><input type="checkbox" checked={sharing} onChange={e=>setSharing(e.target.checked)}/>我有权发送当前固定学生用书的教育文字，所选页不含儿童姓名、档案或其他隐私。</label>
       <button type="button" className="secondary" disabled={!sharing||pupil.last_page-pupil.first_page+1>16} onClick={()=>void suggestChecks()}>生成并替换学生用书理解题</button>
       </>:<small>当前未开启适用的原书建议服务，可完整手动备课。</small>}
-    </fieldset>
+    </fieldset></details>
+    </section>
+    <section hidden={!visible('reading')} className="sfb-prep-part" aria-label="原书共读">
     <p>在学生用书不同原页安排 1–8 道理解检查。问题按原页顺序，答题后继续读完整单元，再进入原练习册。</p>
     {checks.map((check,index)=><fieldset key={check.key} className="sfb-form" disabled={busy}><legend>{checks.length===1?'学生用书理解检查（家长核对，可计分）':('学生用书理解检查 '+(index+1)+'（家长核对，可计分）')}</legend>
       <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck(check.key,{page:Number(e.target.value)})}/></label>
@@ -434,7 +480,10 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     </details>
     <UnitMediaPicker key={detail.id} first={pupil.first_page} last={pupil.last_page}
       files={mediaFiles} selected={unitMedia} disabled={busy} onResolving={setMediaResolving} onChange={items=>{setUnitMedia(items);setReviewed(false);}}/>
+    </section>
+    <section hidden={!visible('workbook')} className="sfb-prep-part" aria-label="原练习册">
     <h4>原练习册活动（按出现顺序，未评分）</h4>
+    <p>Momo 陪孩子做实际原题，绘画、手写和操作题保持原样。只记录尝试，不自动评分。</p>
     {exercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
       <legend>原练习册第 {index+1} 题</legend>
       <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise(exercise.key,{page:Number(e.target.value),scan_region:undefined})}/></label>
@@ -462,13 +511,47 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     </fieldset>)}
     <button type="button" className="secondary" disabled={busy||exercises.length>=12} onClick={addExercise}>添加下一道原题</button>
     <small>已选择 {exercises.length} / 12 道原题，不代表已覆盖整本练习册。</small>
-    <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
+    </section>
+    <section hidden={!visible('review')} className="sfb-prep-part" aria-label="核对并准备">
+      <div className="sfb-prep-overview">
+        <h4>本次课堂编排</h4>
+        <strong>{objective.trim()||'学习目标尚未填写'}</strong>
+        <ol>
+          <li><strong>原书共读 · {pupil.last_page-pupil.first_page+1} 页</strong><small>按固定 PDF 页码顺序；{pupil.coverage==='partial'?'部分范围':'家长核对的范围'}。学生用书原音 {Object.keys(pupilAudio).length} 项（未提供原音可跳过）。</small></li>
+          <li><strong>阅读理解 · {checks.length} 道</strong><small>在对应原页带读之后穿插独立选择题，依据仍需核对。</small></li>
+          <li><strong>家庭补充素材 · {unitMedia.length} 项</strong><small>在指定原页及其理解题之后查看/播放，不是出版社原题、不计分。</small></li>
+          <li><strong>原练习册 · {exercises.length} 道</strong><small>读完全书选定范围再做原题；纸面尝试不评分。</small></li>
+        </ol>
+        <details><summary>查看原页顺序与所有题目</summary>
+          {Array.from({length:pupil.last_page-pupil.first_page+1},(_,i)=>pupil.first_page+i).map(page=><article key={page}>
+            <strong>PDF {page} · 原书共读</strong>
+            {pupilAudio[page]&&<small>学生用书原音：{pupilAudio[page].track_label||'待填写'}{pupilAudio[page].media_id?'':'（未提供）'}</small>}
+            {checks.map((check,index)=>check.page===page&&<div className="sfb-prep-timeline-item" key={check.key}>
+              <strong>理解题 {index+1}</strong><p lang="en">{check.question||'尚未填写问题'}</p>
+              <small>正确：{check.correct||'未填'} · 其他：{check.alternate||'未填'} · 原页证据：{check.evidence||'未填'}</small>
+            </div>)}
+            {unitMedia.filter(item=>item.page===page).map(item=><div className="sfb-prep-timeline-item" key={item.page}><strong>家庭补充素材</strong><p lang="en">{item.label}</p><small>固定版本 {item.sha256.slice(0,12)} · 不计分</small></div>)}
+          </article>)}
+          <h4>读完原书后 · 配套练习</h4>
+          {exercises.map((exercise,index)=><article key={exercise.key}><strong>原题 {index+1} · PDF {exercise.page}</strong><p lang="en">{exercise.label||'尚未填写原题'}</p><small>提示：{exercise.hint||'未填'} · {exercise.confirm_reviewed?'本次已核对':'尚未核对'}{exercise.audio?' · 原音 '+(exercise.audio.track_label||'待填写')+(exercise.audio.media_id?'':'（未提供）'):''}</small></article>)}
+        </details>
+        {!complete&&<div role="status" className="sfb-prep-issues"><strong>还需完成以下内容</strong>{prepSteps.slice(0,3).map(part=>{
+          if(part==='review'||issues[part].length===0)return null;
+          return <div key={part}><button type="button" className="secondary" disabled={editingBlocked} onClick={()=>navigate(part)}>返回{prepLabels[part]}</button><ul>{issues[part].map(message=><li key={message}>{message}</li>)}</ul></div>;
+        })}</div>}
+      </div>
+      <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
     {unitMedia.length>0&&<small>同时确认有权使用所选家庭补充素材，并核对插入原页及 Momo 提示；不将其作为出版社原件或计分题。</small>}
     {Object.keys(pupilAudio).length>0&&<small>以上确认亦包括每个学生用书原音与原页的对应关系，或原音未提供。</small>}
-    <div className="actions">
-      <button type="button" className="secondary" disabled={busy||mediaResolving||draftRevision===null||!dirty||draftConflict} onClick={()=>void saveDraft()}>保存当前草稿</button>
-      <button disabled={busy||mediaResolving||draftConflict||!reviewed||!checksOrdered||exercises.some(x=>!x.confirm_reviewed)}>{pendingPrepareId?'重试本次准备':'准备原书与练习册课堂'}</button>
-      {pendingPrepareId&&<button type="button" className="secondary" disabled={busy} onClick={()=>void checkPreparation()}>查询上次准备任务</button>}
+      <p><small>准备仅生成待确认任务，不会立即发布课堂；重新打开草稿需再次核对。</small></p>
+      <button type="submit" disabled={editingBlocked||draftConflict||!reviewed||!complete}>{pendingPrepareId?'重试本次准备':'准备原书与练习册课堂'}</button>
+    </section>
+    {!showAll&&step!=='review'&&issues[step].length>0&&<div className="sfb-prep-issues"><small>{issues[step][0]}</small></div>}
+    <div className="sfb-prep-bottom">
+      {!showAll&&stepIndex>0&&<button type="button" className="secondary" disabled={editingBlocked} onClick={()=>navigate(prepSteps[stepIndex-1])}>上一步</button>}
+      {!showAll&&stepIndex<prepSteps.length-1&&<button type="button" disabled={editingBlocked} onClick={()=>navigate(prepSteps[stepIndex+1])}>下一步：{prepLabels[prepSteps[stepIndex+1]]}</button>}
+      <button type="button" className="secondary" disabled={editingBlocked||draftRevision===null||!dirty||draftConflict} onClick={()=>void saveDraft()}>保存当前草稿</button>
+      {pendingPrepareId&&<button type="button" className="secondary" disabled={editingBlocked} onClick={()=>void checkPreparation()}>查询上次准备任务</button>}
     </div>
     <small>{draftConflict?'请先读取服务器草稿。':dirty?'尚有未保存内容。':draftRevision&&draftRevision>0?'当前内容已保存。':'可先保存未完成的草稿。'}</small>
     {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
