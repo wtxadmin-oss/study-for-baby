@@ -1,25 +1,27 @@
 import {useRef,useState} from 'react';
 import {familyRequest} from './family-api';
+import {useSourcePreparation,sourcePreparationKey,PreparationRecovery} from './source-preparation';
 
 type Frame={at_ms:number;frame_sha:string;media_sha:string;jpeg_base64:string};
 type Scene={time:string;frame?:Frame;description:string;question:string;correct:string;alternate:string};
 const blank=():Scene=>({time:'0',description:'',question:'',correct:'',alternate:''});
 const fields=[['description','家长审核的英文画面描述'],['question','理解问题'],['correct','正确选项（出现在审核描述中）'],['alternate','干扰选项（不出现在审核描述中）']] as const;
 
-export function SceneLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:()=>Promise<void>}) {
+export function SceneLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:(jobId:string)=>Promise<void>}) {
   const [scenes,setScenes]=useState<Scene[]>([blank(),{...blank(),time:'1'}]);
   const [reviewed,setReviewed]=useState(false);
-  const [busy,setBusy]=useState(false);
+  const [working,setBusy]=useState(false);
   const [status,setStatus]=useState('');
-  const requestId=useRef('');
+  const preparation=useSourcePreparation(sourcePreparationKey('scene',id),onQueued,()=>setReviewed(false));
+  const busy=working||preparation.busy;
   const locked=useRef(false);
   const root='family/library/media/'+encodeURIComponent(id);
   if(!mime.startsWith('video/'))return null;
   const edit=(i:number,patch:Partial<Scene>)=>{
-    setScenes(old=>old.map((s,n)=>n===i?{...s,...patch}:s));setReviewed(false);requestId.current='';
+    setScenes(old=>old.map((s,n)=>n===i?{...s,...patch}:s));setReviewed(false);
   };
   async function run(fn:()=>Promise<void>){
-    if(locked.current)return;locked.current=true;setBusy(true);setStatus('');
+    if(busy||locked.current)return;locked.current=true;setBusy(true);setStatus('');
     try{await fn();}catch(e){const code=e instanceof Error?e.message:'';
       setStatus(code==='409'?'视频或预览画面已变化，请重新提取核对。':code==='429'?'本地处理繁忙或已达今日备课上限，请稍后再试。':code==='503'?'本机暂未配置媒体处理工具。':'操作未完成，请检查视频位置、不同画面和审核答案。');
     }finally{locked.current=false;setBusy(false);}
@@ -45,21 +47,20 @@ export function SceneLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:(
         {fields.map(([f,label])=><label key={f}>{label}<input maxLength={160} value={scene[f]} onChange={e=>edit(i,{[f]:e.target.value})}/></label>)}
       </>}
       {i>0&&i<scenes.length-1&&<button type="button" className="secondary" onClick={()=>{
-        setScenes(old=>old.filter((_,n)=>n!==i));setReviewed(false);requestId.current='';
+        setScenes(old=>old.filter((_,n)=>n!==i));setReviewed(false);
       }}>移除此理解检查</button>}
     </fieldset>)}
     {scenes.length<4&&<button type="button" className="secondary" disabled={busy} onClick={()=>{
-      setScenes(old=>[...old.slice(0,-1),blank(),old[old.length-1]]);setReviewed(false);requestId.current='';
+      setScenes(old=>[...old.slice(0,-1),blank(),old[old.length-1]]);setReviewed(false);
     }}>添加画面理解检查</button>}
     <label className="sfb-check"><input type="checkbox" disabled={busy||!ready} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我有权使用该家庭视频，已逐张核对原画面、描述和答案。仅在本家庭使用。</label>
     <button type="button" disabled={busy||!ready||!reviewed} onClick={()=>void run(async()=>{
       const values=scenes.map(s=>({at_ms:s.frame!.at_ms,frame_sha:s.frame!.frame_sha,description:s.description.trim(),
         question:s.question.trim(),correct:s.correct.trim(),alternate:s.alternate.trim()}));
-      if(!requestId.current)requestId.current=crypto.randomUUID();
-      await familyRequest(root+'/scene-authoring-jobs','POST',{request_id:requestId.current,media_sha:scenes[0].frame!.media_sha,
+      setReviewed(false);
+      await preparation.submit(root+'/scene-authoring-jobs',{media_sha:scenes[0].frame!.media_sha,
         understanding:values.slice(0,-1),homework:values[values.length-1],confirm_reviewed:true});
-      await onQueued();setStatus('已加入待确认课程。');setReviewed(false);
     })}>准备画面共学课堂</button>
     {status&&<p role="status">{status}</p>}
-  </details></section>;
+  </details><PreparationRecovery preparation={preparation} disabled={working}/></section>;
 }

@@ -13,6 +13,7 @@ import psycopg
 from psycopg import sql
 from playwright.sync_api import expect,sync_playwright
 import uvicorn
+from source_preparation_recovery import recover_preparation
 
 if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1":
     raise SystemExit("Explicit disposable test DB required")
@@ -99,7 +100,8 @@ try:
             assert panel.locator("video").evaluate("el=>el.currentTime")>=29.4
             assert panel.locator("video").evaluate("el=>el.paused")
             prepare=panel.get_by_role("button",name="准备字幕共学课堂");expect(prepare).to_be_disabled()
-            panel.get_by_label("我有权使用该素材，已逐段核对全部所选字幕、原视频时间和题目答案。" if extended else "我有权使用该素材，已核对字幕时间、原视频和两道题的答案。").check();prepare.click()
+            approval=panel.get_by_label("我有权使用该素材，已逐段核对全部所选字幕、原视频时间和题目答案。" if extended else "我有权使用该素材，已核对字幕时间、原视频和两道题的答案。")
+            recover_preparation(page,origin,panel,prepare,approval)
             expect(page.get_by_role("button",name="确认课程")).to_be_visible();click("确认课程")
             click("创建孩子的学习档案");page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic caption learner")
             page.get_by_label("我同意保留此档案的课堂事件和复习记录。").check();click("保存新档案")

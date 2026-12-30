@@ -13,6 +13,7 @@ import psycopg
 from psycopg import sql
 from playwright.sync_api import expect,sync_playwright
 import uvicorn
+from source_preparation_recovery import recover_preparation
 
 if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1":
     raise SystemExit("Explicit disposable test DB required")
@@ -87,7 +88,8 @@ try:
                 group.get_by_label("干扰选项（不出现在审核描述中）").fill("yellow")
             prepare=panel.get_by_role("button",name="准备画面共学课堂")
             expect(prepare).to_be_disabled()
-            panel.get_by_label("我有权使用该家庭视频",exact=False).check();prepare.click()
+            approval=panel.get_by_label("我有权使用该家庭视频",exact=False)
+            recover_preparation(page,origin,panel,prepare,approval)
             expect(page.get_by_role("button",name="确认课程")).to_be_visible();click("确认课程")
             click("创建孩子的学习档案");page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic scene learner")
             page.get_by_label("我同意保留此档案的课堂事件和复习记录。").check();click("保存新档案")

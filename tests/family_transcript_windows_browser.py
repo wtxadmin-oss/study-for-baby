@@ -13,6 +13,7 @@ import psycopg
 from psycopg import sql
 from playwright.sync_api import expect,sync_playwright
 import uvicorn
+from source_preparation_recovery import recover_preparation
 
 if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1" or os.getenv("SFB_REAL_LOCAL_ASR")!="1":
     raise SystemExit("Explicit disposable DB and verified local ASR are required.")
@@ -107,9 +108,8 @@ try:
                 group.get_by_label("其他选项（不在该语音转写中）").fill(alternate)
             prepare=panel.get_by_role("button",name="准备转写共学课堂")
             expect(prepare).to_be_disabled()
-            panel.get_by_label("我有权使用该素材",exact=False).check()
-            expect(prepare).to_be_enabled()
-            prepare.click()
+            approval=panel.get_by_label("我有权使用该素材",exact=False)
+            recover_preparation(page,origin,panel,prepare,approval)
             expect(page.get_by_role("button",name="确认课程")).to_be_visible(timeout=30000)
             page.get_by_text("预览课堂内容",exact=True).click()
             scope=page.get_by_role("region",name="已固定的原音选段")

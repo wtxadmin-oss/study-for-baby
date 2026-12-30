@@ -1,5 +1,6 @@
 import {useRef,useState} from 'react';
 import {familyRequest} from './family-api';
+import {useSourcePreparation,sourcePreparationKey,PreparationRecovery} from './source-preparation';
 
 type Preview={media_sha:string;mime:string;image_base64:string};
 type Review={description:string;question:string;correct:string;alternate:string};
@@ -7,19 +8,21 @@ const blank=():Review=>({description:'',question:'',correct:'',alternate:''});
 const fields=[['description','家长审核的英文图片描述'],['question','理解问题'],
   ['correct','正确选项（出现在审核描述中）'],['alternate','干扰选项（不出现在审核描述中）']] as const;
 
-export function ImageLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:()=>Promise<void>}) {
+export function ImageLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:(jobId:string)=>Promise<void>}) {
   const [preview,setPreview]=useState<Preview>();
   const [reviews,setReviews]=useState<Review[]>([blank(),blank()]);
   const [reviewed,setReviewed]=useState(false);
   const [imageReady,setImageReady]=useState(false);
-  const [busy,setBusy]=useState(false);
+  const [working,setBusy]=useState(false);
   const [status,setStatus]=useState('');
-  const lock=useRef(false),requestId=useRef('');
+  const lock=useRef(false);
+  const preparation=useSourcePreparation(sourcePreparationKey('image',id),onQueued,()=>setReviewed(false));
+  const busy=working||preparation.busy;
   if(!['image/png','image/jpeg','image/webp'].includes(mime))return null;
   const root='family/library/media/'+encodeURIComponent(id);
-  function invalidate(){setReviewed(false);requestId.current='';}
+  function invalidate(){setReviewed(false);}
   async function run(fn:()=>Promise<void>){
-    if(lock.current)return;lock.current=true;setBusy(true);setStatus('');
+    if(busy||lock.current)return;lock.current=true;setBusy(true);setStatus('');
     try{await fn();}catch(e){
       const code=e instanceof Error?e.message:'';
       setStatus(code==='409'?'原图已改变或不可用，请重新核对。':code==='429'?'当前备课额度已满，请稍后重试。':'未能完成，请检查审核内容和原图。');
@@ -48,13 +51,13 @@ export function ImageLesson({id,mime,onQueued}:{id:string;mime:string;onQueued:(
         <label className="sfb-check"><input type="checkbox" disabled={busy||!ready} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我有权使用该家庭图片，并已逐项核对原图、描述和答案，仅在本家庭使用。</label>
         <button type="button" disabled={busy||!ready||!reviewed} onClick={()=>void run(async()=>{
           const values=reviews.map(s=>({description:s.description.trim(),question:s.question.trim(),correct:s.correct.trim(),alternate:s.alternate.trim()}));
-          if(!requestId.current)requestId.current=crypto.randomUUID();
-          await familyRequest(root+'/image-authoring-jobs','POST',{request_id:requestId.current,media_sha:preview!.media_sha,
+          setReviewed(false);
+          await preparation.submit(root+'/image-authoring-jobs',{media_sha:preview!.media_sha,
             understanding:values.slice(0,-1),homework:values[values.length-1],confirm_reviewed:true});
-          await onQueued();setStatus('已加入待确认课程。');setReviewed(false);
         })}>准备图片共学课堂</button>
       </>}
       {status&&<p role="status">{status}</p>}
     </details>
+    <PreparationRecovery preparation={preparation} disabled={working}/>
   </section>;
 }

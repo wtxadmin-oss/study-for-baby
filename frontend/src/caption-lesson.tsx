@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
+import {useSourcePreparation,sourcePreparationKey,PreparationRecovery} from './source-preparation';
 
 type Track={index:number;codec:string;language:string;supported:boolean};
 type Cue={index:number;start_ms:number;end_ms:number;text:string};
@@ -33,7 +34,7 @@ function SignedSegmentPreview({root,index,receipt}:{root:string;index:number;rec
 }
 
 
-export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:string;onQueued:()=>Promise<void>;mode?:'caption'|'transcript'}){
+export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:string;onQueued:(jobId:string)=>Promise<void>;mode?:'caption'|'transcript'}){
   const transcript=mode==='transcript';
   const label=transcript?'语音转写':'字幕';
   const [capable,setCapable]=useState<boolean|null>(null);
@@ -62,18 +63,21 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
   const [teachingChoice,setTeachingChoice]=useState("-1");
   const [corrections,setCorrections]=useState<Record<number,string>>({});
   const [reviewed,setReviewed]=useState(false);
-  const [busy,setBusy]=useState(false);
+  const [working,setBusy]=useState(false);
   const [status,setStatus]=useState('');
   const player=useRef<HTMLMediaElement|null>(null);
   const root='family/library/media/'+encodeURIComponent(id);
+  const preparation=useSourcePreparation(sourcePreparationKey(mode,id),onQueued,()=>setReviewed(false));
+  const busy=working||preparation.busy;
+  const running=useRef(false);
   async function run(work:()=>Promise<void>){
-    if(busy)return;
-    setStatus('');setBusy(true);
+    if(busy||running.current)return;
+    running.current=true;setStatus('');setBusy(true);
     try{await work();}catch(error){
       const code=error instanceof Error?error.message:'';
       setStatus(code==='409'?'原文件、转写模型或审核凭证已变化，请重新提取并审核。':code==='422'?'文件、时间轴或所选依据不支持/超出限制；不会伪造文字稿。请核对选项与时间段。':
         code==='503'?'本地 FFmpeg/FFprobe 或离线语音模型暂不可用。':code==='429'?'本地处理繁忙或已达上限，请稍后重试。':'操作未完成，请重试。');
-    }finally{setBusy(false);}
+    }finally{running.current=false;setBusy(false);}
   }
   function clear(){setCaptions(null);setUnderstanding(empty());setHomework(empty());setAdditional([]);setTeaching([]);setTeachingChoice("-1");setCorrections({});setReviewed(false);}
   function choose(index:number,set:(q:Question)=>void){
@@ -213,13 +217,14 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
       </details>
       <label className="sfb-check"><input type="checkbox" checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>{additional.length||teaching.length?(transcript?'我有权使用该素材，已逐段听原音核对所有所选转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已逐段核对全部所选字幕、原视频时间和题目答案。'):(transcript?'我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已核对字幕时间、原视频和两道题的答案。')}</label>
       <button type="button" disabled={!valid||busy} onClick={()=>void run(async()=>{
-        await familyRequest(root+(transcript?'/transcript-authoring-jobs':'/caption-authoring-jobs'),'POST',{
-          request_id:crypto.randomUUID(),...(transcript?{receipt:captions.receipt,corrections:[...used,...teaching].filter(i=>corrections[i]!==undefined).map(i=>({cue_index:i,text:corrections[i]}))}:{media_sha:captions.media_sha,track:captions.track.index,track_sha:captions.track_sha}),
+        setReviewed(false);
+        await preparation.submit(root+(transcript?'/transcript-authoring-jobs':'/caption-authoring-jobs'),{
+          ...(transcript?{receipt:captions.receipt,corrections:[...used,...teaching].filter(i=>corrections[i]!==undefined).map(i=>({cue_index:i,text:corrections[i]}))}:{media_sha:captions.media_sha,track:captions.track.index,track_sha:captions.track_sha}),
           understanding,homework,...(additional.length?{additional_checks:additional}:{}),...(teaching.length?{additional_teaching_cues:teaching}:{}),confirm_reviewed:true,
         });
-        await onQueued();setStatus('已加入待确认课程。');setReviewed(false);
       })}>{transcript?'准备转写共学课堂':'准备字幕共学课堂'}</button>
     </>}
+    <PreparationRecovery preparation={preparation} disabled={working}/>
     {status&&<p role="status">{status}</p>}
   </section>;
 }

@@ -14,6 +14,7 @@ import psycopg
 from psycopg import sql
 from playwright.sync_api import sync_playwright, expect
 import uvicorn
+from source_preparation_recovery import recover_preparation
 
 if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1":
     raise SystemExit("Explicit disposable test database required.")
@@ -70,8 +71,10 @@ try:
             click("上传私有媒体")
             expect(page.get_by_role("heading",name="source.webm",exact=True)).to_be_visible()
             click("我的教材");page.get_by_label("课程来源").select_option("media")
-            page.get_by_label("我有权在家庭课堂使用这份原素材，先播放或查看，再做补充练习").check()
-            click("使用原素材课堂模板")
+            scope=page.get_by_role("region",name="家庭专属课程").locator("form").first
+            approval=scope.get_by_label("我有权在家庭课堂使用这份原素材，先播放或查看，再做补充练习")
+            prepare=scope.get_by_role("button",name="使用原素材课堂模板")
+            recover_preparation(page,origin,scope,prepare,approval)
             expect(page.get_by_role("button",name="确认课程")).to_be_visible();click("确认课程")
             click("创建孩子的学习档案");page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic learner")
             page.get_by_role("checkbox").first.check();click("保存新档案");click("我的教材")

@@ -4,6 +4,7 @@ Requires explicit synthetic test DB and pinned local whisper.cpp dependency.
 import os
 import sys
 import tempfile
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ import psycopg
 from psycopg import sql
 from playwright.sync_api import expect,sync_playwright
 import uvicorn
+from source_preparation_recovery import recover_preparation
 
 if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1" or os.getenv("SFB_REAL_LOCAL_ASR")!="1":
     raise SystemExit("Explicit disposable DB and verified local ASR are required.")
@@ -46,7 +48,12 @@ try:
         tmp=Path(tmp)
         selected=os.getenv("SFB_LONG_ASR_BROWSER")=="1"
         extended=os.getenv("SFB_MULTI_ASR_BROWSER")=="1"
-        speech=multi_speech(tmp) if extended else long_speech(tmp) if selected else synthetic_speech(tmp)
+        native_fixture=os.getenv("SFB_SYNTHETIC_TRANSCRIPT_WAV")
+        if native_fixture and not (selected or extended):
+            speech=tmp/"speech.wav"
+            shutil.copyfile(native_fixture,speech)
+        else:
+            speech=multi_speech(tmp) if extended else long_speech(tmp) if selected else synthetic_speech(tmp)
         storage=tmp/"media";storage.mkdir()
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(storage)
         db=PostgreSQL(dsn,schema);db.migrate()
@@ -121,14 +128,16 @@ try:
             approval=panel.get_by_label("我有权使用该素材，已逐段听原音核对所有所选转写、时间和答案；校对后的文字用于编课。" if extended else "我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。")
             approval.check();expect(prepare).to_be_enabled()
             corrected="The book is on the table!" if extended else "The book is on the table."
-            first.get_by_label("听原音校对后的文字").fill(corrected)
+            correction=first.get_by_label("听原音校对后的文字")
+            if correction.input_value()==corrected:
+                corrected="The book is on the table"+("." if extended else "!")
+            correction.fill(corrected)
             expect(approval).not_to_be_checked();expect(prepare).to_be_disabled()
             expect(first.get_by_label("英语问题")).to_have_value("")
             first.get_by_label("英语问题").fill("Where is the book?")
             first.get_by_label("正确选项（必须在该语音转写中）").fill("table")
             first.get_by_label("其他选项（不在该语音转写中）").fill("chair")
-            approval.check()
-            prepare.click()
+            recover_preparation(page,origin,panel,prepare,approval)
             expect(page.get_by_role("button",name="确认课程")).to_be_visible(timeout=30000)
             page.get_by_text("预览课堂内容",exact=True).click()
             audit=page.get_by_role("region",name="已固定的转写校对记录")
