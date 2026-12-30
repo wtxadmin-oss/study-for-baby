@@ -195,3 +195,73 @@ def test_real_private_turn_with_pinned_engine(database,monkeypatch):
     monkeypatch.delenv("STUDY_PILOT_MODE")
     monkeypatch.setenv("STUDY_PUBLIC_ORIGIN","https://public.example")
     assert speech.configured() is None
+
+
+def test_source_coaching_only_ungraded_current_owned_stage(database,monkeypatch,tmp_path):
+    from test_workbook_companion import fixture,ROOT
+    from test_private_reading import private_env
+    from authoring_queue import AuthoringQueue
+    from family_authoring import prepare_family
+    private_env(monkeypatch,tmp_path)
+    a,child=guardian(database)
+    other,_=guardian(database)
+    _,brief,*_=fixture(a)
+    assert a.post(ROOT+"/paired-reader-authoring-jobs",json=brief).status_code==202
+    queue=AuthoringQueue(database)
+    job=queue.claim(allow_model=False)
+    queue.succeed(job,prepare_family(job["request"]),[])
+    course=a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve").json()["course_id"]
+    learner=ROOT+"/learners/"+child["id"]
+    room=a.post(learner+"/classrooms",json={"course_id":course}).json()
+    url="/api/classrooms/"+room["session_id"]
+    ws_url="ws://127.0.0.1"+url+"/media/local-speech"
+    headers={"Origin":ORIGIN}
+    monkeypatch.setattr(speech,"configured",lambda:object())
+    monkeypatch.setattr(media_runtime,"_request",lambda *args,**kwargs:pytest.fail("No external request"))
+    calls=[]
+    def recognized(*args):
+        calls.append(args[1])
+        return {"status":"draft","text":"Please wait."}
+    monkeypatch.setattr(speech,"recognize",recognized)
+    def turn(activity):
+        with a.websocket_connect(ws_url,headers=headers) as ws:
+            ws.send_json(message(activity=activity))
+            return ws.receive_json()
+    def advance(kind,choice=None):
+        body={"activity_id":room["phase"],"event_id":str(uuid4()),"kind":kind}
+        if choice:body["choice"]=choice
+        r=a.post(url+"/events",json=body)
+        assert r.status_code==200,r.text
+        return r.json()
+    assert room["activity"]["kind"]=="reading"
+    assert not a.get(url+"/media").json()["local_speech"]
+    with pytest.raises(WebSocketDisconnect):
+        with a.websocket_connect(ws_url,headers=headers):pass
+    assert a.put(learner+"/local-speech-consent",json={"consent":True}).status_code==200
+    assert a.get(url+"/media").json()["local_speech"]
+    with pytest.raises(WebSocketDisconnect):
+        with other.websocket_connect(ws_url,headers=headers):pass
+    assert turn("w-workbook")=={"status":"unverified"} and not calls
+    for _ in range(2):
+        assert turn(room["phase"])=={"status":"draft","text":"Please wait."}
+        assert a.get(url).json()==room
+        room=advance("continue")
+    assert room["activity"]["kind"]=="comprehension"
+    assert not a.get(url+"/media").json()["local_speech"]
+    with pytest.raises(WebSocketDisconnect):
+        with a.websocket_connect(ws_url,headers=headers):pass
+    room=advance("picture","choice-a")
+    assert room["activity"]["kind"]=="workbook"
+    assert a.get(url+"/media").json()["local_speech"]
+    assert turn(room["phase"])=={"status":"draft","text":"Please wait."}
+    assert a.get(url).json()==room
+    assert len(calls)==3
+    assert a.put(learner+"/local-speech-consent",json={"consent":False}).status_code==200
+    assert not a.get(url+"/media").json()["local_speech"]
+    room=advance("workbook_attempt")
+    assert room["phase"]=="done"
+    assert [x["result"] for x in room["evidence"]]==[
+        "reading_viewed","reading_viewed","comprehension_correct","workbook_attempted"]
+    with database.transaction() as db:
+        events=db.execute("SELECT input FROM classroom_events WHERE session_id=%s",(room["session_id"],)).fetchall()
+    assert len(events)==4 and "Please wait" not in str(events)

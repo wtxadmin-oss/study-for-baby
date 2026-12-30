@@ -324,7 +324,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
             <p>录音分别授权；不影响不录音的课堂。离线录音需先在个人电脑安装并启用本机语音模型，不发送给外部语音服务。</p>
             <label className="sfb-check"><input type="checkbox" checked={learner.local_speech_consent===true} disabled={busy} onChange={e=>{
               const local=e.target.checked;
-              if(local&&!confirm('允许这个档案在明确开始录音时，将最多 5 秒录音交给本机离线语音模型？录音和识别文字不保存为学习记录。'))return;
+              if(local&&!confirm('允许这个档案在跟读、原书带读和原练习册互动中明确开始录音时，将最多 5 秒录音交给本机离线语音模型？录音和识别文字不保存为学习记录。'))return;
               void run(async()=>{await familyRequest(path+'/local-speech-consent','PUT',{consent:local});await load();});
             }}/>允许本机离线录音转写</label>
             <p>云端语音和视觉补充默认关闭，需要另一项授权。</p>

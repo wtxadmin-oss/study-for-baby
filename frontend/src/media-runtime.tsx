@@ -1,14 +1,27 @@
 import {useEffect,useRef,useState,type RefObject} from 'react';
-import {coachIntent,coachReply,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
+import {coachIntent,coachReply,sourceCoachReply,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
 
-export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange}:{
+type SpeechPanelProps={
   sessionId:string;activityId:string;approvedPrompt:string;onTranscript?:(value:string)=>void;
+  sourceMode?:SourceCoachMode;disabled?:boolean;
   onRead:(text:string,pace?:CoachPace)=>void;onStopRead:()=>void;onPauseTeacher:()=>void;onCaptureChange:(active:boolean)=>void
-}) {
+};
+
+export function SourceCoach(props:SpeechPanelProps & {sourceMode:SourceCoachMode}) {
+  const [open,setOpen]=useState(false);
+  return <section className="studio-current" aria-label="原书课堂互动">
+    <button type="button" className="secondary" disabled={props.disabled} aria-expanded={open}
+      onClick={()=>setOpen(value=>!value)}>{open?'收起 Momo 互动':'请 Momo 帮忙'}</button>
+    {open&&<SpeechPanel {...props}/>}
+  </section>;
+}
+
+export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,disabled=false}:SpeechPanelProps) {
   const [speechMode,setSpeechMode]=useState<'local'|'provider'|null>(null);
   const [capabilityLoaded,setCapabilityLoaded]=useState(false);
   const [coach,setCoach]=useState<CoachReply|null>(null);
   const [usedAsRequest,setUsedAsRequest]=useState(false);
+  const [paused,setPaused]=useState(false);
   const [recording,setRecording]=useState(false);
   const [capturing,setCapturing]=useState(false);
   const [dialogue,setDialogue]=useState(false);
@@ -44,12 +57,12 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     let active=true;
     setSpeechMode(null);setCapabilityLoaded(false);
     fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean})=>{
-      if(active)setSpeechMode(x.local_speech===true?'local':x.speech===true?'provider':null);
+      if(active)setSpeechMode(x.local_speech===true?'local':!sourceMode&&x.speech===true?'provider':null);
     }).catch(()=>{}).finally(()=>{if(active)setCapabilityLoaded(true);});
     return ()=>{active=false;invalidateDialogue();resetCapture();};
-  },[base]);
+  },[base,sourceMode]);
   useEffect(()=>{
-    setCapturing(false);setRecording(false);setNotice('');setText('');setCoach(null);setUsedAsRequest(false);clearDialogue();
+    setCapturing(false);setRecording(false);setNotice('');setText('');setCoach(null);setUsedAsRequest(false);setPaused(false);clearDialogue();
     return ()=>{invalidateDialogue();resetCapture();onStopRead();};
   },[base,activityId]);
   useEffect(()=>{
@@ -64,7 +77,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     };
   },[]);
   async function begin() {
-    if(captureActive.current||document.hidden||!speechMode)return;
+    if(disabled||captureActive.current||document.hidden||!speechMode)return;
     const local=speechMode==='local';
     if(!window.confirm(local?'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。':'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
@@ -137,13 +150,14 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   useEffect(()=>{
     let active=true;
     setDialogue(false);
+    if(sourceMode)return;
     fetch(dialogueUrl).then(r=>r.ok?r.json():{}).then((x:{enabled?:boolean})=>{
       if(active)setDialogue(x.enabled===true);
     }).catch(()=>{});
     return ()=>{active=false;};
-  },[dialogueUrl]);
+  },[dialogueUrl,sourceMode]);
   async function askTeacher(){
-    if(!capabilityLoaded||speechMode==='local'||!dialogue||captureActive.current||document.hidden||!text.trim()||waiting||!window.confirm('将已确认的练习文字交给本次老师反馈功能？已配置个人模型时文字可能发给模型。请不要输入姓名或其他私人信息。'))return;
+    if(sourceMode||disabled||!capabilityLoaded||speechMode==='local'||!dialogue||captureActive.current||document.hidden||!text.trim()||waiting||!window.confirm('将已确认的练习文字交给本次老师反馈功能？已配置个人模型时文字可能发给模型。请不要输入姓名或其他私人信息。'))return;
     clearDialogue();setCoach(null);onPauseTeacher();
     const current=run.current;
     const abort=new AbortController();dialogueAbort.current=abort;
@@ -158,9 +172,11 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     finally{if(current===run.current){dialogueAbort.current=null;setWaiting(false);}}
   }
   function localCoach(action:CoachAction,fromText=false){
-    if(captureActive.current||document.hidden)return;
+    if(disabled||captureActive.current||document.hidden)return;
     clearDialogue();setNotice('');onPauseTeacher();
-    const reply=coachReply(action,approvedPrompt);
+    if(action==='wait')setPaused(true);
+    else if(action==='ready')setPaused(false);
+    const reply=sourceMode?sourceCoachReply(action,sourceMode,approvedPrompt):coachReply(action,approvedPrompt);
     setCoach(reply);
     if(fromText)setUsedAsRequest(true);
     if(reply.speak)onRead(reply.text,reply.pace);
@@ -173,16 +189,17 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   }
   const quickActions:[CoachAction,string][]=[['repeat','再说一遍'],['slow','慢一点'],['help','帮帮我'],['wait','等一下']];
   return <section className="speaking-coach" aria-label="和 Momo 互动练习">
-    <div className="speaking-coach-intro"><strong>和 Momo 说一说</strong><small>可以让老师重复、慢读或等你准备好。</small></div>
+    <div className="speaking-coach-intro"><strong>和 Momo 说一说</strong><small>{sourceMode?'在当前原页请求帮助。不作答、不计分，不会自动翻页。':'可以让老师重复、慢读或等你准备好。'}</small></div>
     <div className="coach-actions">
-      {quickActions.map(([action,label])=><button key={action} type="button" className="secondary" disabled={capturing}
+      {quickActions.map(([action,label])=><button key={action} type="button" className="secondary" disabled={disabled||capturing}
         onClick={()=>localCoach(action)}>{label}</button>)}
-      {coach?.action==='wait'&&<button type="button" disabled={capturing} onClick={()=>localCoach('ready')}>我准备好了</button>}
+      {paused&&<button type="button" disabled={disabled||capturing} onClick={()=>localCoach('ready')}>我准备好了</button>}
     </div>
+    {paused&&<p role="status">Momo 正在等你，不会自动开始下一题。</p>}
     {coach&&<div className="coach-reply" aria-live="polite">
       <p lang="en">{coach.text}</p>
-      <small>{coach.action==='wait'?'Momo 正在等你，不会自动开始下一题。':'本地课堂助手 · 不计分、不改变课程步骤。'}</small>
-      {coach.speak&&<div className="coach-actions"><button type="button" className="secondary" disabled={capturing} onClick={()=>onRead(coach.text,coach.pace)}>重听 Momo</button>
+      <small>本地课堂助手 · 不计分、不改变课程步骤。</small>
+      {coach.speak&&<div className="coach-actions"><button type="button" className="secondary" disabled={disabled||capturing} onClick={()=>onRead(coach.text,coach.pace)}>重听 Momo</button>
         <button type="button" className="secondary" onClick={onStopRead}>停止 Momo</button></div>}
     </div>}
     <details onToggle={e=>{
@@ -190,20 +207,20 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         clearDialogue();onStopRead();
         if(captureActive.current)cancelCapture();
       }
-    }}><summary>语音与文字练习</summary>
+    }}><summary>{sourceMode?'用语音或文字请老师帮忙':'语音与文字练习'}</summary>
     {speechMode==='local'&&<p>本机离线转写 · 录音与文字不会保存为学习记录。不判断发音，也不会自动转发给外部服务。</p>}
-    {speechMode&&<div className="actions"><button type="button" disabled={capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?'开始本机录音':'开始录音'}</button>
+    {speechMode&&<div className="actions"><button type="button" disabled={disabled||capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?'开始本机录音':'开始录音'}</button>
       {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
     {!speechMode&&<small>语音服务未启用或未授权，可进行文字练习。</small>}
-    <label>练习文字<input maxLength={300} value={text} onChange={e=>changeText(e.target.value)}/></label>
-    <button type="button" disabled={capturing||!text.trim()} onClick={()=>localCoach(coachIntent(text),true)}>让 Momo 回应（本地）</button>
+    <label>{sourceMode?'课堂请求':'练习文字'}<input disabled={disabled||capturing} maxLength={300} value={text} onChange={e=>changeText(e.target.value)}/></label>
+    <button type="button" disabled={disabled||capturing||!text.trim()} onClick={()=>localCoach(coachIntent(text),true)}>让 Momo 回应（本地）</button>
     <small>核对刚才录到或输入的文字后再让 Momo 回应。只识别明确的课堂请求；不判断发音或答案。</small>
-    <button type="button" onClick={()=>readText()} disabled={capturing||!text.trim()}>本地朗读</button>
-    <button type="button" onClick={onStopRead}>停止朗读</button>
-    {capabilityLoaded&&speechMode!=='local'&&dialogue&&<button type="button" disabled={capturing||waiting||!text.trim()} onClick={()=>void askTeacher()}>请求云端老师反馈</button>}
+    {!sourceMode&&<><button type="button" onClick={()=>readText()} disabled={capturing||!text.trim()}>本地朗读</button>
+    <button type="button" onClick={onStopRead}>停止朗读</button></>}
+    {!sourceMode&&capabilityLoaded&&speechMode!=='local'&&dialogue&&<button type="button" disabled={capturing||waiting||!text.trim()} onClick={()=>void askTeacher()}>请求云端老师反馈</button>}
     {feedback&&<p aria-live="polite" lang="en">{feedback} <button type="button" disabled={capturing} onClick={()=>readText(feedback)}>朗读反馈</button></p>}
     {onTranscript&&<button type="button" disabled={capturing||usedAsRequest||!text.trim()} onClick={()=>onTranscript(text.trim())}>确认文字</button>}
-    {usedAsRequest&&<small>这句话已作为互动请求，未记录为练习。重新输入或录音后可确认练习。</small>}
+    {usedAsRequest&&<small>{sourceMode?'这句话仅用于本地课堂请求，未记录为学习证据。':'这句话已作为互动请求，未记录为练习。重新输入或录音后可确认练习。'}</small>}
     {notice&&<p role="status">{notice}</p>}
   </details></section>;
 }

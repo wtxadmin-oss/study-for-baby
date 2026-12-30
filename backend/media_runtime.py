@@ -103,12 +103,12 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
         return (request.url.hostname in {"localhost","127.0.0.1","::1"} and
                 request.client is not None and request.client.host in {"127.0.0.1","::1"})
 
-    async def speaking_allowed(sid, request, activity_id=None):
+    async def local_turn_allowed(sid, request, activity_id=None):
         if not local_host(request) or not local_speech.configured():
             return False
         room=await current_room(sid,request)
         activity=(room or {}).get("activity") or {}
-        return bool(activity.get("kind")=="speaking" and room["phase"]==activity.get("id")
+        return bool(activity.get("kind") in {"speaking","reading","workbook"} and room["phase"]==activity.get("id")
                     and (activity_id is None or activity_id==activity["id"])
                     and await permitted(sid,request,"local_speech"))
 
@@ -117,14 +117,14 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
         if not await current_room(sid,request):
             raise HTTPException(404,"Classroom unavailable")
         result={kind: bool(provider(kind)) and await permitted(sid,request,kind) for kind in MIMES}
-        result["local_speech"]=await speaking_allowed(sid,request)
+        result["local_speech"]=await local_turn_allowed(sid,request)
         return result
 
     @app.websocket("/api/classrooms/{sid}/media/local-speech")
     async def local_turn(socket:WebSocket,sid:UUID):
         scheme="https" if socket.url.scheme=="wss" else "http"
         expected=f"{scheme}://{socket.url.netloc}"
-        if socket.headers.get("origin")!=expected or not await speaking_allowed(sid,socket):
+        if socket.headers.get("origin")!=expected or not await local_turn_allowed(sid,socket):
             await socket.close(code=1008)
             return
         await socket.accept()
@@ -136,8 +136,8 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 raise ValueError("Request too large.")
             item=LocalSpeechRequest.model_validate_json(raw)
             config=local_speech.configured()
-            if not config or not await speaking_allowed(sid,socket,item.activity_id):
-                raise ValueError("Current speaking activity and permission required.")
+            if not config or not await local_turn_allowed(sid,socket,item.activity_id):
+                raise ValueError("Current ungraded activity and permission required.")
             worker=asyncio.create_task(asyncio.to_thread(local_speech.recognize,item.payload,item.mime,config,cancel))
             watcher=asyncio.create_task(socket.receive())
             done,_=await asyncio.wait({worker,watcher},return_when=asyncio.FIRST_COMPLETED)
@@ -148,7 +148,7 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 await worker
                 return
             result=worker.result()
-            if not await speaking_allowed(sid,socket,item.activity_id):
+            if not await local_turn_allowed(sid,socket,item.activity_id):
                 result={"status":"unverified"}
             await socket.send_json(result)
         except WebSocketDisconnect:

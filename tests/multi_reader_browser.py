@@ -4,6 +4,8 @@ import json
 import sys
 import tempfile
 import threading
+import subprocess
+import re
 import time
 from pathlib import Path
 from urllib.request import urlopen
@@ -72,11 +74,30 @@ try:
         else:
             raise RuntimeError("API did not start.")
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(executable_path=os.environ["SFB_CHROME"], headless=True)
-            ctx = browser.new_context(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
+            source_voice=os.getenv("SFB_REAL_SOURCE_COACH")=="1"
+            args=[]
+            if source_voice:
+                os.environ["STUDY_LOCAL_CLASSROOM_ASR"]="1"
+                from local_classroom_speech import configured
+                assert configured()
+                wav=Path(tmp)/"source-coach-fake.wav"
+                subprocess.run(["ffmpeg","-v","error","-stream_loop","-1","-i",
+                    str(root/"frontend/public/audio/momo-greeting-v1.mp3"),"-t","40",
+                    "-ar","48000","-ac","1","-c:a","pcm_s16le",str(wav)],check=True,timeout=30)
+                args=["--use-fake-ui-for-media-stream","--use-fake-device-for-media-stream",
+                    "--use-file-for-fake-audio-capture="+str(wav)]
+            browser = pw.chromium.launch(executable_path=os.environ["SFB_CHROME"], headless=True,args=args)
+            ctx = browser.new_context(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True,
+                                      permissions=["microphone"] if source_voice else [])
             ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
             ctx.add_init_script("""(() => {
               window.workbookSpeech=[];
+              window.confirm=()=>true;
+              window.openMicStreams=[];
+              const getUserMedia=navigator.mediaDevices?.getUserMedia.bind(navigator.mediaDevices);
+              if(getUserMedia)navigator.mediaDevices.getUserMedia=async options=>{
+                const stream=await getUserMedia(options);window.openMicStreams.push(stream);return stream;
+              };
               window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
               Object.defineProperty(window,'speechSynthesis',{value:{
                 getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},
@@ -165,11 +186,41 @@ try:
             confirm.click()
             expect(page.get_by_role("button",name="创建孩子的学习档案",exact=True)).to_be_visible()
             learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic multi-check learner","consent":True}).json()["id"]
+            assert ctx.request.put(origin+"/api/family/learners/"+learner+"/local-speech-consent",data={"consent":True}).ok
             page.reload()
             page.get_by_role("button",name="开始上课",exact=True).click()
             expect(page.get_by_role("img",name="原书第 1 页",exact=True)).to_be_visible()
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            room_url=origin+"/api/classrooms/"+sid
+            original=ctx.request.get(room_url).json()
+            def coach_click(name):
+                page.get_by_role("button",name=name,exact=True).click()
+            coach_click("请 Momo 帮忙")
+            coach_click("慢一点")
+            expect(page.get_by_text("Take it slowly. Unit 1 Our new school",exact=True)).to_be_visible()
+            coach_click("等一下")
+            expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_be_visible()
+            page.get_by_text("用语音或文字请老师帮忙",exact=True).click()
+            if source_voice:
+                coach_click("开始本机录音")
+                expect(page.get_by_role("button",name="停止录音",exact=True)).to_be_visible()
+                expect(page.get_by_role("button",name="读完这一页，继续")).to_be_disabled()
+                expect(page.get_by_label("课堂请求")).to_have_value(re.compile(r".+"),timeout=35000)
+                expect(page.get_by_text("这是本机转写草稿，可以修改；不代表发音正确。")).to_be_visible()
+                assert page.evaluate("openMicStreams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+            page.get_by_label("课堂请求").fill("Please say it again.")
+            coach_click("让 Momo 回应（本地）")
+            expect(page.get_by_text("Of course. Let's look again. Unit 1 Our new school",exact=True)).to_be_visible()
+            expect(page.get_by_role("button",name="我准备好了",exact=True)).to_be_visible()
+            coach_click("我准备好了")
+            expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_have_count(0)
+            expect(page.get_by_role("button",name="请求云端老师反馈")).to_have_count(0)
+            expect(page.get_by_role("button",name="确认文字",exact=True)).to_have_count(0)
+            assert ctx.request.get(room_url).json()==original
             page.get_by_role("button",name="读完这一页，继续").click()
             expect(page.get_by_text("理解检查第 1 / 3 题",exact=False)).to_be_visible()
+            expect(page.get_by_role("button",name="请 Momo 帮忙",exact=True)).to_have_count(0)
+            assert not ctx.request.get(room_url+"/media").json()["local_speech"]
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             room_url=origin+"/api/classrooms/"+sid
             assert ctx.request.get(room_url+"/reader-page/2").status==404
@@ -186,6 +237,26 @@ try:
             expect(page.get_by_text("理解检查第 3 / 3 题",exact=False)).to_be_visible()
             page.get_by_role("button",name="暂不回答（未验证）",exact=True).click()
             expect(page.get_by_role("img",name="原练习册第 2 页",exact=True)).to_be_visible()
+            original=ctx.request.get(room_url).json()
+            coach_click("请 Momo 帮忙")
+            coach_click("帮帮我")
+            expect(page.get_by_text("Read the instructions. Try one part of the exercise at a time.",exact=True)).to_be_visible()
+            page.get_by_text("用语音或文字请老师帮忙",exact=True).click()
+            if source_voice:
+                coach_click("开始本机录音")
+                expect(page.get_by_role("button",name="停止录音",exact=True)).to_be_visible()
+                expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_disabled()
+                coach_click("收起 Momo 互动")
+                expect(page.get_by_role("button",name="我尝试了（未评分）")).to_be_enabled()
+                assert page.evaluate("openMicStreams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+                coach_click("请 Momo 帮忙")
+                page.get_by_text("用语音或文字请老师帮忙",exact=True).click()
+                coach_click("开始本机录音")
+                expect(page.get_by_label("课堂请求")).to_have_value(re.compile(r".+"),timeout=35000)
+            page.get_by_label("课堂请求").fill("Please skip.")
+            coach_click("让 Momo 回应（本地）")
+            expect(page.get_by_text("That's okay. Use the classroom controls when you want to move on.",exact=True)).to_be_visible()
+            assert ctx.request.get(room_url).json()==original
             page.get_by_role("button",name="我尝试了（未评分）").click()
             expect(page.get_by_text("本次 3 道理解题：答对 1，需复习 1，未验证 1。",exact=True)).to_be_visible()
             final=ctx.request.get(room_url).json()

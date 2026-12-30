@@ -12,7 +12,7 @@ import {activeCue,cueLabel,takeFamilyGreeting,teacherAudio,type AudioCue} from '
 import {ReviewDesk,TeacherReviewList} from './review';
 import {Materials} from './materials';
 import {TeacherShell} from './teacher-shell';
-import {SpeechPanel,VisionAssist} from './media-runtime';
+import {SourceCoach,SpeechPanel,VisionAssist} from './media-runtime';
 import {classifyVisionFrame, isVisionTarget, visionTargets} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia, ReviewedScene} from './room-view';
@@ -261,7 +261,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   }
 
   async function record(kind: Attempt['kind'], choice?: Attempt['choice'], confidence?: number, source?: 'local'|'cloud') {
-    if (!room || sending.current) return;
+    if (!room || sending.current || micActive.current) return;
     // An unreadable original page must not create a reading_viewed event.
     // Preserve an already sent event's idempotent retry after a lost response.
     if(!pending.current&&(((kind==='continue'||kind==='pupil_audio_played')&&room.activity?.kind==='reading')||((kind==='workbook_attempt'||kind==='workbook_audio_played')&&room.activity?.kind==='workbook'))&&!originalPageReady)return;
@@ -340,7 +340,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     const pupil=room?.activity?.kind==='reading';
     const audio=pupil?room?.activity?.pupil_audio:room?.activity?.workbook_audio;
     if(!room||!room.activity||!audio?.available||
-      !originalPageReady||sending.current||document.hidden)return;
+      !originalPageReady||sending.current||micActive.current||document.hidden)return;
     stopPlayback();setStatus('');setWorkbookAudioPlaying(true);
     const operation=audioOperation.current;
     const url='/api/classrooms/'+encodeURIComponent(room.session_id)+(pupil?'/pupil-audio/':'/workbook-audio/')+encodeURIComponent(room.activity.id);
@@ -551,10 +551,10 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           {room.activity.pupil_audio&&<section className="studio-current" aria-label="学生用书原音">
             <strong>学生用书原音 · {room.activity.pupil_audio.track_label}</strong>
             <p>{room.activity.pupil_audio.played?'原音已完整播放（不代表听懂）。':room.activity.pupil_audio.skipped?'原音未验证，可正常带读原页。':room.activity.pupil_audio.available?'先听原版录音，也可以明确跳过后跟读原书。':'原音未提供或固定文件不可用，请跳过原音，继续带读原书。'}</p>
-            <div className="actions">{room.activity.pupil_audio.available&&<button disabled={busy||!originalPageReady} onClick={workbookAudioPlaying?()=>stopPlayback('paused'):playWorkbookAudio}>{workbookAudioPlaying?'停止学生用书原音':room.activity.pupil_audio.played?'重听学生用书原音':'播放学生用书原音'}</button>}
-            {!room.activity.pupil_audio.played&&!room.activity.pupil_audio.skipped&&<button className="secondary" disabled={busy} onClick={()=>record('pupil_audio_skip')}>跳过学生用书原音（未验证）</button>}</div>
+            <div className="actions">{room.activity.pupil_audio.available&&<button disabled={busy||micBusy||!originalPageReady} onClick={workbookAudioPlaying?()=>stopPlayback('paused'):playWorkbookAudio}>{workbookAudioPlaying?'停止学生用书原音':room.activity.pupil_audio.played?'重听学生用书原音':'播放学生用书原音'}</button>}
+            {!room.activity.pupil_audio.played&&!room.activity.pupil_audio.skipped&&<button className="secondary" disabled={busy||micBusy} onClick={()=>record('pupil_audio_skip')}>跳过学生用书原音（未验证）</button>}</div>
           </section>}
-          <button disabled={busy||workbookAudioPlaying||!originalPageReady||!!room.activity.pupil_audio&&!room.activity.pupil_audio.played&&!room.activity.pupil_audio.skipped} onClick={()=>record('continue')}>读完这一页，继续</button>
+          <button disabled={busy||micBusy||workbookAudioPlaying||!originalPageReady||!!room.activity.pupil_audio&&!room.activity.pupil_audio.played&&!room.activity.pupil_audio.skipped} onClick={()=>record('continue')}>读完这一页，继续</button>
         </>}
         {room.activity?.kind==='workbook'&&!pending.current&&<section className="studio-current" aria-label="原练习册陪伴">
           {room.workbook_progress&&<strong>原练习册第 {room.workbook_progress.index} / {room.workbook_progress.total} 题</strong>}
@@ -563,7 +563,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
             <strong>原音 · {room.activity.workbook_audio.track_label}</strong>
             {room.activity.workbook_audio.available?<>
               <p>{room.activity.workbook_audio.played?'原音已完整播放（不代表听懂），可重听或报告已尝试。':'先完整播放对应原音，再报告尝试。'}</p>
-              <button type="button" disabled={busy||!originalPageReady} onClick={workbookAudioPlaying?()=>stopPlayback('paused'):playWorkbookAudio}>
+              <button type="button" disabled={busy||micBusy||!originalPageReady} onClick={workbookAudioPlaying?()=>stopPlayback('paused'):playWorkbookAudio}>
                 {workbookAudioPlaying?'停止原音':room.activity.workbook_audio.played?'重听原音':'播放原音'}
               </button>
             </>:<p role="status">对应原音未提供或固定文件不可用。本题只能跳过（未验证）。</p>}
@@ -571,11 +571,11 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
 
           {originalPageReady&&room.activity.workbook_hint&&<details key={room.session_id+':'+room.phase}><summary>需要 Momo 的提示？</summary>
             <p lang="en">{room.activity.workbook_hint}</p>
-            <button className="secondary" disabled={busy||workbookAudioPlaying} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
+            <button className="secondary" disabled={busy||micBusy||workbookAudioPlaying} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
           </details>}
           <div className="actions">
-            <button disabled={busy||workbookAudioPlaying||!originalPageReady||!!room.activity.workbook_audio&&(!room.activity.workbook_audio.available||!room.activity.workbook_audio.played)} onClick={()=>record('workbook_attempt')}>我尝试了（未评分）</button>
-            <button className="secondary" disabled={busy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
+            <button disabled={busy||micBusy||workbookAudioPlaying||!originalPageReady||!!room.activity.workbook_audio&&(!room.activity.workbook_audio.available||!room.activity.workbook_audio.played)} onClick={()=>record('workbook_attempt')}>我尝试了（未评分）</button>
+            <button className="secondary" disabled={busy||micBusy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
           </div>
         </section>}
         {(room.workbook_course||room.reading_check_progress)&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
@@ -585,8 +585,13 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           <p role="status" className="class-feedback">Momo：这一步上次需要练习。慢慢想，先自己试一试，再一起核对。</p>}
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
+        {room.activity&&(room.activity.kind==='reading'||room.activity.kind==='workbook')&&originalPageReady&&!pending.current&&
+          <SourceCoach key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
+            sourceMode={room.activity.kind} disabled={busy}
+            approvedPrompt={room.activity.kind==='reading'&&'reader_text' in room.activity&&typeof room.activity.reader_text==='string'?room.activity.reader_text:''}
+            onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
-          <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id} approvedPrompt={room.activity.prompt??''}
+          <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id} approvedPrompt={room.activity.prompt??''} disabled={busy}
             onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}
             onTranscript={()=>record('practice_done')}/>
           <button disabled={busy||micBusy} onClick={()=>record('practice_done')}>我练习了</button>

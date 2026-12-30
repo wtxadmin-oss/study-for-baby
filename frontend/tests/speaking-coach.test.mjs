@@ -10,7 +10,7 @@ const tmp=mkdtempSync(join(tmpdir(),'momo-coach-'));
 execFileSync(process.execPath,[join(frontend,'node_modules/typescript/bin/tsc'),
   'src/speaking-coach.ts','--target','ES2022','--module','ESNext','--strict','--skipLibCheck','--outDir',tmp],{cwd:frontend});
 writeFileSync(join(tmp,'package.json'),'{"type":"module"}');
-const {coachIntent,coachReply}=await import(pathToFileURL(join(tmp,'speaking-coach.js')).href);
+const {coachIntent,coachReply,sourceCoachReply}=await import(pathToFileURL(join(tmp,'speaking-coach.js')).href);
 after(()=>rmSync(tmp,{recursive:true,force:true}));
 test('explicit full English or Chinese requests, not words embedded in lesson answers',()=>{
   for(const [input,intent] of [['Again, please!','repeat'],['Please say it again.','repeat'],['慢一点！','slow'],
@@ -31,4 +31,17 @@ test('only reviewed prompt enters instruction; no action advances or grades less
   assert.equal(coachReply('wait',prompt).speak,false);
   assert.match(coachReply('skip',prompt).text,/skip button/);
   assert.ok(!coachReply('other',prompt).text.includes(prompt));
+});
+
+test('original-page assistance reads only visible pupil text on repeat and slow; never workbook answers',()=>{
+  const page='The book is on the table.';
+  for(const action of ['repeat','slow','help','wait','ready','skip','greeting','other']){
+    const read=sourceCoachReply(action,'reading',page);
+    assert.equal(read.text.includes(page),['repeat','slow'].includes(action));
+    assert.equal(read.speak,action!=='wait');
+    const work=sourceCoachReply(action,'workbook','SECRET WORKBOOK ANSWER');
+    assert.ok(!work.text.includes('SECRET'));
+    assert.equal(work.pace,action==='slow'?'slow':'normal');
+  }
+  assert.match(sourceCoachReply('repeat','reading','').text,/Look at this page/);
 });
