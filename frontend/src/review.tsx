@@ -5,7 +5,7 @@ import './desk-panels.css';
 type Stage='test'|'gray'|'formal';
 type Decision='approved'|'rejected';
 type Review={id:string;course_id:string;base_version:number;draft:Draft;status:'pending'|Decision;
-  review_note?:string;preparation_id?:string|null;created_at?:string;
+  review_note?:string;preparation_id?:string|null;created_at?:string;course_paused:boolean;
   rehearsal:{stage:string;result:string}[];releases:{channel:Stage;version:number}[]};
 const stages:Stage[]=['test','gray','formal'];
 const stageName={test:'测试',gray:'灰度',formal:'正式'};
@@ -33,6 +33,7 @@ async function request<T>(path:string,key:string,reviewer=false,body?:unknown):P
 function explain(e:unknown){
   const code=e instanceof Error?e.message:'';
   return code==='409'?'状态已变化或前置审核未完成，请刷新。':code==='401'?'凭证错误，请重新输入。':
+    code==='404'?'试用版本不可用或课程已暂停，请刷新审核记录。':
     code==='422'?'请完整演练或填写审核说明。':code==='503'?'审核员凭证尚未配置。':'操作未完成，请检查服务。';
 }
 const reviewPath=(prefix:string,id:string,action:string)=>prefix+'/'+encodeURIComponent(id)+'/'+action;
@@ -177,6 +178,7 @@ export function TeacherReviewList({editorKey}:{editorKey:string}){
   }
   async function load(){
     setRows((await request<{reviews:Review[]}>('/api/studio/reviews',editorKey)).reviews);
+    setLink(null);
   }
   async function invite(row:Review,channel:Stage){
     const x=await request<{token:string}>(reviewPath('/api/studio/reviews',row.id,'invite'),editorKey,false,{channel});
@@ -196,8 +198,9 @@ export function TeacherReviewList({editorKey}:{editorKey:string}){
     {rows&&!filtered(rows,filter).length&&<p className="desk-empty">{rows.length?'没有符合当前筛选的记录。':'还没有送审记录。完成课程演练后，可从编课页提交审核。'}</p>}
     <div className="desk-review-list">{filtered(rows??[],filter).map(row=><ReviewCard key={row.id} row={row}>
       <Stepper row={row} action={(stage,_unlocked,version)=>version!==undefined&&stage!=='formal'&&
-        <button className="secondary" disabled={busy} onClick={()=>void run(()=>invite(row,stage))}>生成{stageName[stage]}邀请</button>}/>
-      {link?.row===row.id&&<label className="desk-invitation">试用邀请链接
+        <button className="secondary" disabled={busy||row.course_paused} onClick={()=>void run(()=>invite(row,stage))}>生成{stageName[stage]}邀请</button>}/>
+      {row.course_paused&&<p className="desk-muted">已暂停开课，测试和灰度邀请也不可开启新课堂；已进入的课堂不受影响。</p>}
+      {!row.course_paused&&link?.row===row.id&&<label className="desk-invitation">试用邀请链接
         <input readOnly value={link.url} onFocus={event=>event.currentTarget.select()}/>
         <small>{stageName[link.stage]}版 · 每个邀请只用于开启一次课堂</small>
       </label>}

@@ -1,10 +1,11 @@
-"""Real Caddy TLS, Chromium and PostgreSQL pilot acceptance; synthetic media and paired PDFs only.
+"""Real Caddy TLS, Chromium and PostgreSQL pilot acceptance; synthetic materials and courses only.
 Requires explicitly disposable loopback instance; see docs/PILOT_DEPLOYMENT.md.
 """
 import base64
 import hashlib
 import faulthandler
 import os
+import re
 import secrets
 import ssl
 import subprocess
@@ -317,6 +318,189 @@ def paired_prepare_recovery(mobile,editor,outsider):
         second.close();context.close()
 
 
+def reviewed_release(browser, mobile, restart):
+    """Independent real editor, reviewer, and invited Chromium learners over TLS."""
+    teacher_context=browser.new_context(viewport={"width":1440,"height":900})
+    teacher=teacher_context.new_page()
+    teacher.set_default_timeout(20000)
+    teacher.on("dialog",lambda d:d.accept())
+    reviewer_context=browser.new_context(viewport={"width":1280,"height":900})
+    reviewer=reviewer_context.new_page()
+    reviewer.set_default_timeout(20000)
+    reviewer.on("dialog",lambda d:d.accept())
+    teacher.goto(origin+"/?mode=studio")
+    teacher.get_by_label("教研密钥").fill(os.environ["STUDY_EDITOR_KEY"])
+    click(teacher,"进入教研工作台")
+    expect(teacher.get_by_role("navigation",name="教研导航")).to_be_visible()
+    assert_cookie(teacher_context,"__Secure-sfb-studio")
+    teacher.get_by_label("课程模板").select_option("my-colors")
+    click(teacher,"复制为新课程")
+    slug="qa-https-reviewed-colors"
+    teacher.get_by_label("新课程标识").fill(slug)
+    teacher.get_by_label("课程标题").fill("Synthetic TLS reviewed colors")
+    click(teacher,"启用多步骤模式")
+    click(teacher,"添加跟读")
+    click(teacher,"添加选图")
+    click(teacher,"添加听音选图")
+    click(teacher,"保存云端草稿")
+    expect(teacher.get_by_text("云端草稿已保存，没有发布。刷新后可重新读取。")).to_be_visible()
+    draft=ok(teacher,"/api/studio/drafts/"+slug)
+    assert draft["revision"]==1 and draft["base_version"]==0
+    with teacher.expect_response(lambda r:r.url.endswith("/api/studio/preview") and r.request.method=="POST") as preview:
+        click(teacher,"生成预览")
+    assert preview.value.status==200
+    preview_token=preview.value.json()["preview_token"]
+    rehearsal=teacher.get_by_role("region",name="待发布演练")
+    expect(rehearsal.get_by_role("button",name="提交人工审核")).to_be_disabled()
+    expect(rehearsal.get_by_role("button",name="确认发布",exact=True)).to_have_count(0)
+    assert request(teacher,"/api/studio/publish","POST",{"preview_token":preview_token})["status"]==409
+    assert request(teacher,"/api/studio/reviews","POST",{"preview_token":preview_token,"history":[]})["status"]==422
+    def red(page):
+        page.get_by_role("button",name=re.compile("选择.*红色")).first.click()
+    red(rehearsal)
+    click(rehearsal,"模拟跟读（不判分）")
+    red(rehearsal)
+    click(rehearsal,"模拟播放完成")
+    click(rehearsal,"选择第 1 张图")
+    with teacher.expect_response(lambda r:r.url.endswith("/api/studio/reviews") and r.request.method=="POST") as submitted:
+        click(rehearsal,"提交人工审核")
+    assert submitted.value.status==201
+    rid=submitted.value.json()["id"]
+    path="/api/reviewer/reviews/"+rid
+    teacher_path="/api/studio/reviews/"+rid
+    assert request(teacher,path+"/decision","POST",{"status":"approved","note":"No reviewer credential"})["status"]==401
+    assert request(teacher,teacher_path+"/invite","POST",{"channel":"test"})["status"]==404
+    def catalog_version(page):
+        return next((x["version"] for x in ok(page,"/api/courses") if x["course_id"]==slug),None)
+    assert catalog_version(teacher) is None
+    reviewer.goto(origin+"/?mode=review")
+    assert request(reviewer,"/api/studio/reviews")["status"]==401
+    assert request(reviewer,"/api/studio/login","POST",{"key":os.environ["STUDY_REVIEWER_KEY"]})["status"]==401
+    reviewer.get_by_label("审核员密钥").fill(os.environ["STUDY_REVIEWER_KEY"])
+    click(reviewer,"读取审核任务")
+    card=reviewer.get_by_role("article").filter(has_text="Synthetic TLS reviewed colors")
+    expect(card).to_be_visible()
+    card.get_by_text("检查步骤、答案及演练记录",exact=False).click()
+    expect(card.get_by_text("演练结果",exact=True)).to_be_visible()
+    def reviewer_request(action,body):
+        return reviewer.evaluate("""async ({path,key,body})=>{
+          const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Reviewer-Key':key},body:JSON.stringify(body)});
+          return {status:response.status,data:await response.json()};
+        }""",dict(path=path+"/"+action,key=os.environ["STUDY_REVIEWER_KEY"],body=body))
+    assert reviewer_request("release",{"channel":"test"})["status"]==409
+    reviewer.get_by_label("审核说明").fill("Synthetic workflow checked")
+    click(card,"批准")
+    expect(card.get_by_role("button",name="发布正式版")).to_be_disabled()
+    assert reviewer_request("release",{"channel":"formal"})["status"]==409
+    click(card,"发布测试版")
+    expect(card.get_by_text("V1",exact=True)).to_be_visible()
+    assert catalog_version(teacher) is None
+
+    def issue(stage):
+        teacher.goto(origin+"/?mode=reviews")
+        click(teacher,"生成"+stage+"邀请")
+        link=teacher.get_by_label("试用邀请链接").input_value()
+        assert link.startswith(origin+"/#invite=") and "?" not in link
+        return link
+
+    def accept(link,version):
+        context=mobile();student=context.new_page()
+        student.set_default_timeout(20000);student.goto(link)
+        expect(student.get_by_role("button",name="进入受邀课堂")).to_be_visible()
+        assert "#" not in student.url
+        with student.expect_response(lambda r:r.url.endswith("/api/classrooms") and r.request.method=="POST") as opened:
+            click(student,"进入受邀课堂")
+        assert opened.value.status==201,opened.value.status
+        room=opened.value.json();sid=room["session_id"]
+        assert room["course"]["version"]==version and room["course"]["course_id"]==slug
+        assert_cookie(context,"sfb_classroom_"+sid.replace("-",""))
+        assert student.evaluate("sessionStorage.getItem('study-for-baby-pending-invitation')") is None
+        assert student.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        return context,student,room
+
+    test_link=issue("测试")
+    trial_context,trial,trial_room=accept(test_link,1)
+    trial_path="/api/classrooms/"+trial_room["session_id"]
+    stranger_context=mobile();stranger=stranger_context.new_page()
+    stranger.goto(test_link)
+    assert request(stranger,trial_path)["status"]==404
+    with stranger.expect_response(lambda r:r.url.endswith("/api/classrooms") and r.request.method=="POST") as duplicate:
+        click(stranger,"进入受邀课堂")
+    assert duplicate.value.status==403
+    assert request(stranger,"/api/classrooms","POST",{"course_id":slug})["status"]==403
+    red(trial)
+    expect(trial.get_by_role("button",name="我练习了")).to_be_visible(timeout=5000)
+    evidence=ok(trial,trial_path)["evidence"]
+    assert len(evidence)==1
+    print("PASS real TLS independent review and one-use test release V1",flush=True)
+    click(card,"发布灰度版")
+    expect(card.get_by_text("V2",exact=True)).to_be_visible()
+    assert catalog_version(teacher) is None
+    gray_link=issue("灰度")
+    gray_context,gray,gray_room=accept(gray_link,2)
+    gray_path="/api/classrooms/"+gray_room["session_id"]
+    click(card,"发布正式版")
+    expect(card.get_by_text("V3",exact=True)).to_be_visible()
+    assert catalog_version(teacher)==3
+    assert reviewer_request("release",{"channel":"formal"})=={"status":200,"data":{"course_id":slug,"version":3,"channel":"formal"}}
+    unused_gray=issue("灰度")
+    teacher.goto(origin+"/?mode=studio")
+    teacher.get_by_label("课程模板").select_option(slug)
+    click(teacher,"生成手机课堂邀请")
+    formal_link=teacher.get_by_label("手机课堂链接").input_value()
+    formal_context,formal,formal_room=accept(formal_link,3)
+    formal_path="/api/classrooms/"+formal_room["session_id"]
+    click(teacher,"生成手机课堂邀请")
+    unused=teacher.get_by_label("手机课堂链接").input_value()
+    click(teacher,"暂停开课")
+    expect(teacher.get_by_role("button",name="恢复开课")).to_be_visible()
+    assert catalog_version(teacher) is None
+    for revoked_link in (unused,unused_gray):
+        stranger.goto(revoked_link)
+        with stranger.expect_response(lambda r:r.url.endswith("/api/classrooms") and r.request.method=="POST") as blocked:
+            click(stranger,"进入受邀课堂")
+        assert blocked.value.status==403
+    # Pause applies to all newly issued invitations, including historical test/gray.
+    for stage in ("test","gray"):
+        result=request(teacher,teacher_path+"/invite","POST",{"channel":stage})
+        assert result["status"]==404,("paused trial invitation",stage,result["status"])
+    teacher.goto(origin+"/?mode=reviews")
+    expect(teacher.get_by_role("button",name="生成测试邀请")).to_be_disabled()
+    expect(teacher.get_by_role("button",name="生成灰度邀请")).to_be_disabled()
+    restart()
+    for student,room_path,version in ((trial,trial_path,1),(gray,gray_path,2),(formal,formal_path,3)):
+        student.reload()
+        expect(student.get_by_role("heading",name="Synthetic TLS reviewed colors")).to_be_visible()
+        assert ok(student,room_path)["course"]["version"]==version
+        assert request(stranger,room_path)["status"]==404
+    assert ok(trial,trial_path)["evidence"]==evidence
+    click(trial,"我练习了")
+    red(trial)
+    click(trial,"播放题目")
+    click(trial,"选择第 1 张图")
+    expect(trial.get_by_role("region",name="课堂回顾")).to_be_visible()
+    finished=ok(trial,trial_path)
+    assert finished["phase"]=="done" and len(finished["evidence"])==5
+    trial.reload()
+    expect(trial.get_by_role("region",name="课堂回顾")).to_be_visible()
+    assert ok(trial,trial_path)["evidence"]==finished["evidence"]
+    assert catalog_version(teacher) is None
+    teacher.goto(origin+"/?mode=studio")
+    teacher.get_by_label("课程模板").select_option(slug)
+    click(teacher,"恢复开课")
+    expect(teacher.get_by_role("button",name="暂停开课")).to_be_visible()
+    assert catalog_version(teacher)==3
+    assert request(teacher,teacher_path+"/invite","POST",{"channel":"test"})["status"]==200
+    with database.transaction() as db:
+        versions=db.execute("SELECT version,release_channel FROM course_versions WHERE course_id=%s ORDER BY version",(slug,)).fetchall()
+        assert [(x["version"],x["release_channel"]) for x in versions]==[(1,"test"),(2,"gray"),(3,"formal")]
+        rooms=db.execute("SELECT version,phase FROM classrooms WHERE course_id=%s ORDER BY version",(slug,)).fetchall()
+        assert [(x["version"],x["phase"]=="done") for x in rooms]==[(1,True),(2,False),(3,False)]
+    print("PASS actual HTTPS teacher/reviewer rehearsal, V1/V2 invitation and V3 formal isolation; pause, restart, pinned room, one-time code, restored evidence and reopen.",flush=True)
+    for context in (teacher_context, reviewer_context, trial_context, gray_context, formal_context, stranger_context):
+        context.close()
+
+
 def restart_database():
     directory=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
     with database.transaction() as db:
@@ -366,6 +550,10 @@ try:
             def mobile():
                 context=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
                 return context
+            def restart_release_lane():
+                global server,thread
+                stop(server,thread);server=thread=None
+                restart_database();server,thread=start();wait_ready()
             studio=mobile();editor=studio.new_page();editor.goto(origin+"/?mode=studio")
             assert editor.evaluate("isSecureContext")
             assert request(editor,"/api/studio/families","POST")["status"]==401
@@ -461,6 +649,7 @@ try:
                   "app/edge cap, no orphans, secure cookies, outsider denied, native seek/play, "
                   "cross-context resume, PostgreSQL/API restart, one unscored view.")
             paired_prepare_recovery(mobile,editor,outsider)
+            reviewed_release(browser,mobile,restart_release_lane)
             browser.close()
 finally:
     if server:stop(server,thread)

@@ -2,6 +2,8 @@ from fastapi.testclient import TestClient
 from test_main import database,client,HEADERS
 from main import create_app
 from uuid import uuid4
+from secrets import token_urlsafe
+from store import _token_hash
 
 REVIEWER={"X-Reviewer-Key":"synthetic-reviewer-key-00000000"}
 
@@ -39,3 +41,23 @@ def test_review_gate_staged_versions_and_private_invitation(database,monkeypatch
     assert c.post(path+"/release",headers=REVIEWER,json={"channel":"formal"}).json()["version"]==3
     assert c.post("/api/classrooms",json={"course_id":slug}).json()["course"]["version"]==3
     assert c.get("/api/classrooms/"+room["session_id"]).json()["course"]["version"]==1
+    # A formal course pause revokes pending invitations and blocks issuing new
+    # invitations for every channel; it does not close an existing trial room.
+    pending=c.post("/api/studio/reviews/"+rid+"/invite",headers=HEADERS,json={"channel":"gray"}).json()["token"]
+    pause="/api/studio/releases/"+slug+"/pause"
+    assert c.post(pause,headers=HEADERS,json={"expected_version":3,"paused":True}).status_code==200
+    assert c.post("/api/classrooms",json={"course_id":slug,"invitation":pending}).status_code==403
+    for channel in ("test","gray"):
+        assert c.post("/api/studio/reviews/"+rid+"/invite",headers=HEADERS,json={"channel":channel}).status_code==404
+    # A pre-upgrade server could already have minted a trial token while paused.
+    # Treat it as unusable even if the stale database row still exists.
+    old_code=token_urlsafe(32)
+    with database.transaction() as db:
+        db.execute("""INSERT INTO classroom_invitations(token_hash,course_id,expires_at,release_version)
+            VALUES (%s,%s,CURRENT_TIMESTAMP+INTERVAL '1 hour',1)""",(_token_hash(old_code),slug))
+    assert c.post("/api/classrooms",json={"course_id":slug,"invitation":old_code}).status_code==403
+    assert c.get("/api/studio/reviews",headers=HEADERS).json()["reviews"][0]["course_paused"]
+    assert c.get("/api/classrooms/"+room["session_id"]).json()["course"]["version"]==1
+    assert c.post(pause,headers=HEADERS,json={"expected_version":3,"paused":False}).status_code==200
+    assert not c.get("/api/studio/reviews",headers=HEADERS).json()["reviews"][0]["course_paused"]
+    assert c.post("/api/studio/reviews/"+rid+"/invite",headers=HEADERS,json={"channel":"test"}).status_code==200

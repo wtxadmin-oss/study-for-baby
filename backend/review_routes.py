@@ -68,6 +68,7 @@ def install_reviews(app,database,require_editor):
     def list_reviews():
         with database.transaction() as db:
             return {"reviews":db.execute("""SELECT r.*,
+                COALESCE((SELECT paused FROM active_courses WHERE course_id=r.course_id),false) AS course_paused,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('channel',channel,'version',version)
                 ORDER BY created_at) FROM course_review_releases WHERE review_id=r.id),'[]'::jsonb) AS releases
                 FROM course_reviews r ORDER BY created_at DESC LIMIT 100""").fetchall()}

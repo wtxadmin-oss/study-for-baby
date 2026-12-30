@@ -370,6 +370,10 @@ class PostgreSQL:
                 pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s",
                     (course_id,selected_version)).fetchone()
             elif selected_version is not None:
+                if invitation and db.execute(
+                    "SELECT 1 FROM active_courses WHERE course_id=%s AND paused", (course_id,)
+                ).fetchone():
+                    raise HTTPException(403, "Course is paused.")
                 pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
                     (course_id,selected_version)).fetchone()
             else:
@@ -510,7 +514,7 @@ class PostgreSQL:
         with self.transaction() as db:
             self._lock_course(db, course_id)
             active = db.execute("SELECT version,paused FROM active_courses WHERE course_id=%s", (course_id,)).fetchone()
-            if release_version is None and (not active or active["paused"]):
+            if (active and active["paused"]) or (release_version is None and not active):
                 raise HTTPException(404, "Course is not open for new classrooms.")
             if release_version is not None:
                 found=db.execute("SELECT 1 FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
