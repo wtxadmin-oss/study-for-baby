@@ -1,7 +1,8 @@
 """Reproducible local MediaPipe CPU/video comparison, no camera or uploaded pixels.
 
 Build frontend first. Provide official, SHA-256-checked model candidates in
-SFB_VISION_CANDIDATE_DIR (optional), SFB_CHROME and SFB_NODE. The report is
+SFB_VISION_CANDIDATE_DIR (optional), SFB_CHROME and SFB_NODE. Set
+SFB_VISION_ROI=1 for interleaved original/80%/60% central crop trials. The report is
 controlled photo/canvas observations, not a real-phone or accuracy estimate.
 """
 import hashlib
@@ -27,6 +28,7 @@ PINNED={
     "ssd-mobilenet-v2-float32":("ssd-mobilenet-v2-float32.tflite","b8ccb1a25d45455ba52e85f26531948e1cb75efeb94c7c3d456d54fd4d6fbdd2"),
 }
 TARGETS=("ball","book","cup","bottle","teddy-bear")
+ROI_SCALES=(1,.8,.6) if os.getenv("SFB_VISION_ROI")=="1" else (1,)
 
 def checked(path,expected):
     raw=path.read_bytes()
@@ -99,6 +101,7 @@ async (name)=>{
   const c=canvas.getContext('2d'),video=document.createElement('video');
   video.muted=true;video.playsInline=true;video.srcObject=canvas.captureStream(20);
   const state={photo:null,mode:'blank',frame:0};
+  const roi=document.createElement('canvas');roi.width=640;roi.height=480;const rc=roi.getContext('2d');
   const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const draw=()=>{
     c.fillStyle='#a8aaa5';c.fillRect(0,0,640,480);
@@ -130,7 +133,20 @@ async (name)=>{
         const now=performance.now(),presented=video.getVideoPlaybackQuality?.().totalVideoFrames;
         if(video.readyState>=2&&video.currentTime>lastFrame&&(presented===undefined||presented>lastPresented)){
           lastFrame=video.currentTime;lastPresented=presented??lastPresented;lastFreshAt=now;
-          const detections=model.detectForVideo(video,now).detections;
+          let detections;
+          if(test.crop===1){detections=model.detectForVideo(video,now).detections;}
+          else{
+            const w=video.videoWidth*test.crop,h=video.videoHeight*test.crop;
+            const x=(video.videoWidth-w)/2,y=(video.videoHeight-h)/2;
+            rc.drawImage(video,x,y,w,h,0,0,roi.width,roi.height);
+            const raw=model.detectForVideo(roi,now).detections;
+            detections=raw.map(d=>{
+              const b=d.boundingBox;
+              const whole=b.originX>=.02*roi.width && b.originY>=.02*roi.height &&
+                b.originX+b.width<=.98*roi.width && b.originY+b.height<=.98*roi.height;
+              return {...d,boundingBox:whole?{originX:x+b.originX*w/roi.width,originY:y+b.originY*h/roi.height,width:b.width*w/roi.width,height:b.height*h/roi.height}:undefined};
+            });
+          }
           const end=performance.now();
           const actual=rules.observeVisionFrame(detections,test.target,true,video.videoWidth,video.videoHeight);
           const timing=rules.visionTiming(now,performance.now(),deadline);
@@ -196,11 +212,14 @@ try:
             load=page.evaluate(INIT,name)
             rows=[]
             for case in cases:
-                result=page.evaluate("test=>evalVision.run(test)",case)
-                rows.append({**case,**result})
+                for crop in ROI_SCALES:
+                    trial={**case,"crop":crop}
+                    result=page.evaluate("test=>evalVision.run(test)",trial)
+                    rows.append({**trial,**result})
             page.evaluate("evalVision.close()")
             assert not external,external
-            summary=summarize(rows,load)
+            summary=(summarize(rows,load) if len(ROI_SCALES)==1 else
+                {str(crop):summarize([r for r in rows if r["crop"]==crop],load) for crop in ROI_SCALES})
             report["models"][name]={"sha256":digest,"summary":summary,"cases":rows}
             print(name,json.dumps(summary),flush=True)
             if os.getenv("SFB_VISION_REPORT"):

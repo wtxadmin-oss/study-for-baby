@@ -546,7 +546,63 @@ try:
             plain_second.get_by_label("英语问题").fill("Which color is the chair?")
             assert not any(j["result"]["draft"]["title"]=="Synthetic multi pupil" for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded")
             review.check()
+            # Lose the first POST before it reaches the API, then lose a
+            # successful response and list refresh. Reload can recover only
+            # the original opaque request ID, not reviewed private text.
+            plain_path=origin+"/api/family/reader-authoring-jobs"
+            plain_submitted=[]
+            block_plain_list=[False]
+            block_plain_status=[False]
+            def drop_plain_prepare(route):
+                plain_submitted.append(route.request.post_data_json)
+                if len(plain_submitted)==1:
+                    route.abort()
+                else:
+                    result=route.fetch()
+                    assert result.status==202
+                    block_plain_list[0]=True
+                    block_plain_status[0]=True
+                    route.abort()
+            def drop_plain_list(route):
+                if block_plain_list[0]:route.abort()
+                else:route.continue_()
+            page.route(plain_path,drop_plain_prepare)
+            page.route(jobs_path,drop_plain_list)
+            def drop_plain_status(route):
+                if block_plain_status[0]:route.abort()
+                else:route.continue_()
+            plain_status=re.compile(re.escape(jobs_path)+r"/[^/?]+$")
+            page.route(plain_status,drop_plain_status)
             section.get_by_role("button",name="准备完整原书课堂",exact=True).click()
+            expect(section.get_by_text("本次原书准备尚未确认",exact=False)).to_be_visible()
+            plain_locators=page.evaluate("()=>Object.entries(sessionStorage).filter(([k])=>k.startsWith('sfb-reader-prepare:')).map(([k,v])=>JSON.parse(v))")
+            assert plain_locators==[{"id":plain_submitted[0]["request_id"],"savedRevision":None}]
+            assert len(plain_submitted)==1
+            assert not any(j["id"]==plain_submitted[0]["request_id"] for j in ctx.request.get(jobs_path).json()["jobs"])
+            expect(review).not_to_be_checked()
+            retry=section.get_by_role("button",name="重试本次原书准备",exact=True)
+            expect(retry).to_be_disabled()
+            review.check();retry.click()
+            expect(section.get_by_text("暂时无法查询",exact=False)).to_be_visible()
+            # An unavailable exact lookup never allows a new POST, even
+            # after the guardian explicitly rechecks and attempts retry.
+            review.check();retry.click()
+            expect(section.get_by_text("暂时无法查询",exact=False)).to_be_visible()
+            expect(review).not_to_be_checked()
+            assert len(plain_submitted)==2 and plain_submitted[0]==plain_submitted[1]
+            block_plain_status[0]=False
+            section.get_by_role("button",name="查询上次原书准备任务",exact=True).click()
+            expect(section.get_by_text("原书准备任务已确认，列表暂未刷新",exact=False)).to_be_visible()
+            assert len([j for j in ctx.request.get(jobs_path).json()["jobs"] if j["id"]==plain_submitted[0]["request_id"]])==1
+            block_plain_list[0]=False
+            page.unroute(plain_path);page.unroute(jobs_path);page.unroute(plain_status)
+            page.reload()
+            page.get_by_label("课程来源").select_option("reader")
+            page.get_by_label("选择已上传原书").select_option(pupil["id"])
+            section=page.get_by_role("region",name="私有原书完整单元")
+            expect(section.get_by_text("已确认原书准备任务",exact=False)).to_be_visible()
+            expect(section.get_by_label("我已核对完整单元、页码及题目答案。")).not_to_be_checked()
+            page.wait_for_function("()=>!Object.keys(sessionStorage).some(k=>k.startsWith('sfb-reader-prepare:'))")
             expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=20000)
             pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")
             assert [s["id"] for s in pending["result"]["draft"]["workflow"]]==[

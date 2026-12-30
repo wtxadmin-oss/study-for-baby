@@ -1,9 +1,12 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitSources} from './unit-sources';
+import {readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
 import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck as Question,type ReadingCheckDraft} from './reader-checks';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
+type PreparationScope={key:string;operation:PrepareOperation|null;inFlight:boolean};
+type PreparationReceipt={id:string;status:string};
 const emptyQuestion=(page:number):Question=>({page,question:'',correct:'',alternate:'',evidence:''});
 const root='family/library/readers';
 
@@ -21,7 +24,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [file,setFile]=useState<File|null>(null),[title,setTitle]=useState(''),[rights,setRights]=useState(false);
   const [unit,setUnit]=useState(''),[objective,setObjective]=useState(''),[first,setFirst]=useState(1),[last,setLast]=useState(1);
   const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(1)]),[homework,setHomework]=useState<Question>(emptyQuestion(1));
-  const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [reviewed,setReviewed]=useState(false),[working,setBusy]=useState(false),[error,setError]=useState('');
   const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[sharing,setSharing]=useState(false);
   const [dailySuggestions,setDailySuggestions]=useState(3),[suggestionCount,setSuggestionCount]=useState(1);
   const [suggestionNotice,setSuggestionNotice]=useState('');
@@ -31,6 +34,88 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [ocrAvailable,setOcrAvailable]=useState(false);
   const reader=readers.find(x=>x.id===selected);
   const checksOrdered=readingChecksInOrder(checks,first,last);
+  const prepareKey=reader?'sfb-reader-prepare:'+reader.id+':'+reader.sha256:null;
+  const preparation=useRef<PreparationScope|null>(null);
+  const [pendingPrepareId,setPendingPrepareId]=useState<string|null>(null);
+  const [prepareNotice,setPrepareNotice]=useState('');
+  const [preparing,setPreparing]=useState(false);
+  const busy=working||preparing;
+  const active=(scope:PreparationScope)=>preparation.current===scope;
+  function clearOperation(scope:PreparationScope,op:PrepareOperation){
+    if(!active(scope)||scope.operation!==op)return;
+    clearPrepareLocator(scope.key,op.id);scope.operation=null;setPendingPrepareId(null);
+  }
+  async function confirmed(scope:PreparationScope,op:PrepareOperation,receipt:PreparationReceipt){
+    if(receipt.id!==op.id||!['queued','running','succeeded','failed'].includes(receipt.status))throw new Error('invalid job receipt');
+    if(!active(scope)||scope.operation!==op)return;
+    setReviewed(false);setSharing(false);setError('');
+    setPrepareNotice(receipt.status==='failed'?'已确认原书准备任务。任务失败，可在课程列表重试该任务。':'已确认原书准备任务，确认课程后才可上课。');
+    try{await onQueued();clearOperation(scope,op);}
+    catch{if(active(scope))setPrepareNotice('原书准备任务已确认，列表暂未刷新。请查询上次任务，不要重复创建。');}
+  }
+  async function reconcile(scope:PreparationScope,op:PrepareOperation):Promise<'found'|'missing'|'unknown'>{
+    try{
+      const job=await familyRequest<PreparationReceipt>('family/authoring-jobs/'+op.id);
+      await confirmed(scope,op,job);return 'found';
+    }catch(e){
+      const missing=e instanceof Error&&e.message==='404';
+      if(active(scope))setPrepareNotice(missing?'本次原书准备尚未确认。请重新核对，需要时使用原编号重试。':
+        '本次原书准备尚未确认，暂时无法查询。请查询上次任务，不要重复创建。');
+      return missing?'missing':'unknown';
+    }
+  }
+  async function checkPreparation(scope:PreparationScope){
+    if(!active(scope)||scope.inFlight||!scope.operation)return;
+    const op=scope.operation;scope.inFlight=true;setPreparing(true);
+    try{await reconcile(scope,op);}
+    finally{scope.inFlight=false;if(active(scope))setPreparing(false);}
+  }
+  useEffect(()=>{
+    if(!prepareKey){preparation.current=null;setPendingPrepareId(null);setPrepareNotice('');setPreparing(false);return;}
+    const saved=readPrepareLocator(prepareKey);
+    const scope:PreparationScope={key:prepareKey,operation:saved?{...saved,signature:null}:null,inFlight:false};
+    preparation.current=scope;setPendingPrepareId(saved?.id??null);setPrepareNotice('');setPreparing(false);
+    if(saved)void checkPreparation(scope);
+    return()=>{if(active(scope))preparation.current=null;};
+  },[prepareKey]);
+
+  async function prepareReader(){
+    const scope=preparation.current;
+    if(busy||!reader||!scope||scope.key!==prepareKey||scope.inFlight||!reviewed||!checksOrdered)return;
+    const packet={reader_id:reader.id,title:unit,objective,first_page:first,last_page:last,
+      ...readingCheckPayload(checks),homework,confirm_reviewed:true};
+    const signature=JSON.stringify(packet);
+    scope.inFlight=true;setPreparing(true);setError('');setPrepareNotice('');setReviewed(false);
+    let op=scope.operation;
+    const firstAttempt=op===null;
+    try{
+      if(op){
+        const state=await reconcile(scope,op);
+        if(state!=='missing'||!active(scope))return;
+        if(!sameReviewedBrief(op,signature,null,true)&&!window.confirm(
+          '无法确认当前内容与上次完全一致。仅用原编号提交已重新核对的内容；已有任务不会被覆盖。确定继续？'
+        ))return;
+        op.signature=signature;
+      }else{
+        op={id:crypto.randomUUID(),savedRevision:null,signature};scope.operation=op;setPendingPrepareId(op.id);
+      }
+      writePrepareLocator(scope.key,op);
+      try{
+        const job=await familyRequest<PreparationReceipt>('family/reader-authoring-jobs','POST',{request_id:op.id,...packet});
+        await confirmed(scope,op,job);
+      }catch(e){
+        const code=e instanceof Error?e.message:'';
+        const state=await reconcile(scope,op);
+        if(firstAttempt&&state==='missing'&&active(scope)&&['422','409','404','403','429'].includes(code)){
+          clearOperation(scope,op);setPrepareNotice('');
+          setError(code==='422'?'请核对完整单元范围、原页证据和不同题目；扫描页须逐页校对。':
+            code==='409'?'原书版本缺失或损坏，请恢复相同原件。':
+            code==='429'?'家庭课程准备数量已达上限，请稍后重试。':'当前来源或权限不可用，请重新核对。');
+        }
+      }
+    }finally{scope.inFlight=false;if(active(scope))setPreparing(false);}
+  }
+
   async function load(){const value=await familyRequest<{items:Reader[]}>(root);setReaders(value.items);setSelected(old=>value.items.some(x=>x.id===old)?old:value.items[0]?.id||'');}
   useEffect(()=>{void load().catch(()=>setError('暂时无法读取原书列表。'));
     void familyRequest<{available:boolean;scope:'local'|'hosted'|null;daily_limit:number}>(root+'/suggestion-capability')
@@ -97,11 +182,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
           })}>保存校对文字</button>
         </section>}
       </details>
-      <form className="sfb-form" onSubmit={e=>{e.preventDefault();if(!checksOrdered)return;void run(async()=>{
-        await familyRequest('family/reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),reader_id:reader.id,title:unit,
-          objective,first_page:first,last_page:last,...readingCheckPayload(checks),homework,confirm_reviewed:reviewed});
-        setReviewed(false);await onQueued();
-      })}}>
+      <form className="sfb-form" onSubmit={e=>{e.preventDefault();void prepareReader();}}>
         <span className="sfb-kicker">02 · 定义单元</span>
         <label>完整单元名称<input required maxLength={100} value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setReviewed(false);}}/></label>
         <label>本单元学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
@@ -147,7 +228,9 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
         <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
         <ReviewQuestion label="整单元读完后的练习" value={homework} change={value=>{setHomework(value);setReviewed(false);}} min={first} max={last} disabled={busy}/>
         <label className="sfb-check"><input type="checkbox" required disabled={busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我已核对完整单元、页码及题目答案。</label>
-        <button disabled={busy||!reviewed||!checksOrdered}>准备完整原书课堂</button>
+        <button disabled={busy||!reviewed||!checksOrdered}>{pendingPrepareId?'重试本次原书准备':'准备完整原书课堂'}</button>
+        {pendingPrepareId&&<button type="button" className="secondary" disabled={busy} onClick={()=>{const scope=preparation.current;if(scope&&scope.key===prepareKey)void checkPreparation(scope);}}>查询上次原书准备任务</button>}
+        {prepareNotice&&<p role="status">{prepareNotice}</p>}
       </form>
     </>}
     {error&&<p className="sfb-alert" role="status">{error}</p>}

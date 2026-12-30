@@ -1,0 +1,268 @@
+{
+  "date": "2026-12-30",
+  "chrome_version": "159.0.8154.113",
+  "model": "lite0-float32",
+  "model_sha256": "40338edf5ec70d43e318b0a716a84d4564cd1802759a7a07170c7e43796dbf58",
+  "source_count": 11,
+  "sources": {
+    "ball": 2,
+    "book": 2,
+    "cup": 2,
+    "bottle": 3,
+    "teddy-bear": 2
+  },
+  "scales": {
+    "1": {
+      "load_ms": 298.5,
+      "cases": 54,
+      "target_holds": 7,
+      "target_cases": 22,
+      "negative_target_holds": 0,
+      "negative_cases": 27,
+      "display_holds": 2,
+      "display_cases": 5,
+      "inference_frames": 650,
+      "median_ms": 64.6,
+      "p95_ms": 70.5,
+      "max_ms": 83.1,
+      "fresh_frames": 648,
+      "by_mode": {
+        "full": {
+          "held": 3,
+          "cases": 11
+        },
+        "dim": {
+          "held": 4,
+          "cases": 11
+        },
+        "edge": {
+          "held": 0,
+          "cases": 11
+        },
+        "display": {
+          "held": 2,
+          "cases": 5
+        }
+      },
+      "by_target": {
+        "ball": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0
+        },
+        "book": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0
+        },
+        "cup": {
+          "held": 4,
+          "cases": 4,
+          "max_raw_target_score": 0.81
+        },
+        "bottle": {
+          "held": 1,
+          "cases": 6,
+          "max_raw_target_score": 0.6835
+        },
+        "teddy-bear": {
+          "held": 2,
+          "cases": 4,
+          "max_raw_target_score": 0.7764
+        }
+      },
+      "held_scenes": [
+        {
+          "id": "coffee-mug",
+          "mode": "full",
+          "target": "cup"
+        },
+        {
+          "id": "coffee-mug",
+          "mode": "dim",
+          "target": "cup"
+        },
+        {
+          "id": "tea-mug",
+          "mode": "full",
+          "target": "cup"
+        },
+        {
+          "id": "tea-mug",
+          "mode": "dim",
+          "target": "cup"
+        },
+        {
+          "id": "teddy-striped",
+          "mode": "full",
+          "target": "teddy-bear"
+        },
+        {
+          "id": "teddy-striped",
+          "mode": "dim",
+          "target": "teddy-bear"
+        },
+        {
+          "id": "water-bottle",
+          "mode": "dim",
+          "target": "bottle"
+        }
+      ]
+    },
+    "0.8": {
+      "load_ms": 298.5,
+      "cases": 54,
+      "target_holds": 4,
+      "target_cases": 22,
+      "negative_target_holds": 0,
+      "negative_cases": 27,
+      "display_holds": 2,
+      "display_cases": 5,
+      "inference_frames": 648,
+      "median_ms": 64.2,
+      "p95_ms": 70.4,
+      "max_ms": 96.2,
+      "fresh_frames": 648,
+      "by_mode": {
+        "full": {
+          "held": 2,
+          "cases": 11
+        },
+        "dim": {
+          "held": 2,
+          "cases": 11
+        },
+        "edge": {
+          "held": 0,
+          "cases": 11
+        },
+        "display": {
+          "held": 2,
+          "cases": 5
+        }
+      },
+      "by_target": {
+        "ball": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0
+        },
+        "book": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0
+        },
+        "cup": {
+          "held": 2,
+          "cases": 4,
+          "max_raw_target_score": 0.8167
+        },
+        "bottle": {
+          "held": 0,
+          "cases": 6,
+          "max_raw_target_score": 0.4633
+        },
+        "teddy-bear": {
+          "held": 2,
+          "cases": 4,
+          "max_raw_target_score": 0.854
+        }
+      },
+      "held_scenes": [
+        {
+          "id": "tea-mug",
+          "mode": "full",
+          "target": "cup"
+        },
+        {
+          "id": "tea-mug",
+          "mode": "dim",
+          "target": "cup"
+        },
+        {
+          "id": "teddy-striped",
+          "mode": "full",
+          "target": "teddy-bear"
+        },
+        {
+          "id": "teddy-striped",
+          "mode": "dim",
+          "target": "teddy-bear"
+        }
+      ]
+    },
+    "0.6": {
+      "load_ms": 298.5,
+      "cases": 54,
+      "target_holds": 2,
+      "target_cases": 22,
+      "negative_target_holds": 0,
+      "negative_cases": 27,
+      "display_holds": 1,
+      "display_cases": 5,
+      "inference_frames": 648,
+      "median_ms": 64.3,
+      "p95_ms": 70,
+      "max_ms": 80.6,
+      "fresh_frames": 648,
+      "by_mode": {
+        "full": {
+          "held": 1,
+          "cases": 11
+        },
+        "dim": {
+          "held": 1,
+          "cases": 11
+        },
+        "edge": {
+          "held": 0,
+          "cases": 11
+        },
+        "display": {
+          "held": 1,
+          "cases": 5
+        }
+      },
+      "by_target": {
+        "ball": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0
+        },
+        "book": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0
+        },
+        "cup": {
+          "held": 2,
+          "cases": 4,
+          "max_raw_target_score": 0.7794
+        },
+        "bottle": {
+          "held": 0,
+          "cases": 6,
+          "max_raw_target_score": 0.5713
+        },
+        "teddy-bear": {
+          "held": 0,
+          "cases": 4,
+          "max_raw_target_score": 0.8248
+        }
+      },
+      "held_scenes": [
+        {
+          "id": "tea-mug",
+          "mode": "full",
+          "target": "cup"
+        },
+        {
+          "id": "tea-mug",
+          "mode": "dim",
+          "target": "cup"
+        }
+      ]
+    }
+  },
+  "interpretation": "One interleaved controlled trial per scene/scale. No sustained target gains on these 11 photos; do not enable cropping. Timing is descriptive only, not a phone or controlled load benchmark."
+}
