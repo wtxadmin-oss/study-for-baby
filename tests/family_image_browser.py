@@ -14,6 +14,7 @@ from psycopg import sql
 from playwright.sync_api import expect,sync_playwright
 import uvicorn
 from source_preparation_recovery import recover_preparation
+from visual_draft_browser import exercise_visual_draft
 
 if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING")!="1":
     raise SystemExit("Explicit disposable test DB required")
@@ -88,6 +89,7 @@ try:
                 group.get_by_label("理解问题").fill(question)
                 group.get_by_label("正确选项（出现在审核描述中）").fill(correct)
                 group.get_by_label("干扰选项（不出现在审核描述中）").fill(alternate)
+            exercise_visual_draft(page,browser,origin,key,panel,"image")
             prepare=panel.get_by_role("button",name="准备图片共学课堂")
             expect(prepare).to_be_disabled()
             approval=panel.get_by_label("我有权使用该家庭图片",exact=False)

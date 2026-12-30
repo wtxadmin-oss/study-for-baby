@@ -203,6 +203,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     install_family_transcripts(router,database,guardian)
     from family_scenes import install_family_scenes
     install_family_scenes(router,database,guardian)
+    from visual_drafts import install_visual_drafts
+    install_visual_drafts(router,database,guardian)
 
     @router.get("/courses")
     def courses(fid: UUID=Depends(guardian)):

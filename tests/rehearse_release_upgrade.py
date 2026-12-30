@@ -129,6 +129,9 @@ def seed(code,name,assets,state_path,bundle):
         media=json_ok(client.post(FAMILY+"/library/media",files={"file":("fixture.wav",wav,"audio/wav")}),201)
         media_url=FAMILY+"/library/media/"+media["id"]+"/content"
         assert client.get(media_url).content==wav and other.get(media_url).status_code==404
+        visual=json_ok(client.post(FAMILY+"/library/media",files={"file":("old-image.png",image.getvalue(),"image/png")}),201)
+        visual_url=FAMILY+"/library/media/"+visual["id"]+"/content"
+        assert client.get(visual_url).content==image.getvalue() and other.get(visual_url).status_code==404
         # Cache is best-effort; still include exact known project voice fixture.
         clip=(code/"frontend/public/audio/this-is-red-v1.mp3").read_bytes()
         _path("Synthetic recovery cache fixture").write_bytes(clip)
@@ -166,10 +169,11 @@ def seed(code,name,assets,state_path,bundle):
             for path in paths:
                 assert client.get(path).status_code==200 and other.get(path).status_code==404
             return {p:digest(client.get(p).content) for p in paths}
-        files={**fingerprints(retake),**fingerprints(interrupted),media_url:digest(wav)}
+        files={**fingerprints(retake),**fingerprints(interrupted),media_url:digest(wav),visual_url:digest(image.getvalue())}
         state={"key":key,"other_key":other_key,"learner":learner,"review_id":due,
                "retake":retake,"retake_event":retake_event,"interrupted":interrupted,
                "interrupted_event":interrupted_event,"page_hashes":files,"reader_sha":reader["sha256"],"reader_id":reader["id"],
+               "visual_id":visual["id"],"visual_sha":digest(image.getvalue()),
                "original_completed":done,"ledger":old_ledger,"durable":durable(db)}
     manifest=snapshot(assets,bundle,Postgres(PG_BIN,PORT,name,USER),OLD_REVISION,quiesced=True)
     assert {path.split("/")[0] for path in manifest["files"]}==set(ROOTS.values())
@@ -254,6 +258,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
             assert conn.execute("SELECT count(*) AS n FROM family_unit_sources").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM family_reader_scan_texts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM family_reader_drafts").fetchone()["n"]==0
+            assert conn.execute("SELECT count(*) AS n FROM family_visual_drafts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learner_reviews WHERE focus_plan IS NOT NULL").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learners WHERE local_speech_consent").fetchone()["n"]==0
     with TestClient(create_app(db)) as client, TestClient(create_app(db)) as other:
@@ -287,6 +292,13 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
                 "draft":{"title":"New draft","objective":"","checks":[blank],"homework":blank}}))
             assert saved["revision"]==1 and json_ok(client.get(draft_url))==saved
             assert other.get(draft_url).status_code==404
+            visual_url=FAMILY+"/library/media/"+state["visual_id"]+"/visual-draft"
+            assert json_ok(client.get(visual_url))["revision"]==0
+            empty={"description":"","question":"","correct":"","alternate":""}
+            visual_saved=json_ok(client.put(visual_url,json={"source_sha256":state["visual_sha"],"expected_revision":0,
+                "draft":{"kind":"image","reviews":[{**empty,"description":"Migrated image draft"},empty]}}))
+            assert visual_saved["revision"]==1 and json_ok(client.get(visual_url))==visual_saved
+            assert other.get(visual_url).status_code==404
             assert durable(db)==state["durable"]
             browser_resume(db,state)
             assert durable(db)==state["durable"]

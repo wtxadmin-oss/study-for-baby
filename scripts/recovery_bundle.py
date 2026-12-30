@@ -252,6 +252,21 @@ class Postgres:
             key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
             if registered_size!=size or registered_mime!=mime or files.get(key)!={"sha256":digest,"size":size}:
                 raise RecoveryError("A pinned family media revision is missing or damaged.")
+        # An unpublished visual draft still pins a specific original byte
+        # revision. Earlier databases do not have this additive table.
+        if self.query("SELECT to_regclass('public.family_visual_drafts') IS NOT NULL") == "t":
+            visual_rows=json.loads(self.query("""SELECT COALESCE(json_agg(json_build_array(
+                m.family_id,d.asset_id,d.source_sha256,m.size,m.mime,d.kind)), '[]'::json)
+                FROM public.family_visual_drafts d LEFT JOIN public.family_media m ON m.id=d.asset_id"""))
+            for owner,asset,digest,size,mime,kind in visual_rows:
+                if not owner or not asset or not digest or not re.fullmatch(r"[a-f0-9]{64}",digest) or type(size) is not int:
+                    raise RecoveryError("A private visual draft has invalid source ownership.")
+                if (kind=="image" and mime not in {"image/jpeg","image/png","image/webp"} or
+                        kind=="scene" and mime not in {"video/mp4","video/webm"} or kind not in {"image","scene"}):
+                    raise RecoveryError("A private visual draft has invalid source type.")
+                key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
+                if files.get(key)!={"sha256":digest,"size":size}:
+                    raise RecoveryError("A private visual draft original revision is missing or damaged.")
         for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["workbook_audio"]:
             if owner!=snapshot_owner or not asset or not digest or type(size) is not int or mime not in {"audio/wav","audio/mpeg"}:
                 raise RecoveryError("A pinned workbook audio has no valid source ownership.")

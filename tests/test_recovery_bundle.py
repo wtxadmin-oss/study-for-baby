@@ -453,6 +453,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             preview=owner.post(scene_root+"/scene-preview",json={"confirm":True,"at_ms":at}).json()
             scenes.append({"at_ms":at,"frame_sha":preview["frame_sha"],"description":"The screen is "+color+".",
                 "question":f"What color is screen {at}?","correct":color,"alternate":"yellow"})
+        scene_draft_url=scene_root+"/visual-draft"
+        scene_draft=owner.put(scene_draft_url,json={"source_sha256":preview["media_sha"],"expected_revision":0,
+            "draft":{"kind":"scene","scenes":[{**scenes[0],"alternate":""},scenes[1]]}})
+        assert scene_draft.status_code==200,scene_draft.text
+        saved_scene_draft=scene_draft.json()
         # Advance one already completed synthetic fixture job outside the
         # rolling daily quota; production quota remains unchanged.
         with db.transaction() as connection:
@@ -482,6 +487,18 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     image_id=upload.json()["id"]
     image_root=family+"/library/media/"+image_id
     image_preview=owner.post(image_root+"/image-preview",json={"confirm":True}).json()
+    # A draft-only upload must also preserve the exact bytes (not merely size).
+    draft_media=owner.post(family+"/library/media",files={"file":("draft-only.png",image_bytes,"image/png")})
+    assert draft_media.status_code==201,draft_media.text
+    visual_id=draft_media.json()["id"]
+    visual_draft_url=family+"/library/media/"+visual_id+"/visual-draft"
+    empty={"description":"","question":"","correct":"","alternate":""}
+    visual_draft=owner.put(visual_draft_url,json={"source_sha256":hashlib.sha256(image_bytes).hexdigest(),"expected_revision":0,
+        "draft":{"kind":"image","reviews":[{**empty,"description":"Unfinished image draft"},empty]}})
+    assert visual_draft.status_code==200,visual_draft.text
+    saved_visual_draft=visual_draft.json()
+    visual_path=source/"family-media"/owner_id.hex/visual_id.replace("-","")
+
     image_job_id=str(uuid4())
     image_brief={"request_id":image_job_id,"media_sha":image_preview["media_sha"],
         "understanding":[{"description":"The circle is red.","question":"What color is the circle?","correct":"red","alternate":"green"}],
@@ -561,6 +578,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         with pytest.raises(RecoveryError,match="pinned family media revision"):
             snapshot(source,bundle,source_pg,REVISION,quiesced=True)
         video_path.write_bytes(video_bytes)
+    visual_path.write_bytes(image_bytes[:-1]+bytes([image_bytes[-1]^1]))
+    with pytest.raises(RecoveryError,match="private visual draft original revision"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    visual_path.write_bytes(image_bytes)
     from secrets import token_urlsafe,token_hex
     opening={"course_id":"my-toys","invitation":token_urlsafe(32),"opening_proof":token_hex(32)}
     db.create_invitation("my-toys",opening["invitation"])
@@ -659,6 +680,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(pair_url).json()==pair
         assert recovered.get(draft_url).json()==saved_draft
         assert recovered.get(reader_draft_url).json()==saved_reader_draft
+        assert recovered.get(visual_draft_url).json()==saved_visual_draft
+        if scene_room:
+            assert recovered.get(scene_draft_url).json()==saved_scene_draft
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
         same = recovered.post(class_url + "/events", json=event)
         assert same.status_code == 200 and same.json() == next_room
@@ -669,6 +693,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
         assert recovered.get(draft_url).status_code==404
         assert recovered.get(reader_draft_url).status_code==404
+        assert recovered.get(visual_draft_url).status_code==404
+        if scene_room:
+            assert recovered.get(scene_draft_url).status_code==404
         assert recovered.get(voice_url).status_code==404
         assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
         assert recovered.get(scan_workbook_url).status_code==404
