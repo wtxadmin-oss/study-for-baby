@@ -100,7 +100,7 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
       </article>;})}
       <p>{detail.paired_available?'两个固定版本均可用，封面信息仍由家长核对。':'部分源文件未提供或不可用，不视作完整配对。'}</p>
       <small>原版习题答案及出版社授权尚未独立验证。</small>
-      {detail.paired_available&&detail.manifest.activity_book&&<PairedClassroom key={detail.id} detail={detail} onQueued={onQueued}/>}
+      {detail.paired_available&&detail.manifest.activity_book&&<PairedClassroom key={detail.id+detail.digest} detail={detail} onQueued={onQueued}/>}
     </section>}
   </details>;
 }
@@ -197,12 +197,40 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(pupil.first_page)]);
   const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[suggestionCount,setSuggestionCount]=useState(1),[sharing,setSharing]=useState(false);
+  const [dailySuggestions,setDailySuggestions]=useState(3);
   const [pupilAudio,setPupilAudio]=useState<Record<number,AudioRequirement>>({});
   const [audioFiles,setAudioFiles]=useState<FamilyAudio[]>([]);
   useEffect(()=>{let live=true;void familyRequest<{items:FamilyAudio[]}>('family/library/media')
     .then(response=>{if(live)setAudioFiles(response.items.filter(file=>file.mime==='audio/wav'||file.mime==='audio/mpeg'));})
     .catch(()=>{});return()=>{live=false;};},[]);
+  useEffect(()=>{let live=true;void familyRequest<{available:boolean;scope:'local'|'hosted'|null;daily_limit:number}>('family/library/readers/suggestion-capability')
+    .then(response=>{if(live){setSuggestionScope(response.available?response.scope:null);setDailySuggestions(response.daily_limit);}}).catch(()=>{});
+    return()=>{live=false;};},[]);
   const [reviewed,setReviewed]=useState(false);
+  async function suggestChecks(){
+    if(busy||!sharing||!suggestionScope)return;
+    setBusy(true);setSharing(false);setReviewed(false);setError('');setNotice('');
+    try{
+      const response=await familyRequest<{suggestion:{objective:string;understanding?:ReadingCheck;understanding_checks?:ReadingCheck[]};
+        manifest_id:string;manifest_digest:string;source_sha256:string;first_page:number;last_page:number;requires_review:boolean}>(
+          root+'/'+detail.id+'/suggestions','POST',{manifest_digest:detail.digest,consent:true,scope:suggestionScope,check_count:suggestionCount});
+      if(response.manifest_id!==detail.id||response.manifest_digest!==detail.digest||response.source_sha256!==pupil.sha256
+          ||response.first_page!==pupil.first_page||response.last_page!==pupil.last_page||!response.requires_review)throw new Error('409');
+      const result=response.suggestion;
+      const values=suggestionCount===1&&result.understanding&&!result.understanding_checks?[result.understanding]:
+        suggestionCount>1&&!result.understanding&&Array.isArray(result.understanding_checks)?result.understanding_checks:[];
+      const proposed=values.map(check=>({...newReadingCheck(check.page),...check}));
+      if(proposed.length!==suggestionCount||!readingChecksInOrder(proposed,pupil.first_page,pupil.last_page))throw new Error('502');
+      setObjective(result.objective);setChecks(proposed);
+      setNotice(`已填入 ${suggestionCount} 道学生用书理解题，原练习册及原音保持不变。请逐条核对原页和答案；尚未准备或发布课程。`);
+    }catch(e){
+      const code=e instanceof Error?e.message:'';
+      setError(code==='502'?'AI 理解题未通过原页证据核验，保留原草稿。':code==='429'?'今日家庭 AI 建议额度已满或有请求正在处理。':
+        code==='409'?'固定单元来源已变化或缺失，请重新核验。':code==='422'?'所选正文超出建议范围或包含扫描页，请手动备课。':
+        code==='503'?'当前建议服务不可用，请手动备课。':'未能生成理解题，原草稿保留。');
+    }finally{setBusy(false);}
+  }
   const checksOrdered=readingChecksInOrder(checks,pupil.first_page,pupil.last_page);
   function changeCheck(key:string,change:Partial<ReadingCheck>){setChecks(v=>v.map(x=>x.key===key?{...x,...change}:x));setReviewed(false);}
   function addCheck(){setChecks(v=>v.length<MAX_READING_CHECKS?[...v,newReadingCheck(Math.min(pupil.last_page,Math.max(pupil.first_page,v[v.length-1].page)))]:v);setReviewed(false);}
@@ -224,6 +252,15 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <h4>准备原书与原练习册课堂</h4>
     <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的原练习册活动（最多 12 道，按原页顺序），不把绘画、手写或操作题改成选择题，不自动评分。</p>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
+    <fieldset className="sfb-form" disabled={busy}><legend>学生用书 AI 辅助备课（可选）</legend>
+      <p>只建议学生用书学习目标和 1–8 道理解题。不发送原练习册、原音或扫描校对文字，不生成原练习册答案。每次限 16 页、6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次（与其他原书建议共用）。</p>
+      {suggestionScope?<><p>{suggestionScope==='hosted'?'受邀 HTTPS 试点的第三方应用模型可能产生普通按量费用。':'本机个人模型服务。'} 只发送当前固定学生用书范围内的教育文字。</p>
+      <label>配对 AI 理解题数量<select value={suggestionCount} onChange={e=>{setSuggestionCount(Number(e.target.value));setSharing(false);}}>{Array.from({length:MAX_READING_CHECKS},(_,i)=><option key={i+1} value={i+1}>{i+1} 道</option>)}</select></label>
+      <p>成功后替换当前 {checks.length} 道学生用书理解题和学习目标；原练习册、提示、原音和选择不变。</p>
+      <label className="sfb-check"><input type="checkbox" checked={sharing} onChange={e=>setSharing(e.target.checked)}/>我有权发送当前固定学生用书的教育文字，所选页不含儿童姓名、档案或其他隐私。</label>
+      <button type="button" className="secondary" disabled={!sharing||pupil.last_page-pupil.first_page+1>16} onClick={()=>void suggestChecks()}>生成并替换学生用书理解题</button>
+      </>:<small>当前未开启适用的原书建议服务，可完整手动备课。</small>}
+    </fieldset>
     <p>在学生用书不同原页安排 1–8 道理解检查。问题按原页顺序，答题后继续读完整单元，再进入原练习册。</p>
     {checks.map((check,index)=><fieldset key={check.key} className="sfb-form" disabled={busy}><legend>{checks.length===1?'学生用书理解检查（家长核对，可计分）':('学生用书理解检查 '+(index+1)+'（家长核对，可计分）')}</legend>
       <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck(check.key,{page:Number(e.target.value)})}/></label>

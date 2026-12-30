@@ -33,14 +33,18 @@ suggestion_calls=[]
 def mock_suggestions(url,accept,headers,*,body,timeout):
     request=json.loads(body)
     assert request["model"]=="synthetic"
-    assert request["max_tokens"]==1300
+    assert request["max_tokens"] in (1300,1350)
     assert json.loads(request["messages"][-1]["content"])=={"pages":[
         {"page":1,"text":"Unit 1 Our new school"},{"page":2,"text":"A blue door. A green chair."}]}
     first={"page":1,"question":"What place is this?","correct":"School","alternate":"Garden","evidence":"Our new school"}
     second={"page":2,"question":"What color is the chair?","correct":"Green","alternate":"Yellow","evidence":"green chair"}
     homework={"page":2,"question":"What color is the door?","correct":"Blue","alternate":"Red","evidence":"blue door"}
-    suggestion_calls.append(1)
-    result={"objective":"Read and understand the whole unit.","understanding_checks":[second,first] if len(suggestion_calls)==1 else [first,second],"homework":homework}
+    suggestion_calls.append(request["max_tokens"])
+    if request["max_tokens"]==1350:
+        assert "Do not generate any workbook tasks" in request["messages"][0]["content"]
+        result={"objective":"Read the two classroom pages.","understanding_checks":[first,homework,second]}
+    else:
+        result={"objective":"Read and understand the whole unit.","understanding_checks":[second,first] if suggestion_calls.count(1300)==1 else [first,second],"homework":homework}
     return json.dumps({"choices":[{"message":{"content":json.dumps(result)}}]}).encode(),"application/json","UTF-8"
 knowledge_web._request=mock_suggestions
 
@@ -136,6 +140,18 @@ try:
             assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
             third.get_by_label("理解题 PDF 页码").fill("2")
             expect(reviewed).not_to_be_checked()
+            form.get_by_label("配对 AI 理解题数量").select_option("3")
+            suggest_paired=form.get_by_role("button",name="生成并替换学生用书理解题",exact=True)
+            expect(suggest_paired).to_be_disabled()
+            form.get_by_label("我有权发送当前固定学生用书的教育文字",exact=False).check()
+            suggest_paired.click()
+            expect(form.get_by_text("已填入 3 道学生用书理解题",exact=False)).to_be_visible()
+            expect(suggest_paired).to_be_disabled()
+            expect(reviewed).not_to_be_checked()
+            expect(form.get_by_label("原题编号与短语（从该页复制）")).to_have_value("2 Draw a chair.")
+            expect(form.get_by_label("Momo 的一条英语提示（家长核对）")).to_have_value("Think of its four legs.")
+            expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).to_be_checked()
+            assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
             reviewed.check()
             expect(prepare).to_be_enabled()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
@@ -223,7 +239,7 @@ try:
             suggest.click()
             expect(section.get_by_text("已填入 2 道理解题及独立补充练习",exact=False)).to_be_visible()
             expect(plain_second.get_by_label("英语问题")).to_have_value("What color is the chair?")
-            assert len(suggestion_calls)==2
+            assert suggestion_calls==[1350,1300,1300]
             expect(review).not_to_be_checked()
             plain_second.get_by_label("英语问题").fill("Which color is the chair?")
             assert not any(j["result"]["draft"]["title"]=="Synthetic multi pupil" for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded")
