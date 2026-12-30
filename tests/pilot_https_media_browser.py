@@ -1,4 +1,4 @@
-"""Real Caddy TLS, Chromium and PostgreSQL pilot acceptance; synthetic media only.
+"""Real Caddy TLS, Chromium and PostgreSQL pilot acceptance; synthetic media and paired PDFs only.
 Requires explicitly disposable loopback instance; see docs/PILOT_DEPLOYMENT.md.
 """
 import base64
@@ -193,6 +193,130 @@ def upload_limits(context,page):
     assert status==413,status
 
 
+def paired_prepare_recovery(mobile,editor,outsider):
+    # Separate synthetic family; one valid reviewed pair and one durable job.
+    from test_private_reading import pdf_bytes
+    key=ok(editor,"/api/studio/families","POST")["key"]
+    context=mobile();page=context.new_page();page.set_default_timeout(20000)
+    signin(page,key);assert_cookie(context,"sfb_guardian")
+    guardian=next(c["value"] for c in context.cookies() if c["name"]=="sfb_guardian")
+    with httpx.Client(verify=ssl.create_default_context(cafile=str(cert)),timeout=30,
+                      trust_env=False,headers={"Origin":origin},cookies={"sfb_guardian":guardian}) as client:
+        def upload(title,lines):
+            response=client.post(origin+"/api/family/library/readers",data={"title":title,"rights":"true"},
+                files={"file":("synthetic.pdf",pdf_bytes(lines),"application/pdf")})
+            assert response.status_code==201,response.status_code
+            return response.json()
+        pupil=upload("Synthetic HTTPS pupil",["Unit 1 Our new school","The book is on the table."])
+        workbook=upload("Synthetic HTTPS workbook",["Unit 1 Our new school","2 Draw a chair."])
+        def component(row,isbn):
+            return {"reader_id":row["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
+                    "first_page":1,"last_page":2,"printed_first_page":6,"coverage":"guardian_reviewed_full","confirm_reviewed":True}
+        manifest=ok(page,"/api/family/library/unit-sources","POST",{"unit_number":1,"unit_title":"Our new school",
+            "pupil_book":component(pupil,"9781009810029"),"activity_book":component(workbook,"9781009810081")},201)
+
+        def open_pair():
+            page.get_by_label("课程来源").select_option("reader")
+            page.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
+            page.locator('details[aria-label="单元原书与练习册配对"]').get_by_role("button",name="核验固定版本").click()
+            return page.get_by_role("form",name="原书与原练习册课堂")
+
+        page.reload()
+        form=open_pair()
+        for label,value in [("本次原页学习目标","Read the original classroom pages."),
+            ("理解题 PDF 页码","2"),("理解题英语问题","Where is the book?"),
+            ("理解题正确选项","On the table"),("理解题其他选项","Under the chair"),
+            ("理解题原页证据","book is on the table"),("练习册 PDF 页码","2"),
+            ("该题印刷页码（如有）","7"),("原题编号与短语（从该页复制）","2 Draw a chair."),
+            ("Momo 的一条英语提示（家长核对）","Think about its four legs.")]:
+            form.get_by_label(label,exact=True).fill(value)
+        form.get_by_role("button",name="保存备课草稿",exact=True).click()
+        expect(form.get_by_text("备课草稿 V1",exact=True)).to_be_visible()
+        form.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+        form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
+        sent=[];block_status=[True]
+        submit_url=origin+"/api/family/paired-reader-authoring-jobs"
+        jobs_url=origin+"/api/family/authoring-jobs"
+        def forward_then_drop(route):
+            body=route.request.post_data_json
+            sent.append(body["request_id"])
+            # Actual verified HTTPS edge and the authenticated browser identity.
+            response=client.post(submit_url,json=body)
+            assert response.status_code==202,response.status_code
+            assert response.json()["id"]==sent[-1]
+            route.abort()
+        def hold_status(route):
+            if block_status[0] and sent and route.request.url==jobs_url+"/"+sent[0]:route.abort()
+            else:route.continue_()
+        page.route(submit_url,forward_then_drop)
+        page.route(jobs_url+"/*",hold_status)
+        form.get_by_role("button",name="准备原书与练习册课堂",exact=True).click()
+        expect(form.get_by_text("本次准备尚未确认，暂时无法查询",exact=False)).to_be_visible()
+        assert len(sent)==1
+        job_id=sent[0]
+        job_path="/api/family/authoring-jobs/"+job_id
+        locators=page.evaluate("""()=>Object.entries(sessionStorage).filter(([k])=>k.startsWith('sfb-paired-prepare:')).map(([k,v])=>JSON.parse(v))""")
+        assert locators==[{"id":job_id,"savedRevision":1}]
+        with database.transaction() as db:
+            row=db.execute("SELECT family_id FROM authoring_jobs WHERE id=%s",(job_id,)).fetchone()
+            assert db.execute("SELECT count(*) AS n FROM authoring_jobs WHERE family_id=%s",(row["family_id"],)).fetchone()["n"]==1
+            assert db.execute("SELECT count(*) AS n FROM family_courses WHERE job_id=%s",(job_id,)).fetchone()["n"]==0
+        assert request(outsider,job_path)["status"]==404
+        # The original acknowledgement and lookup were both lost. Reload this
+        # tab, re-open fixed source: lookup only, never another POST or publish.
+        block_status[0]=False
+        page.reload();form=open_pair()
+        expect(form.get_by_text("已确认准备任务",exact=False)).to_be_visible()
+        expect(form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")).not_to_be_checked()
+        expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
+        assert len(sent)==1
+        page.wait_for_function("!Object.keys(sessionStorage).some(k=>k.startsWith('sfb-paired-prepare:'))")
+        with database.transaction() as db:
+            assert db.execute("SELECT count(*) AS n FROM family_courses WHERE job_id=%s",(job_id,)).fetchone()["n"]==0
+        expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=20000)
+        with page.expect_response(lambda r:r.url.endswith(job_path+"/approve") and r.request.method=="POST") as approval:
+            click(page,"确认课程")
+        assert approval.value.status==200,approval.value.status
+        assert len(sent)==1
+        course_id="family-"+job_id.replace("-","")
+        with database.transaction() as db:
+            assert db.execute("SELECT course_id FROM family_courses WHERE job_id=%s",(job_id,)).fetchone()["course_id"]==course_id
+        click(page,"创建孩子的学习档案")
+        page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic paired HTTPS learner")
+        page.get_by_role("checkbox").first.check()
+        with page.expect_response(lambda r:r.url.endswith("/api/family/learners") and r.request.method=="POST") as learner_created:
+            click(page,"保存新档案")
+        assert learner_created.value.status==201
+        click(page,"我的教材")
+        click(page,"开始上课")
+        expect(page.get_by_role("img",name="原书第 1 页",exact=True)).to_be_visible()
+        sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+        room_path="/api/classrooms/"+sid
+        assert ok(page,room_path)["course"]["course_id"]==course_id
+        assert ok(page,room_path)["evidence"]==[]
+        click(page,"读完这一页，继续")
+        expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+        second=mobile();student=second.new_page();signin(student,key)
+        click(student,"学习记录");click(student,"查看学习记录");click(student,"继续学习")
+        expect(student.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+        assert student.evaluate("sessionStorage.getItem('study-for-baby-s04')")==sid
+        assert [e["result"] for e in ok(student,room_path)["evidence"]]==["reading_viewed"]
+        deny(outsider,room_path+"/reader-page/2")
+        click(student,"读完这一页，继续")
+        click(student,"选择On the table")
+        expect(student.get_by_role("img",name="原练习册第 2 页")).to_be_visible()
+        click(student,"我尝试了（未评分）")
+        expect(student.get_by_role("link",name="回家长端查看学习记录")).to_be_visible()
+        final=ok(student,room_path)
+        assert final["phase"]=="done" and [e["result"] for e in final["evidence"]]==[
+            "reading_viewed","reading_viewed","comprehension_correct","workbook_attempted"]
+        with database.transaction() as db:
+            assert db.execute("SELECT count(*) AS n FROM authoring_jobs WHERE family_id=%s",(row["family_id"],)).fetchone()["n"]==1
+            assert db.execute("SELECT count(*) AS n FROM family_courses WHERE job_id=%s",(job_id,)).fetchone()["n"]==1
+        print("PASS actual HTTPS paired Prepare lost acknowledgment+lookup; reload matched one job, explicit confirmation, private source, cross-context original unit and ungraded workbook.",flush=True)
+        second.close();context.close()
+
+
 def restart_database():
     directory=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
     with database.transaction() as db:
@@ -269,7 +393,11 @@ try:
             click(page,"使用原素材课堂模板");expect(page.get_by_role("button",name="确认课程")).to_be_visible()
             click(page,"确认课程");click(page,"创建孩子的学习档案")
             page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic HTTPS learner")
-            page.get_by_role("checkbox").first.check();click(page,"保存新档案");click(page,"我的教材")
+            page.get_by_role("checkbox").first.check()
+            with page.expect_response(lambda r:r.url.endswith("/api/family/learners") and r.request.method=="POST") as learner_created:
+                click(page,"保存新档案")
+            assert learner_created.value.status==201
+            click(page,"我的教材")
             learner=ok(page,"/api/family/learners")["learners"][0]["id"]
             click(page,"开始上课")
             expect(page.get_by_role("heading",name="和 Momo 看原素材")).to_be_visible()
@@ -332,6 +460,7 @@ try:
             print(f"PASS HTTPS: {len(data)} byte WebM, exact range round-trip ms={first_timings}/{second_timings}; "
                   "app/edge cap, no orphans, secure cookies, outsider denied, native seek/play, "
                   "cross-context resume, PostgreSQL/API restart, one unscored view.")
+            paired_prepare_recovery(mobile,editor,outsider)
             browser.close()
 finally:
     if server:stop(server,thread)

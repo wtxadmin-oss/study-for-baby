@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import type {WorkbookRegion} from './api';
+import {prepareLocatorKey,readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
 import {newExercise,pairedDraftPayload,restorePairedDraft,type AudioRequirement,type Exercise,type DraftReceipt} from './paired-draft';
 import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck,type ReadingCheckDraft} from './reader-checks';
 
@@ -212,7 +213,50 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [draftConflict,setDraftConflict]=useState(false);
   const draftUrl=root+'/'+detail.id+'/draft';
   const packet=pairedDraftPayload(objective,checks,exercises,pupilAudio);
-  const dirty=JSON.stringify(packet)!==savedSignature;
+  const signature=JSON.stringify(packet);
+  const dirty=signature!==savedSignature;
+  const prepareKey=prepareLocatorKey(detail.id,detail.digest);
+  const [initialPrepare]=useState(()=>readPrepareLocator(prepareKey));
+  const operation=useRef<PrepareOperation|null>(initialPrepare?{...initialPrepare,signature:null}:null);
+  const [pendingPrepareId,setPendingPrepareId]=useState<string|null>(initialPrepare?.id??null);
+  const [prepareNotice,setPrepareNotice]=useState('');
+  const preparing=useRef(false);
+
+  function clearOperation(op:PrepareOperation){
+    if(operation.current!==op)return;
+    clearPrepareLocator(prepareKey,op.id);operation.current=null;setPendingPrepareId(null);
+  }
+  async function confirmed(op:PrepareOperation,result:{id:string;status:string},live=()=>true){
+    if(result.id!==op.id||!['queued','running','succeeded','failed'].includes(result.status))throw new Error('invalid job receipt');
+    if(!live()||operation.current!==op)return;
+    setReviewed(false);setSharing(false);setError('');
+    setPrepareNotice(result.status==='failed'?'已找到原准备任务。任务失败，可在课程列表重试该任务。':'已确认准备任务，确认课程后才可上课。');
+    // Refresh is a separate read. Failed refresh MUST NOT imply the POST failed.
+    try{
+      await onQueued();
+      if(live())clearOperation(op);
+    }catch{
+      if(live())setPrepareNotice('准备任务已确认，列表暂未刷新。请查询上次准备任务，不要重复创建。');
+    }
+  }
+  async function reconcile(op:PrepareOperation,live=()=>true):Promise<'found'|'missing'|'unknown'>{
+    try{
+      const job=await familyRequest<{id:string;status:string}>('family/authoring-jobs/'+op.id);
+      await confirmed(op,job,live);
+      return 'found';
+    }catch(e){
+      const missing=e instanceof Error&&e.message==='404';
+      if(live())setPrepareNotice(missing?'本次准备尚未确认。请重新核对，需要时重试本次准备（使用原编号）。':
+        '本次准备尚未确认，暂时无法查询。请查询上次准备任务，不要重复创建。');
+      return missing?'missing':'unknown';
+    }
+  }
+  async function checkPreparation(){
+    const op=operation.current;
+    if(busy||preparing.current||!op)return;
+    preparing.current=true;setBusy(true);setPrepareNotice('');
+    try{await reconcile(op);}finally{preparing.current=false;setBusy(false);}
+  }
 
   function validateReceipt(receipt:DraftReceipt){
     if(receipt.manifest_id!==detail.id||receipt.manifest_digest!==detail.digest||
@@ -229,9 +273,12 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   }
   useEffect(()=>{
     let live=true;
-    void familyRequest<DraftReceipt>(draftUrl).then(result=>{if(live)applySaved(result);})
-      .catch(()=>{if(live)setDraftNotice('草稿读取未完成，可继续手动备课，重试读取后才能保存。');})
-      .finally(()=>{if(live)setBusy(false);});
+    void (async()=>{
+      try{const result=await familyRequest<DraftReceipt>(draftUrl);if(live)applySaved(result);}
+      catch{if(live)setDraftNotice('草稿读取未完成，可继续手动备课，重试读取后才能保存。');}
+      if(live&&operation.current)await reconcile(operation.current,()=>live);
+      if(live)setBusy(false);
+    })();
     return()=>{live=false;};
   },[draftUrl]);
   async function saveDraft(){
@@ -291,12 +338,46 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   function removeExercise(key:string){setExercises(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
   const stripKey=({key,...value}:Exercise)=>value;
   async function prepare(){
-    if(busy||!checksOrdered||draftConflict)return;setBusy(true);setError('');setNotice('');
+    if(busy||preparing.current||!checksOrdered||draftConflict||!reviewed||exercises.some(x=>!x.confirm_reviewed))return;
+    preparing.current=true;setBusy(true);setError('');setNotice('');setPrepareNotice('');
+    let op=operation.current;
+    const first=op===null;
     try{
-      await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
-        objective,...readingCheckPayload(checks),...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
-      setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
-    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对理解题页码、各自的原页证据和不同问题。原练习册多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
+      if(op){
+        // Reconcile by its exact ID before any explicit retry. An unreachable
+        // lookup is not permission to create a fresh operation.
+        const state=await reconcile(op);
+        if(state!=='missing')return;
+        if(!sameReviewedBrief(op,signature,draftRevision,dirty)&&!window.confirm(
+          '当前内容与上次准备无法确认一致。只会使用原编号提交当前已核对内容；若上次已创建任务，将恢复该任务而不会覆盖。确定继续？'
+        ))return;
+        op.signature=signature;
+        op.savedRevision=dirty?null:draftRevision;
+      }else{
+        op={id:crypto.randomUUID(),savedRevision:dirty?null:draftRevision,signature};
+        operation.current=op;setPendingPrepareId(op.id);
+      }
+      if(op.savedRevision===0)op.savedRevision=null;
+      writePrepareLocator(prepareKey,op);
+      try{
+        const job=await familyRequest<{id:string;status:string}>('family/paired-reader-authoring-jobs','POST',
+          {request_id:op.id,manifest_id:detail.id,objective,...readingCheckPayload(checks),
+            ...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),
+            ...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
+        await confirmed(op,job);
+      }catch(e){
+        const code=e instanceof Error?e.message:'';
+        const state=await reconcile(op);
+        // A definite initial rejection with no corresponding job can release
+        // the locator for correction. An ambiguous attempt keeps its identity.
+        if(first&&state==='missing'&&['422','409','404','403','429'].includes(code)){
+          clearOperation(op);setPrepareNotice('');
+          setError(code==='422'?'请核对理解题页码、各自的原页证据和不同问题。原练习册多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':
+            code==='409'?'原页版本缺失或变化，请核验固定版本。':
+            code==='429'?'当前准备队列或每日额度已满，请稍后再试。':'当前来源或权限不可用，请重新核对。');
+        }
+      }
+    }finally{preparing.current=false;setBusy(false);}
   }
   return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
     <h4>准备原书与原练习册课堂</h4>
@@ -378,9 +459,11 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     {Object.keys(pupilAudio).length>0&&<small>以上确认亦包括每个学生用书原音与原页的对应关系，或原音未提供。</small>}
     <div className="actions">
       <button type="button" className="secondary" disabled={busy||draftRevision===null||!dirty||draftConflict} onClick={()=>void saveDraft()}>保存当前草稿</button>
-      <button disabled={busy||draftConflict||!reviewed||!checksOrdered||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
+      <button disabled={busy||draftConflict||!reviewed||!checksOrdered||exercises.some(x=>!x.confirm_reviewed)}>{pendingPrepareId?'重试本次准备':'准备原书与练习册课堂'}</button>
+      {pendingPrepareId&&<button type="button" className="secondary" disabled={busy} onClick={()=>void checkPreparation()}>查询上次准备任务</button>}
     </div>
     <small>{draftConflict?'请先读取服务器草稿。':dirty?'尚有未保存内容。':draftRevision&&draftRevision>0?'当前内容已保存。':'可先保存未完成的草稿。'}</small>
     {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {prepareNotice&&<p role="status">{prepareNotice}</p>}
   </form>;
 }

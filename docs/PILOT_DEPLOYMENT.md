@@ -44,3 +44,6 @@
 环境变量：`SFB_DISPOSABLE_PILOT=1`、`SFB_PILOT_WORK`、`STUDY_TEST_DATABASE_URL`、`SFB_PILOT_PGDATA`、`SFB_PILOT_PGCTL`、`SFB_PILOT_CADDY`、`SFB_PILOT_OPENSSL`、`SFB_CHROME`，以及 PATH 中的 ffmpeg。测试目录须有新生成的 `tls-cert.pem`、`tls-key.pem`（短期自签名，仅包含 IP SAN 127.0.0.1）。可使用 OpenSSL 生成；不用安装全局 CA。Python 使用该测试证书验证 TLS，Chromium 仅为该证书的公钥 SPKI 设置测试例外，不使用全局忽略证书错误。外部提供方、实时联网和实际家庭数据均未参与。执行 `python tests/pilot_https_media_browser.py`。
 
 验收覆盖大于 1 MiB 的合成 WebM 浏览器上传、应用 30 MiB 限制与代理整包限制、拒绝后不留孤立文件或重复记录、真实视频解码和拖动、授权 206 原始字节匹配及 no-store、陌生家庭/无 Cookie 拒绝、新浏览器家庭登录恢复原课堂、独立 PostgreSQL 和 API 重启、刷新后只保留一次观看观察。关闭的语音/视觉能力不可借 WebSocket 启用。此演练不是真机手机、真实教材授权、真实公网证书/流量或完整语音可用性验收。原始文件每次范围读取均重新校验；局域本机响应耗时不代表外部手机拖动体验。
+
+
+配对原书的 HTTPS 门槛也纳入同一回归：使用一对合成 PDF 和另一合成家庭，通过已校验证书的 TLS 转发真实浏览器准备请求，再故意丢弃回执及任务查询；同标签页重载并重新打开固定配对，验证仅恢复一个原任务（没有再次自动提交），确认前没有课程，明确确认后发布家庭私有版。两独立浏览器在同一家庭继续固定课堂，另一家庭无法读取任务和原页，理解题及原练习册记录分开。测试仅在 loopback 及合成资料进行；教研独立审核员测试/灰度/正式发布的完整 HTTPS 组合回归仍需另验。

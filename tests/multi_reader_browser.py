@@ -255,7 +255,54 @@ try:
             prepare=form.get_by_role("button",name="准备原书与练习册课堂",exact=True)
             expect(prepare).to_be_enabled()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            # First request never reaches the server; retry must retain the same
+            # operation ID. Second request is committed, but lose its response.
+            submitted=[]
+            block_list=[False]
+            queued_path=origin+"/api/family/paired-reader-authoring-jobs"
+            jobs_path=origin+"/api/family/authoring-jobs"
+            def prepare_route(route):
+                submitted.append(route.request.post_data_json)
+                if len(submitted)==1:
+                    route.abort()
+                else:
+                    accepted=route.fetch()
+                    assert accepted.status==202
+                    block_list[0]=True
+                    route.abort()
+            def jobs_route(route):
+                if block_list[0]:route.abort()
+                else:route.continue_()
+            page.route(queued_path,prepare_route)
+            page.route(jobs_path,jobs_route)
             prepare.click()
+            expect(form.get_by_text(re.compile("尚未确认|未能准备课堂")).first).to_be_visible()
+            assert len(submitted)==1
+            locator=page.evaluate("()=>Object.entries(sessionStorage).filter(([k])=>k.startsWith('sfb-paired-prepare:')).map(([k,v])=>JSON.parse(v))")
+            assert locator==[{"id":submitted[0]["request_id"],"savedRevision":3}]
+            # The original request did not reach the server. A reload restores
+            # just its ID and the saved draft, never the review checkboxes.
+            page.reload();form=reopen_pair(page)
+            expect(form.get_by_text("本次准备尚未确认",exact=False)).to_be_visible()
+            reviewer=form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")
+            workbook_reviewer=form.get_by_label("我核对了练习册实际题号、原文与提示。")
+            expect(reviewer).not_to_be_checked();expect(workbook_reviewer).not_to_be_checked()
+            retry=form.get_by_role("button",name="重试本次准备",exact=True)
+            expect(retry).to_be_disabled()
+            workbook_reviewer.check();reviewer.check()
+            expect(retry).to_be_enabled()
+            retry.click()
+            expect(form.get_by_text("准备任务已确认，列表暂未刷新",exact=False)).to_be_visible()
+            assert len(submitted)==2 and submitted[0]["request_id"]==submitted[1]["request_id"],"same checked brief allocated a second request ID"
+            assert submitted[0]==submitted[1]
+            job_id=submitted[0]["request_id"]
+            jobs=ctx.request.get(jobs_path).json()["jobs"]
+            assert len(jobs)==1 and jobs[0]["id"]==job_id
+            assert jobs[0]["course_id"] is None
+            expect(form.get_by_text("准备任务已确认，列表暂未刷新",exact=False)).to_be_visible()
+            block_list[0]=False
+            page.unroute(queued_path);page.unroute(jobs_path)
+            form.get_by_role("button",name="查询上次准备任务",exact=True).click()
             confirm=page.get_by_role("button",name="确认课程",exact=True)
             expect(confirm).to_be_visible(timeout=20000)
             page.get_by_text("预览课堂内容",exact=True).click()
