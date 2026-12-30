@@ -19,6 +19,7 @@ import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, Reade
 import {isListeningChoice} from './room-view';
 import {classroomAudioUrl} from './room-view';
 import './style.css';
+import {readClassroomHistory,roomRestoreId,roomHistory,unavailableRoomNotice,type ClassroomHistory,type RoomHistory} from './room-history';
 
 const sessionKey = 'study-for-baby-s04';
 const invitationKey = 'study-for-baby-pending-invitation';
@@ -31,19 +32,26 @@ function decodeInvitation(token: unknown, courseId: unknown): PendingInvitation|
     typeof courseId === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(courseId) && courseId.length <= 40
     ? {token,courseId} : null;
 }
-function readInvitation(): {pending: PendingInvitation|null; invalid: boolean} {
+function readInvitation(entry:ClassroomHistory|null,allowLegacy:boolean): {pending: PendingInvitation|null; invalid: boolean} {
   if (studioMode || knowledgeMode) return {pending:null,invalid:false};
   const fragment = new URLSearchParams(window.location.hash.slice(1));
   if (fragment.has('invite')) {
     const pending = decodeInvitation(fragment.get('invite'), fragment.get('course'));
     // Tokens never go to the server via the page URL or linger in the address bar.
-    window.history.replaceState(null,'',window.location.pathname+window.location.search);
-    if (pending) sessionStorage.setItem(invitationKey,JSON.stringify(pending));
-    else sessionStorage.removeItem(invitationKey);
+    if(pending){
+      const id=crypto.randomUUID();
+      window.history.replaceState({sfb:'invitation',id},'',window.location.pathname+window.location.search);
+      sessionStorage.setItem(invitationKey,JSON.stringify({...pending,entryId:id}));
+    }else{
+      window.history.replaceState({sfb:'lobby'},'',window.location.pathname+window.location.search);
+      sessionStorage.removeItem(invitationKey);
+    }
     return {pending,invalid:!pending};
   }
+  if(entry?.sfb!=='invitation'&&!allowLegacy)return {pending:null,invalid:false};
   try {
     const stored = JSON.parse(sessionStorage.getItem(invitationKey) ?? 'null');
+    if(entry?.sfb==='invitation'?stored?.entryId!==entry.id:stored?.entryId!==undefined)return {pending:null,invalid:false};
     return {pending:decodeInvitation(stored?.token,stored?.courseId),invalid:false};
   } catch { return {pending:null,invalid:false}; }
 }
@@ -114,8 +122,11 @@ function Takeaways({room}: {room: Classroom}) {
   </section>;
 }
 
-function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(learning?:boolean)=>void}) {
-  const [initialInvitation]=useState(()=>initialRoom?{pending:null,invalid:false}:readInvitation());
+function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRoom,onClearRoom}:{
+  initialRoom?:Classroom|null;entry:ClassroomHistory|null;allowLegacy:boolean;onFamily:(learning?:boolean)=>void;
+  onBindRoom:(id:string,source:RoomHistory['source'])=>void;onMissingRoom:(id:string,source:RoomHistory['source'])=>void;onClearRoom:(id:string)=>void;
+}) {
+  const [initialInvitation]=useState(()=>initialRoom?{pending:null,invalid:false}:readInvitation(entry,allowLegacy));
   const [room, setRoom] = useState<Classroom|null>(initialRoom);
   const [readyReaderPage,setReadyReaderPage]=useState<string|null>(null);
   const currentReaderPage=room?readerPageIdentity(room):null;
@@ -130,7 +141,10 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   const [openTimedReview,setOpenTimedReview]=useState<string|null>(null);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
   const [catalogError, setCatalogError] = useState(false);
-  const [restoreId, setRestoreId] = useState<string|null>(()=>initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey));
+  const [restoreId, setRestoreId] = useState<string|null>(()=>initialRoom||initialInvitation.pending||initialInvitation.invalid
+    ?null:roomRestoreId(entry,allowLegacy,sessionStorage.getItem(sessionKey)));
+  const restoreSource=entry?.sfb==='room'?entry.source:'direct';
+  const mounted=useRef(true);
   const [restoring, setRestoring] = useState(!initialRoom);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream|null>(null);
@@ -152,8 +166,9 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     const previousDetector = detector.current; detector.current = null;
     try {previousDetector?.close();} catch { /* Video and tracks are already released. */ }
   };
+  function accessGone(error:unknown){return error instanceof ApiError&&[401,403,404,410].includes(error.status);}
   function restoreFailure(error: unknown) {
-    return error instanceof ApiError && error.status === 404
+    return accessGone(error)
       ? '原课堂已过期或当前浏览器无法访问，可以开始新课堂。'
       : '暂时无法连接，答题进度尚未恢复。请重试原课堂。';
   }
@@ -161,11 +176,15 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     let alive = true;
     // A same-document family handoff already authenticated the room and
     // carries its full snapshot. Refresh/Forward still restore from the API.
-    const id = initialRoom||initialInvitation.pending ? null : sessionStorage.getItem(sessionKey);
+    mounted.current=true;
+    const id=restoreId;
     if (!id) setRestoring(false);
-    else restore(id).then(r => {if (alive) {setRoom(r);setRestoreId(null);}}).catch(error => {
+    else restore(id).then(r => {
+      if(r.session_id!==id)throw new Error('Wrong classroom response');
+      if (alive) {onBindRoom(id,restoreSource);setRoom(r);setRestoreId(null);}
+    }).catch(error => {
       if (alive) {
-        if (error instanceof ApiError && error.status === 404) {sessionStorage.removeItem(sessionKey);setRestoreId(null);}
+        if(accessGone(error)){onMissingRoom(id,restoreSource);setRestoreId(null);}
         setStatus(restoreFailure(error));
       }
     }).finally(() => {if (alive) setRestoring(false);});
@@ -189,7 +208,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     };
     window.addEventListener('hashchange', openNewInvite);
     return () => {
-      alive = false;
+      alive = false;mounted.current=false;
       document.removeEventListener('visibilitychange', pauseWhenHidden);
       window.removeEventListener('pagehide', pause);
       window.removeEventListener('hashchange', openNewInvite);
@@ -200,12 +219,18 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   async function retryRestore() {
     if (!restoreId) return;
     setRestoring(true);setStatus('');
-    try {setRoom(await restore(restoreId));setRestoreId(null);}
-    catch (error) {
-      if (error instanceof ApiError && error.status === 404) {sessionStorage.removeItem(sessionKey);setRestoreId(null);}
-      setStatus(restoreFailure(error));
+    const id=restoreId;
+    try {
+      const next=await restore(id);
+      if(next.session_id!==id)throw new Error('Wrong classroom response');
+      if(mounted.current){onBindRoom(id,restoreSource);setRoom(next);setRestoreId(null);}
+    }catch (error) {
+      if(mounted.current){
+        if(accessGone(error)){onMissingRoom(id,restoreSource);setRestoreId(null);}
+        setStatus(restoreFailure(error));
+      }
     }
-    finally {setRestoring(false);}
+    finally {if(mounted.current)setRestoring(false);}
   }
 
   async function retryCatalog() {
@@ -220,13 +245,15 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
     stopCamera(); setCamera(false); pending.current = null; setBusy(true); setStatus('');
     try {
       const next = await start(courseId, invitation?.token);
-      sessionStorage.setItem(sessionKey,next.session_id);
+      if(!mounted.current)return;
+      onBindRoom(next.session_id,'direct');
       sessionStorage.removeItem(invitationKey);
       setInvitation(null);setRoom(next);setRestoreId(null);
     } catch (err) {
+      if(!mounted.current)return;
       if (invitation && err instanceof ApiError && [400,401,403,404,409,410,422].includes(err.status)) {
         sessionStorage.removeItem(invitationKey);setInvitation(null);
-        setRestoreId(sessionStorage.getItem(sessionKey));
+        onClearRoom('');setRestoreId(null);
         setStatus('这条邀请已失效或不能用于这节课，请向老师索取新的邀请。');
       } else setStatus('无法连接教学服务，请重试。');
     }
@@ -596,7 +623,7 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
         {pending.current && <button disabled={busy} onClick={()=>record(pending.current!.kind)}>重试发送结果</button>}
         {room.phase === 'done' && room.course.course_id.startsWith('family-')&&<a className="secondary" href="?mode=family&tab=learning" onClick={e=>{e.preventDefault();onFamily(true);}}>回家长端查看学习记录</a>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
-        {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{setRoom(null);sessionStorage.removeItem(sessionKey);}}>选其他课程</button>}
+        {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{onClearRoom(room.session_id);setRoom(null);}}>选其他课程</button>}
         </>}
         <footer>课程 V{room.course.version} · 默认在设备本地识别；可选语音和视觉服务仅在本次明确授权后传输</footer>
       </>}
@@ -606,29 +633,65 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
   </main>;
 }
 
+type View={mode:string|null;entry:ClassroomHistory|null;initialRoom:Classroom|null;allowLegacy:boolean;revision:number};
 function Root(){
-  const [view,setView]=useState<{mode:string|null;initialRoom:Classroom|null}>({mode:pageMode,initialRoom:null});
+  const revision=useRef(0);
+  function currentView(traversal:boolean):View{
+    const mode=new URLSearchParams(location.search).get('mode');
+    let entry=readClassroomHistory(history.state);
+    // A legacy null entry reached by Back/Forward has no reliable room identity.
+    // It must not use another room's tab-wide compatibility pointer.
+    if(!mode&&traversal&&!entry){
+      entry={sfb:'lobby'};history.replaceState(entry,'',location.pathname+location.search+location.hash);
+    }
+    return {mode,entry,initialRoom:null,allowLegacy:!traversal&&history.state===null,revision:revision.current};
+  }
+  const [view,setView]=useState<View>(()=>currentView(
+    (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined)?.type==='back_forward'));
   useEffect(()=>{
-    const read=()=>setView({mode:new URLSearchParams(window.location.search).get('mode'),initialRoom:null});
+    const read=()=>{revision.current++;setView(currentView(true));};
     window.addEventListener('popstate',read);
     return()=>window.removeEventListener('popstate',read);
   },[]);
   const mode=view.mode;
   const teacherMode=mode&&['admin','studio','knowledge','materials','reviews','analytics','family-admin'].includes(mode);
   function enterRoom(room:Classroom){
-    // Do not reload the document: both the initial click and later clips use
-    // the same media element. Keep Back/Forward and refresh semantics intact.
+    if(view.revision!==revision.current)return;
+    // Keep the parent's gesture greeting in the same document. Save only
+    // room ID/source on this entry, not the cookie, snapshot or learner data.
     sessionStorage.removeItem(invitationKey);
-    history.pushState(null,'',location.pathname);
-    setView({mode:null,initialRoom:room});
+    sessionStorage.setItem(sessionKey,room.session_id);
+    const entry=roomHistory(room.session_id,'family');
+    history.pushState(entry,'',location.pathname);
+    setView({mode:null,entry,initialRoom:room,allowLegacy:false,revision:++revision.current});
   }
   function openFamily(learning=false){
+    if(view.revision!==revision.current)return;
     history.pushState(null,'',location.pathname+'?mode=family'+(learning?'&tab=learning':''));
-    setView({mode:'family',initialRoom:null});
+    setView({mode:'family',entry:null,initialRoom:null,allowLegacy:false,revision:++revision.current});
   }
-  if(mode==='family')return <Family onClassroom={enterRoom}/>;
+  function bindRoom(id:string,source:RoomHistory['source']){
+    if(view.revision!==revision.current)return;
+    sessionStorage.setItem(sessionKey,id);
+    history.replaceState(roomHistory(id,source),'',location.pathname+location.search);
+  }
+  function clearRoom(id:string){
+    if(view.revision!==revision.current)return;
+    if(sessionStorage.getItem(sessionKey)===id)sessionStorage.removeItem(sessionKey);
+    history.replaceState({sfb:'lobby'},'',location.pathname+location.search);
+  }
+  function missingRoom(id:string,source:RoomHistory['source']){
+    if(view.revision!==revision.current)return;
+    if(source!=='family'){clearRoom(id);return;}
+    if(sessionStorage.getItem(sessionKey)===id)sessionStorage.removeItem(sessionKey);
+    const entry={sfb:'unavailable'} as const;
+    history.replaceState(entry,'',location.pathname+'?mode=family&tab=learning');
+    setView({mode:'family',entry,initialRoom:null,allowLegacy:false,revision:++revision.current});
+  }
+  if(mode==='family')return <Family key={view.revision} initialNotice={view.entry?.sfb==='unavailable'?unavailableRoomNotice:''} onClassroom={enterRoom}/>;
   if(mode==='review')return <ReviewDesk/>;
-  if(!teacherMode)return <App initialRoom={view.initialRoom} onFamily={openFamily}/>;
+  if(!teacherMode)return <App key={view.revision} initialRoom={view.initialRoom} entry={view.entry} allowLegacy={view.allowLegacy}
+    onFamily={openFamily} onBindRoom={bindRoom} onMissingRoom={missingRoom} onClearRoom={clearRoom}/>;
   const content=mode==='studio' ? <Studio embedded/> : mode==='knowledge' ? <KnowledgeCenter embedded/> :
     mode==='analytics' ? <Analytics embedded/> : mode==='materials' ? <Materials editorKey=""/> :
     mode==='reviews' ? <TeacherReviewList editorKey=""/> :

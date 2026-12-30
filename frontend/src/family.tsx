@@ -80,7 +80,7 @@ export function FamilyProvision({editorKey}:{editorKey?:string}) {
   </section>;
 }
 
-export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
+export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classroom)=>void;initialNotice?:string}) {
   const [key,setKey]=useState('');
   const [learners,setLearners]=useState<Learner[]|null>(null);
   const [selected,setSelected]=useState('');
@@ -91,7 +91,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
   const [progress,setProgress]=useState<{id:string;data:Progress}|null>(null);
   const [progressLoading,setProgressLoading]=useState(false);
   const [progressVersion,setProgressVersion]=useState(0);
-  const [status,setStatus]=useState('');
+  const [status,setStatus]=useState(initialNotice);
   const [busy,setBusy]=useState(false);
   const [adding,setAdding]=useState(false);
   const [activeTab,setActiveTab]=useState<FamilyTab>(()=>new URLSearchParams(location.search).get('tab')==='learning'?'learning':'textbooks');
@@ -154,7 +154,7 @@ export function Family({onClassroom}:{onClassroom:(room:Classroom)=>void}) {
       if(opening.current!==token)return;
       if(selectedRef.current!==owner)throw new Error('Learner changed');
       opening.current=null;
-      sessionStorage.setItem('study-for-baby-s04',room.session_id);onClassroom(room);
+      onClassroom(room);
     } catch(error){if(opening.current===token){opening.current=null;cancelFamilyGreeting();throw error;}}
     finally{setRoomOpening(false);document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',leave);}
   }
