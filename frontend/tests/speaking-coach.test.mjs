@@ -79,3 +79,17 @@ test('guided teacher repeats, slows and restarts the selected passage only',()=>
     assert.ok(!reply.text.includes('A blue door.'));
   }
 });
+
+import {sourceVoiceRequestIntent} from '../src/speaking-coach.ts';
+test('explicit addressed native requests only execute reversible actions and never mimic the original page',()=>{
+  for(const [text,action] of [
+    ['Momo, please wait.','wait'],['Momo, please repeat!','repeat'],['Momo, speak more slowly','slow'],['Momo help me','help']
+  ]) assert.equal(sourceVoiceRequestIntent(text,'The book is on the table.'),action);
+  for(const text of ['Wait, please.','Momo, next sentence','Momo, I am ready','Momo, skip','Momo, next page','Momo, 等一下',
+    'Momo, please wait and turn the page','Momo, I say wait please','Momo, please','Momo','', 'noise', 'Momo, please wait. Thanks.'])
+    assert.equal(sourceVoiceRequestIntent(text,'The book is on the table.'),null,text);
+  assert.equal(sourceVoiceRequestIntent('Momo, please wait.','The girl said, “Momo, please wait.” A green chair.'),null);
+  assert.equal(sourceVoiceRequestIntent('Momo, please wait.','Momo. Please wait. A green chair.'),null);
+  assert.equal(coachIntent('Momo, please wait.'),'other');
+  assert.equal(coachIntent('等一下'),'wait');
+});

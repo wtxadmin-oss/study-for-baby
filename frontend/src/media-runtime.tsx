@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState,useSyncExternalStore,type RefObject} from 'react';
-import {coachIntent,coachReply,sourceCoachReply,sourcePassages,guidedCoachIntent,guidedCoachReply,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
+import {coachIntent,coachReply,sourceCoachReply,sourcePassages,sourceVoiceRequestIntent,guidedCoachIntent,guidedCoachReply,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
 import {teacherAudio} from './teacher-audio';
 import {TeacherAvatar} from './teacher-avatar';
 
@@ -40,6 +40,8 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   const [paused,setPaused]=useState(false);
   const [recording,setRecording]=useState(false);
   const [capturing,setCapturing]=useState(false);
+  const [capturePurpose,setCapturePurpose]=useState<'draft'|'request'|null>(null);
+  const requestDetails=useRef<HTMLDetailsElement>(null);
   const [dialogue,setDialogue]=useState(false);
   const [feedback,setFeedback]=useState('');
   const [waiting,setWaiting]=useState(false);
@@ -66,7 +68,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   };
   const cancelCapture=()=>{
     resetCapture();
-    setCapturing(false);setRecording(false);
+    setCapturing(false);setRecording(false);setCapturePurpose(null);
     setNotice('录音已取消，回到课堂后可重新开始。');
   };
   useEffect(()=>{
@@ -78,7 +80,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     return ()=>{active=false;invalidateDialogue();resetCapture();};
   },[base,sourceMode]);
   useEffect(()=>{
-    setCapturing(false);setRecording(false);setNotice('');setText('');setCoach(null);setUsedAsRequest(false);setPaused(false);clearDialogue();
+    setCapturing(false);setRecording(false);setCapturePurpose(null);setNotice('');setText('');setCoach(null);setUsedAsRequest(false);setPaused(false);clearDialogue();
     return ()=>{invalidateDialogue();resetCapture();onStopRead();};
   },[base,activityId]);
   useEffect(()=>{
@@ -92,25 +94,28 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
       resetCapture();
     };
   },[]);
-  async function begin() {
+  async function begin(purpose:'draft'|'request'='draft') {
     if(disabled||captureActive.current||document.hidden||!speechMode)return;
     const local=speechMode==='local';
-    if(!window.confirm(local?'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。':'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
+    if(purpose==='request'&&(!local||sourceMode!=='reading'))return;
+    if(!window.confirm(purpose==='request'
+      ?'本次本机英文语音求助，最多录音 5 秒，发送给自己的电脑离线转写（不是手机本地识别）。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
+      :local?'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。':'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
     resetCapture();
     const current=speechRun.current;
     captureActive.current=true;
     onCaptureChange(true);
-    setCapturing(true);setText('');setCoach(null);setUsedAsRequest(false);clearDialogue();setNotice('正在请求麦克风权限…');
+    setCapturing(true);setCapturePurpose(purpose);setText('');setCoach(null);setUsedAsRequest(false);clearDialogue();setNotice('正在请求麦克风权限…');
     const live=()=>speechRun.current===current&&!document.hidden;
     const finish=(message:string)=>{
       if(!live())return;
       resetCapture();
-      setCapturing(false);setRecording(false);setNotice(message);
+      setCapturing(false);setRecording(false);setCapturePurpose(null);setNotice(message);
     };
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:local?{
-        echoCancellation:false,noiseSuppression:false,autoGainControl:false
+        echoCancellation:purpose==='request',noiseSuppression:purpose==='request',autoGainControl:false
       }:true,video:false});
       if(!live()){stream.getTracks().forEach(t=>t.stop());return;}
       cleanup.current=()=>stream.getTracks().forEach(t=>t.stop());
@@ -147,7 +152,20 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
             try{
               const result=JSON.parse(e.data);
               if(local&&result.status==='draft'&&typeof result.text==='string'){
-                setText(result.text);finish('这是本机转写草稿，可以修改；不代表发音正确。');
+                setText(result.text);
+                if(purpose==='request'){
+                  const action=sourceVoiceRequestIntent(result.text,approvedPrompt);
+                  if(action){
+                    // Release the microphone and invalidate this result before
+                    // starting the teacher response; a late callback cannot act.
+                    finish('');
+                    localCoach(action,true);
+                    setNotice('Momo 已回应本次语音求助，不计分、不翻页。');
+                  }else{
+                    finish('没有自动执行课堂请求。可核对本机转写，或使用上方求助按钮。');
+                    if(requestDetails.current)requestDetails.current.open=true;
+                  }
+                }else finish('这是本机转写草稿，可以修改；不代表发音正确。');
               }else if(!local&&result.status==='observed'&&typeof result.observation?.text==='string'){
                 setText(result.observation.text);finish('这是转写建议，可以修改。');
               }else if(local&&result.status==='busy')finish('本机语音模型正忙，可稍后重试或输入文字。');
@@ -159,7 +177,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         }catch{finish('录音不可用，可输入文字。');}
       };
       recorder.onerror=()=>finish('无法录音，可输入文字。');
-      recorder.start();setRecording(true);setNotice('正在录音，最长 5 秒。');
+      recorder.start();setRecording(true);setNotice(purpose==='request'?'正在听你的英文求助，最长 5 秒。':'正在录音，最长 5 秒。');
     }catch{finish('无法录音，可输入文字。');}
   }
   const dialogueUrl=base.replace(/\/media$/,'/dialogue');
@@ -246,6 +264,14 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         onClick={()=>localCoach(action)}>{label}</button>)}
       {paused&&<button type="button" disabled={disabled||capturing} onClick={()=>localCoach('ready')}>我准备好了</button>}
     </div>
+    {sourceMode==='reading'&&speechMode==='local'&&<div className="voice-request-control">
+      <button type="button" disabled={disabled||capturing&&!(capturePurpose==='request'&&recording)}
+        onClick={()=>capturePurpose==='request'&&recording?stop.current():void begin('request')}>
+        {capturePurpose==='request'?(recording?'结束求助录音':'正在处理求助…'):'向 Momo 语音求助'}
+      </button>
+      {capturePurpose==='request'&&<button type="button" className="secondary" onClick={cancelCapture}>取消求助录音</button>}
+      <small>英文求助，不是朗读课文。比如 “Momo, please wait.” 或 “Momo, please repeat.” 一次录音，明确指令直接回应。</small>
+    </div>}
     {paused&&<p role="status">Momo 正在等你，不会自动开始下一题。</p>}
     {coach&&<div className="coach-reply" aria-live="polite">
       <p lang="en">{coach.text}</p>
@@ -253,15 +279,16 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
       {coach.speak&&<div className="coach-actions"><button type="button" className="secondary" disabled={disabled||capturing} onClick={()=>onRead(coach.text,coach.pace)}>重听 Momo</button>
         <button type="button" className="secondary" onClick={onStopRead}>停止 Momo</button></div>}
     </div>}
-    <details onToggle={e=>{
+    <details ref={requestDetails} onToggle={e=>{
       if(!e.currentTarget.open){
         clearDialogue();onStopRead();
         if(captureActive.current)cancelCapture();
       }
     }}><summary>{sourceMode?'用语音或文字请老师帮忙':'语音与文字练习'}</summary>
     {speechMode==='local'&&<p>本机离线转写 · 录音与文字不会保存为学习记录。不判断发音，也不会自动转发给外部服务。</p>}
-    {speechMode&&<div className="actions"><button type="button" disabled={disabled||capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>{recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?'开始本机录音':'开始录音'}</button>
-      {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
+    {speechMode&&<div className="actions"><button type="button" disabled={disabled||capturePurpose==='request'||capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>
+      {capturePurpose==='request'?'求助录音进行中':recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?'开始本机录音':'开始录音'}</button>
+      {capturing&&capturePurpose!=='request'&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
     {!speechMode&&<small>语音服务未启用或未授权，可进行文字练习。</small>}
     <label>{sourceMode?'课堂请求':'练习文字'}<input disabled={disabled||capturing} maxLength={300} value={text} onChange={e=>changeText(e.target.value)}/></label>
     <button type="button" disabled={disabled||capturing||!text.trim()} onClick={respondToText}>让 Momo 回应（本地）</button>

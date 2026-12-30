@@ -31,6 +31,20 @@ export function coachIntent(value:string):CoachAction{
     if(commands[key].has(text))return key;
   return 'other';
 }
+/** Only the explicitly chosen, one-turn native English request control
+ * may use these reversible actions without another text-confirmation tap.
+ * An addressed command embedded in the approved page is ambiguous too.
+ * The native ASR returns draft text, not a confidence or speaker identity. */
+export type VoiceRequestAction='repeat'|'slow'|'help'|'wait';
+export function sourceVoiceRequestIntent(value:string,approvedPage:string):VoiceRequestAction|null{
+  const text=normalizedRequest(value);
+  if(!/^momo [a-z][a-z ']*$/.test(text))return null;
+  const source=sourcePassages(approvedPage).map(normalizedRequest).join(' ');
+  if(source.includes(text))return null;
+  const action=coachIntent(text.slice(5));
+  return action==='repeat'||action==='slow'||action==='help'||action==='wait'?action:null;
+}
+
 export function coachReply(action:CoachAction,approvedPrompt:string):CoachReply{
   // The response is composed exclusively of fixed coach phrases and the
   // currently released exercise's approved prompt, never learner content.

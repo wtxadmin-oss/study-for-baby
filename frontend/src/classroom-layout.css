@@ -76,6 +76,9 @@
 .speaking-coach-intro small,.coach-reply small{color:#405d55;line-height:1.45}
 .coach-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
 .coach-actions button{margin:0;min-width:0;white-space:normal}
+.voice-request-control{display:grid;gap:.45rem;min-width:0;background:#e5f4ee;border:1px solid #b9d9cb;border-radius:.8rem;padding:.65rem}
+.voice-request-control button{margin:0;min-width:0;white-space:normal}
+.voice-request-control small{color:#405d55;line-height:1.45;overflow-wrap:anywhere}
 .coach-reply{background:#fff;border:1px solid #ddede5;border-radius:.8rem;padding:.7rem;display:grid;gap:.5rem;text-align:left}
 .coach-reply p{margin:0;font-size:1rem;overflow-wrap:anywhere}
 .speaking-coach details{display:grid;gap:.5rem;min-width:0}
