@@ -1,5 +1,6 @@
 """390px real React/FastAPI/PostgreSQL multi-check original-unit acceptance, synthetic PDFs."""
 import os
+import json
 import sys
 import tempfile
 import threading
@@ -26,7 +27,22 @@ from test_private_reading import pdf_bytes
 from store import PostgreSQL
 from main import create_app
 import knowledge_web
-knowledge_web._request = lambda *args, **kwargs: (_ for _ in ()).throw(knowledge_web.KnowledgeWebError("Offline fixture"))
+import ai_draft
+ai_draft._configuration=lambda:("https://example.invalid/v1","synthetic","fixture-only")
+suggestion_calls=[]
+def mock_suggestions(url,accept,headers,*,body,timeout):
+    request=json.loads(body)
+    assert request["model"]=="synthetic"
+    assert request["max_tokens"]==1300
+    assert json.loads(request["messages"][-1]["content"])=={"pages":[
+        {"page":1,"text":"Unit 1 Our new school"},{"page":2,"text":"A blue door. A green chair."}]}
+    first={"page":1,"question":"What place is this?","correct":"School","alternate":"Garden","evidence":"Our new school"}
+    second={"page":2,"question":"What color is the chair?","correct":"Green","alternate":"Yellow","evidence":"green chair"}
+    homework={"page":2,"question":"What color is the door?","correct":"Blue","alternate":"Red","evidence":"blue door"}
+    suggestion_calls.append(1)
+    result={"objective":"Read and understand the whole unit.","understanding_checks":[second,first] if len(suggestion_calls)==1 else [first,second],"homework":homework}
+    return json.dumps({"choices":[{"message":{"content":json.dumps(result)}}]}).encode(),"application/json","UTF-8"
+knowledge_web._request=mock_suggestions
 
 dsn = os.environ["STUDY_TEST_DATABASE_URL"]
 schema = "multi_reader_browser_" + uuid4().hex
@@ -188,7 +204,30 @@ try:
             fill_plain(plain_second,2,"What color is the chair?","Green","Yellow","green chair")
             fill_plain(section.get_by_role("group",name="整单元读完后的练习（家长审核的补充题）",exact=True),
                        2,"What color is the door?","Blue","Red","blue door")
-            section.get_by_label("我已核对完整单元、页码及题目答案。").check()
+            review=section.get_by_label("我已核对完整单元、页码及题目答案。")
+            review.check()
+            # Explicit two-check request; first fixture returns wrong page order.
+            section.get_by_label("AI 理解题数量").select_option("2")
+            suggest=section.get_by_role("button",name="生成并替换全部理解题",exact=True)
+            consent=section.get_by_label("我有权发送这次所选原页的教育文字给",exact=False)
+            expect(suggest).to_be_disabled()
+            consent.check()
+            suggest.click()
+            expect(section.get_by_text("AI 的题目未通过原页证据验证。",exact=False)).to_be_visible()
+            expect(plain_second.get_by_label("英语问题")).to_have_value("What color is the chair?")
+            expect(suggest).to_be_disabled()
+            expect(review).not_to_be_checked()
+            # Verify successful response replaces the hand-entered set and does not queue.
+            plain_second.get_by_label("英语问题").fill("Manual draft question?")
+            consent.check()
+            suggest.click()
+            expect(section.get_by_text("已填入 2 道理解题及独立补充练习",exact=False)).to_be_visible()
+            expect(plain_second.get_by_label("英语问题")).to_have_value("What color is the chair?")
+            assert len(suggestion_calls)==2
+            expect(review).not_to_be_checked()
+            plain_second.get_by_label("英语问题").fill("Which color is the chair?")
+            assert not any(j["result"]["draft"]["title"]=="Synthetic multi pupil" for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded")
+            review.check()
             section.get_by_role("button",name="准备完整原书课堂",exact=True).click()
             expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=20000)
             pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")

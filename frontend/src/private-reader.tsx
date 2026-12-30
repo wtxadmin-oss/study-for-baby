@@ -23,7 +23,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(1)]),[homework,setHomework]=useState<Question>(emptyQuestion(1));
   const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[sharing,setSharing]=useState(false);
-  const [dailySuggestions,setDailySuggestions]=useState(3);
+  const [dailySuggestions,setDailySuggestions]=useState(3),[suggestionCount,setSuggestionCount]=useState(1);
   const [suggestionNotice,setSuggestionNotice]=useState('');
   const [preview,setPreview]=useState(1),[excerpt,setExcerpt]=useState('');
   const [textOrigin,setTextOrigin]=useState<'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'|null>(null);
@@ -39,7 +39,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   },[]);
   useEffect(()=>{if(reader){
     setFirst(1);setLast(reader.page_count);setPreview(1);setUnit(reader.title);setReviewed(false);
-    setChecks([newReadingCheck(1)]);setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionNotice('');
+    setChecks([newReadingCheck(1)]);setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionCount(1);setSuggestionNotice('');
   }},[reader?.id]);
   useEffect(()=>{setSharing(false);setReviewed(false);setSuggestionNotice('');},[first,last]);
   useEffect(()=>{setExcerpt('');setTextOrigin(null);setScanDraft('');setScanReviewed(false);if(!reader)return;let live=true;
@@ -111,15 +111,28 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
           <p>为当前完整单元建议学习目标、理解检查和独立补充练习。只使用带 PDF 文字层的页面，扫描页校对文字暂不用于外部 AI 建议。每次最多 16 页及 6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次尝试；超出范围请手动填写，不截断完整单元。</p>
           {suggestionScope?<>
             <p>{suggestionScope==='hosted'?'此受邀 HTTPS 试点已由运营者明确开启应用 API，可能产生普通按量费用。仅发送选定原页的教育文字给配置的第三方模型，不发送 PDF 本身或儿童档案。':'仅向本机已配置的个人模型服务发送选定教育文字；本机课程和档案不公开。'}</p>
+            <label>AI 理解题数量<select aria-label="AI 理解题数量" value={suggestionCount} disabled={busy} onChange={e=>{setSuggestionCount(Number(e.target.value));setSharing(false);}}>{Array.from({length:MAX_READING_CHECKS},(_,i)=><option key={i+1} value={i+1}>{i+1} 道</option>)}</select></label>
+            <p>{suggestionCount===1?'单题建议保留其他手工理解题。':`多题建议成功后将替换当前全部 ${checks.length} 道理解题；失败不会替换。`} 学习目标与补充练习也将更新，仍须逐条审核。</p>
             <label className="sfb-check"><input type="checkbox" checked={sharing} disabled={busy} onChange={e=>setSharing(e.target.checked)}/>我有权发送这次所选原页的教育文字给{suggestionScope==='hosted'?'试点运营者配置的第三方应用模型':'本机已配置的模型服务'}，确认所选页面不含孩子姓名、档案或其他隐私。</label>
             <button type="button" className="secondary" disabled={busy||!sharing||first>last||last-first+1>16} onClick={()=>void run(async()=>{
               setSharing(false);setReviewed(false);setSuggestionNotice('');
-              const data=await familyRequest<{suggestion:{objective:string;understanding:Question;homework:Question};source_sha256:string;first_page:number;last_page:number;requires_review:boolean}>(
-                root+'/'+reader.id+'/suggestions','POST',{first_page:first,last_page:last,consent:true,scope:suggestionScope});
+              const data=await familyRequest<{suggestion:{objective:string;understanding?:Question;understanding_checks?:Question[];homework:Question};source_sha256:string;first_page:number;last_page:number;requires_review:boolean}>(
+                root+'/'+reader.id+'/suggestions','POST',{first_page:first,last_page:last,consent:true,scope:suggestionScope,check_count:suggestionCount});
               if(data.source_sha256!==reader.sha256||data.first_page!==first||data.last_page!==last||!data.requires_review)throw new Error('409');
-              setObjective(data.suggestion.objective);setChecks(old=>old.map((check,i)=>i===0?{key:check.key,...data.suggestion.understanding}:check));setHomework(data.suggestion.homework);
-              setSuggestionNotice('建议已填入第一道理解题和课后练习，保留其他手工理解题；还未创建课程。请逐条核对原页与答案后再提交。');
-            })}>AI 建议，核对后提交</button>
+              const suggestion=data.suggestion;
+              if(suggestionCount===1){
+                if(!suggestion.understanding||suggestion.understanding_checks)throw new Error('502');
+                const single=suggestion.understanding;
+                setChecks(old=>old.map((check,i)=>i===0?{key:check.key,...single}:check));
+              }else{
+                if(suggestion.understanding||!Array.isArray(suggestion.understanding_checks)||suggestion.understanding_checks.length!==suggestionCount)throw new Error('502');
+                const proposed=suggestion.understanding_checks.map(check=>({...newReadingCheck(check.page),...check}));
+                if(!readingChecksInOrder(proposed,first,last))throw new Error('502');
+                setChecks(proposed);
+              }
+              setObjective(suggestion.objective);setHomework(suggestion.homework);
+              setSuggestionNotice(suggestionCount===1?'建议已填入第一道理解题和课后练习，保留其他手工理解题；还未创建课程。请逐条核对原页与答案后再提交。':`已填入 ${suggestionCount} 道理解题及独立补充练习，尚未创建课程；请逐条核对原页与答案后再提交。`);
+            })}>{suggestionCount===1?'AI 建议，核对后提交':'生成并替换全部理解题'}</button>
           </>:<small>当前环境未开启适用的私有原书 AI 建议；以下学习目标与题目可完整手工准备。</small>}
           {suggestionNotice&&<p role="status">{suggestionNotice}</p>}
         </fieldset>
@@ -133,7 +146,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
         <button type="button" className="secondary" disabled={busy||checks.length>=MAX_READING_CHECKS} onClick={()=>{setChecks(old=>[...old,newReadingCheck(Math.min(last,Math.max(first,old[old.length-1].page)))]);setReviewed(false);}}>添加理解检查</button>
         <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
         <ReviewQuestion label="整单元读完后的练习" value={homework} change={value=>{setHomework(value);setReviewed(false);}} min={first} max={last} disabled={busy}/>
-        <label className="sfb-check"><input type="checkbox" required checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我已核对完整单元、页码及题目答案。</label>
+        <label className="sfb-check"><input type="checkbox" required disabled={busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我已核对完整单元、页码及题目答案。</label>
         <button disabled={busy||!reviewed||!checksOrdered}>准备完整原书课堂</button>
       </form>
     </>}
