@@ -440,6 +440,27 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     # no copied frame file is required for a complete recovery.
     import shutil
     scene_room=None
+    caption_draft_url=None
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        from test_family_caption import caption_fixture
+        caption_file=caption_fixture(tmp_path)
+        caption_bytes=caption_file.read_bytes()
+        caption_upload=owner.post(family+"/library/media",files={"file":(caption_file.name,caption_bytes,"video/webm")})
+        assert caption_upload.status_code==201,caption_upload.text
+        caption_id=caption_upload.json()["id"]
+        caption_root=family+"/library/media/"+caption_id
+        extracted=owner.post(caption_root+"/captions",json={"confirm":True,"track":1})
+        assert extracted.status_code==200,extracted.text
+        captions=extracted.json()
+        caption_draft_url=caption_root+"/caption-drafts/1"
+        blank_caption={"cue_index":None,"question":"","correct":"","alternate":""}
+        saved=owner.put(caption_draft_url,json={"source_sha256":captions["media_sha"],
+            "track_sha":captions["track_sha"],"expected_revision":0,
+            "draft":{"understanding":{**captions["suggestions"][0],"alternate":""},
+                "homework":blank_caption,"additional_checks":[],"additional_teaching_cues":[]}})
+        assert saved.status_code==200,saved.text
+        saved_caption_draft=saved.json()
+        caption_path=source/"family-media"/owner_id.hex/caption_id.replace("-","")
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         from test_family_scenes import scene_fixture
         video=scene_fixture(tmp_path)
@@ -582,6 +603,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with pytest.raises(RecoveryError,match="private visual draft original revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
     visual_path.write_bytes(image_bytes)
+    if caption_draft_url:
+        caption_path.write_bytes(caption_bytes[:-1]+bytes([caption_bytes[-1]^1]))
+        with pytest.raises(RecoveryError,match="private caption draft original revision"):
+            snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+        caption_path.write_bytes(caption_bytes)
     from secrets import token_urlsafe,token_hex
     opening={"course_id":"my-toys","invitation":token_urlsafe(32),"opening_proof":token_hex(32)}
     db.create_invitation("my-toys",opening["invitation"])
@@ -681,6 +707,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(draft_url).json()==saved_draft
         assert recovered.get(reader_draft_url).json()==saved_reader_draft
         assert recovered.get(visual_draft_url).json()==saved_visual_draft
+        if caption_draft_url:
+            assert recovered.get(caption_draft_url).json()==saved_caption_draft
+            assert recovered.post(caption_root+"/captions",json={"confirm":True,"track":1}).json()==captions
         if scene_room:
             assert recovered.get(scene_draft_url).json()==saved_scene_draft
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
@@ -694,6 +723,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(draft_url).status_code==404
         assert recovered.get(reader_draft_url).status_code==404
         assert recovered.get(visual_draft_url).status_code==404
+        if caption_draft_url:
+            assert recovered.get(caption_draft_url).status_code==404
         if scene_room:
             assert recovered.get(scene_draft_url).status_code==404
         assert recovered.get(voice_url).status_code==404

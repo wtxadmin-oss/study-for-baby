@@ -4,7 +4,8 @@ import {useSourcePreparation,sourcePreparationKey,PreparationRecovery} from './s
 
 type Track={index:number;codec:string;language:string;supported:boolean};
 type Cue={index:number;start_ms:number;end_ms:number;text:string};
-type Question={cue_index:number;question:string;correct:string;alternate:string};
+import {captionPacket,fromDraft,type Question} from './caption-draft';
+import {CaptionDraftActions,useCaptionDraft} from './caption-draft-controller';
 type Window={start_ms:number;end_ms:number};
 type Captions={track:Track;track_sha:string;media_sha:string;duration_ms:number;caption_covered_ms:number;cues:Cue[];suggestions:Question[];receipt?:string|null;transcript_status?:string;audio_ms?:number;selected_window?:Window;selected_windows?:Window[]};
 const span=(cue:Cue)=>`${(cue.start_ms/1000).toFixed(3)}–${(cue.end_ms/1000).toFixed(3)} 秒`;
@@ -68,7 +69,8 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
   const player=useRef<HTMLMediaElement|null>(null);
   const root='family/library/media/'+encodeURIComponent(id);
   const preparation=useSourcePreparation(sourcePreparationKey(mode,id),onQueued,()=>setReviewed(false));
-  const busy=working||preparation.busy;
+  const draft=useCaptionDraft(id,trackIndex,!transcript,captions,captionPacket(understanding,homework,additional,teaching),clear,()=>setReviewed(false));
+  const busy=working||preparation.busy||draft.busy;
   const running=useRef(false);
   async function run(work:()=>Promise<void>){
     if(busy||running.current)return;
@@ -80,6 +82,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     }finally{running.current=false;setBusy(false);}
   }
   function clear(){setCaptions(null);setUnderstanding(empty());setHomework(empty());setAdditional([]);setTeaching([]);setTeachingChoice("-1");setCorrections({});setReviewed(false);}
+  function leaveDraft(){return transcript||!draft.dirty||window.confirm('尚有未保存的字幕编辑。确定离开当前轨道？');}
   function choose(index:number,set:(q:Question)=>void){
     set(transcript&&corrections[index]!==undefined?empty(index):captions?.suggestions.find(q=>q.cue_index===index)||empty(index));
     setTeaching(old=>old.filter(i=>i!==index));setTeachingChoice("-1");setReviewed(false);
@@ -121,6 +124,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     <h3>{transcript?'无字幕也能编课 · 本地语音转写':'按原字幕编课（本地）'}</h3>
     <p>{transcript?'仅在个人机器上调用已配置的离线英语语音模型，短素材可完整转写，长素材可选择最多 90 秒的原始时间段；时间戳和文字均需家长听原音核对，不分析画面。':'提取视频自带的文字字幕，选择真实时间段带读并审核题目。不是自动听写或画面理解，无需模型账户。'}</p>
     <button type="button" className="secondary" disabled={busy} onClick={()=>void run(async()=>{
+      if(!leaveDraft())return;
       clear();setTrackIndex('');
       if(transcript){
         const capability=await familyRequest<{available:boolean}>('family/library/transcription-capability');
@@ -135,7 +139,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     {transcript&&capable===false&&<p role="status">尚未配置离线语音模型，无法进行本地语音转写；不会自动调用外部服务。</p>}
     {tracks&&tracks.length===0&&<p role="status">{transcript?'没有可用音轨，无法转写；不能据此判断画面内容。':'没有内嵌字幕轨，暂不能从这个视频生成字幕依据；不是已理解视频内容。'}</p>}
     {tracks&&tracks.length>0&&<>
-      <label>{transcript?'选择原音轨':'选择原字幕轨'}<select disabled={busy} value={trackIndex} onChange={e=>{setTrackIndex(e.target.value);clear();}}>
+      <label>{transcript?'选择原音轨':'选择原字幕轨'}<select disabled={busy} value={trackIndex} onChange={e=>{if(leaveDraft()){setTrackIndex(e.target.value);clear();}}}>
         <option value="">请选择</option>{tracks.map(track=><option key={track.index} value={track.index} disabled={!track.supported}>{track.language} · {track.codec} · 轨 {track.index}{track.supported?'':'（不支持文字提取）'}</option>)}</select></label>
       {transcript&&<>
         <p>原素材时长 {(duration/1000).toFixed(3)} 秒。</p>
@@ -162,8 +166,9 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
             <video key={id+'-preview'} src={'/api/'+root+'/content'} controls playsInline preload="metadata" aria-label="预览选段原视频" style={{width:'100%',maxHeight:'30vh'}}/>)}
         </fieldset>}
       </>}
-      <button type="button" disabled={busy||!trackIndex||(transcript&&windowed&&!(multi?multiValid:windowValid))} onClick={()=>void run(async()=>{
-        clear();
+      {!transcript&&trackIndex&&!captions&&<CaptionDraftActions draft={draft} disabled={working||preparation.busy}/>}
+      <button type="button" disabled={busy||!trackIndex||(!transcript&&draft.blocked)||(transcript&&windowed&&!(multi?multiValid:windowValid))} onClick={()=>void run(async()=>{
+        if(transcript)clear();else setReviewed(false);
         if(transcript&&windowed&&multi){
           const receipts:string[]=[];
           for(const [i,w] of ordered.entries()){
@@ -175,7 +180,16 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
           const result=await familyRequest<Captions>(root+'/combine-transcriptions','POST',{confirm:true,receipts});
           setCaptions(result);setStatus('');
         }else{
-          const result=await familyRequest<Captions>(root+(transcript?'/transcriptions':'/captions'),'POST',{confirm:true,track:Number(trackIndex),...(transcript&&windowed?{start_ms:startMs,end_ms:endMs}:{})});setCaptions(result);
+          const result=await familyRequest<Captions>(root+(transcript?'/transcriptions':'/captions'),'POST',{confirm:true,track:Number(trackIndex),...(transcript&&windowed?{start_ms:startMs,end_ms:endMs}:{})});
+          if(!transcript){
+            const receipt=draft.accept(result);
+            if(!receipt)return;
+            if(!captions&&receipt.draft){
+              setUnderstanding(fromDraft(receipt.draft.understanding));setHomework(fromDraft(receipt.draft.homework));
+              setAdditional(receipt.draft.additional_checks.map(fromDraft));setTeaching(receipt.draft.additional_teaching_cues);
+            }
+          }
+          setCaptions(result);
         }
       })}>{transcript?(windowed?(multi?'本地转写多个原音选段':'本地转写所选原音片段'):'本地转写完整短音频'):'提取完整字幕轨'}</button>
     </>}
@@ -215,8 +229,9 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
           <button type="button" className="secondary" disabled={busy} onClick={()=>{setTeaching(old=>old.filter(i=>i!==cue.index));setReviewed(false);}}>移除此带读段</button>
         </article>)}
       </details>
+      {!transcript&&<CaptionDraftActions draft={draft} disabled={working||preparation.busy}/>}
       <label className="sfb-check"><input type="checkbox" checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>{additional.length||teaching.length?(transcript?'我有权使用该素材，已逐段听原音核对所有所选转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已逐段核对全部所选字幕、原视频时间和题目答案。'):(transcript?'我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已核对字幕时间、原视频和两道题的答案。')}</label>
-      <button type="button" disabled={!valid||busy} onClick={()=>void run(async()=>{
+      <button type="button" disabled={!valid||busy||(!transcript&&draft.blocked)} onClick={()=>void run(async()=>{
         setReviewed(false);
         await preparation.submit(root+(transcript?'/transcript-authoring-jobs':'/caption-authoring-jobs'),{
           ...(transcript?{receipt:captions.receipt,corrections:[...used,...teaching].filter(i=>corrections[i]!==undefined).map(i=>({cue_index:i,text:corrections[i]}))}:{media_sha:captions.media_sha,track:captions.track.index,track_sha:captions.track_sha}),
