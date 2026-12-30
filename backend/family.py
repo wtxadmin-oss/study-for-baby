@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StrictBool, ConfigDict
 
 from analytics import classify, scored_completion
-from review_policy import recommended_review
+from review_policy import recommended_reviews
 from retention import same_item_review_intervals
 from alternate_practice import alternatives
 from unit_progress import attach_unit_progress
@@ -369,10 +369,11 @@ def install_family(app, database, require_editor, pilot):
                 LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
                 WHERE c.learner_id=%s GROUP BY e.competency_id,k.term,c.course_id,r.delay_days,e.result""",
                 (learner_id,)).fetchall()
+            next_review,review_plan=recommended_reviews(db,learner_id)
             return {"evidence":results,"reviews":active["reviews"],"reviews_next":active["next"],
                     "completed_reviews":history["reviews"],"completed_reviews_next":history["next"],
                     "competencies":competency_memory(memory),"actual_review_intervals":same_item_review_intervals(db,learner_id),
-                    "next_review":recommended_review(db,learner_id),
+                    "next_review":next_review,"review_plan":review_plan,
                     "alternate_practice":alternatives(db,learner_id)}
 
     @router.delete("/learners/{learner_id}")

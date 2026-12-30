@@ -23,14 +23,14 @@ type Competency={competency_id:string;term:string;review_days:number|null;latest
 type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
 type ReviewPage={reviews:Review[];next:string|null};
 type NextReview={review_id:string;title:string;course_id:string;version:number;delay_days:number;due_at:string;
-  action:"start"|"resume"|"wait";reason:"unfinished"|"recent_missed"|"scheduled_due"|"long_overdue"|"not_due";focus_count:number};
+  action:"start"|"resume"|"wait";reason:"unfinished"|"recent_missed"|"scheduled_due"|"long_overdue"|"not_due"|"varied_recent";focus_count:number;competency_terms?:string[]};
 type ReviewInterval={competency_id:string;term:string;spaced_correct:number;spaced_incorrect:number;
   short_correct:number;short_incorrect:number;spaced_sessions:number;review_sessions:number;
   latest_seconds:number;latest_correct:boolean;latest_at:string};
 type PracticeRecovery={learnerId:string;course_id:string;version:number;knownRoomIds:string[]};
 type AlternatePractice={course_id:string;version:number;title:string;competency_id:string;term:string};
 type Progress={alternate_practice?:AlternatePractice[];competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
-  reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null};
+  reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null;review_plan?:NextReview[]};
 
 function UnitProgressCard({unit}:{unit:UnitProgress}) {
   const {reading,understanding,workbook}=unit;
@@ -251,10 +251,22 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
                 <p>{data.next_review.reason==='unfinished'?'先继续未完成的复习。':
                     data.next_review.reason==='recent_missed'?'根据最近可计分回答，优先复习仍有答错记录的活动。':
                     data.next_review.reason==='long_overdue'?'这次复习逾期较久，优先补做。':
+                    data.next_review.reason==='varied_recent'?'最近 24 小时已完成另一课程的复习，先换一个到期课程。':
                     data.next_review.reason==='not_due'?'下次计划复习 '+new Date(data.next_review.due_at).toLocaleString():
                     '按计划进行下一次复习。'}</p>
+                {!!data.next_review.competency_terms?.length&&<p>关联能力点：{data.next_review.competency_terms.join('、')}</p>}
                 {data.next_review.action!=='wait'&&<button disabled={busy||progressLoading}
                   onClick={()=>void run(()=>openRecommended(data.next_review!))}>{data.next_review.action==='resume'?'继续推荐复习':'开始推荐复习'}</button>}
+              </section>}
+              {!!data.review_plan&&data.review_plan.length>1&&<section className="sfb-review-plan" aria-label="本次复习路线">
+                <h3>本次复习路线</h3>
+                <p>最多推荐 3 个不同的到期课程。先做一个，返回后按最新证据重新排列，原复习日期不变。</p>
+                <ol>{data.review_plan.map((r,index)=><li key={r.review_id}>
+                  <div><strong>{r.title} · V{r.version}</strong>
+                    <small>计划第 {r.delay_days} 天 · {r.reason==='long_overdue'?'逾期较久':r.focus_count?'最近有 '+r.focus_count+' 道需复习的活动':'到期复习'}</small>
+                    {!!r.competency_terms?.length&&<small>能力点：{r.competency_terms.join('、')}</small>}
+                  </div><span>{index===0?'先做':'随后'}</span>
+                </li>)}</ol>
               </section>}
               {recoveredRoom&&<section className="sfb-result" aria-label="拓展练习恢复">
                 <strong>找到可以继续的同版本课堂：{recoveredRoom.title} · V{recoveredRoom.version}</strong>

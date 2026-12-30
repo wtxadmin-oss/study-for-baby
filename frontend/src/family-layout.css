@@ -48,3 +48,12 @@
 .sfb-unit-interval strong{color:var(--sfb-teal);font-size:.9rem}
 .sfb-unit-interval p{font-size:.83rem;margin:.3rem 0}
 .sfb-unit-interval small{display:block;margin:.4rem 0;color:var(--sfb-muted)}
+
+.sfb-review-plan{background:#f4faf7;border:1px solid var(--sfb-line);border-radius:.8rem;padding:.85rem;margin:.7rem 0 1rem;overflow-wrap:anywhere}
+.sfb-review-plan h3{margin:0;color:var(--sfb-teal);font-size:1.05rem}
+.sfb-review-plan>p{font-size:.86rem;margin:.3rem 0 .65rem}
+.sfb-review-plan ol{margin:0;padding-left:1.4rem}
+.sfb-review-plan li{padding:.45rem .2rem;border-top:1px solid var(--sfb-line);position:relative}
+.sfb-review-plan li>div{padding-right:3rem}
+.sfb-review-plan li small{display:block;color:var(--sfb-muted);font-size:.8rem}
+.sfb-review-plan li>span{position:absolute;right:0;top:.48rem;padding:.16rem .4rem;background:#e4f1ed;color:#24594f;border-radius:.4rem;font-size:.78rem}
