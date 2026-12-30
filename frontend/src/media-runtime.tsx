@@ -1,22 +1,38 @@
-import {useEffect,useRef,useState,type RefObject} from 'react';
-import {coachIntent,coachReply,sourceCoachReply,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
+import {useEffect,useRef,useState,useSyncExternalStore,type RefObject} from 'react';
+import {coachIntent,coachReply,sourceCoachReply,sourcePassages,guidedCoachIntent,guidedCoachReply,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
+import {teacherAudio} from './teacher-audio';
+import {TeacherAvatar} from './teacher-avatar';
 
 type SpeechPanelProps={
   sessionId:string;activityId:string;approvedPrompt:string;onTranscript?:(value:string)=>void;
-  sourceMode?:SourceCoachMode;disabled?:boolean;
+  sourceMode?:SourceCoachMode;disabled?:boolean;initialGuided?:boolean;
   onRead:(text:string,pace?:CoachPace)=>void;onStopRead:()=>void;onPauseTeacher:()=>void;onCaptureChange:(active:boolean)=>void
 };
 
+function GuidedTeacher({waiting}:{waiting:boolean}){
+  const cue=useSyncExternalStore(teacherAudio.subscribe,teacherAudio.snapshot);
+  return <div className="guided-reading-teacher" aria-hidden="true"><TeacherAvatar action="show" waiting={waiting} cue={cue}/></div>;
+}
+
 export function SourceCoach(props:SpeechPanelProps & {sourceMode:SourceCoachMode}) {
-  const [open,setOpen]=useState(false);
+  const [open,setOpen]=useState<'help'|'guided'|null>(null);
+  const passages=props.sourceMode==='reading'?sourcePassages(props.approvedPrompt):[];
   return <section className="studio-current" aria-label="原书课堂互动">
-    <button type="button" className="secondary" disabled={props.disabled} aria-expanded={open}
-      onClick={()=>setOpen(value=>!value)}>{open?'收起 Momo 互动':'请 Momo 帮忙'}</button>
-    {open&&<SpeechPanel {...props}/>}
+    <div className="coach-actions source-coach-actions">
+      {!open&&passages.length>1&&<button type="button" disabled={props.disabled} onClick={()=>{
+        props.onPauseTeacher();setOpen('guided');props.onRead(passages[0]);
+      }}>Momo 分句带读</button>}
+      <button type="button" className="secondary" disabled={props.disabled} aria-expanded={open!==null}
+        onClick={()=>setOpen(value=>value?null:'help')}>{open?'收起 Momo 互动':'请 Momo 帮忙'}</button>
+    </div>
+    {open&&<SpeechPanel {...props} initialGuided={open==='guided'}/>}
   </section>;
 }
 
-export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,disabled=false}:SpeechPanelProps) {
+export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,disabled=false,initialGuided=false}:SpeechPanelProps) {
+  const passages=sourceMode==='reading'?sourcePassages(approvedPrompt):[];
+  const [guideIndex,setGuideIndex]=useState<number|null>(()=>initialGuided&&passages.length>1?0:null);
+  const currentPassage=guideIndex===null?null:passages[guideIndex]??null;
   const [speechMode,setSpeechMode]=useState<'local'|'provider'|null>(null);
   const [capabilityLoaded,setCapabilityLoaded]=useState(false);
   const [coach,setCoach]=useState<CoachReply|null>(null);
@@ -176,10 +192,33 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     clearDialogue();setNotice('');onPauseTeacher();
     if(action==='wait')setPaused(true);
     else if(action==='ready')setPaused(false);
-    const reply=sourceMode?sourceCoachReply(action,sourceMode,approvedPrompt):coachReply(action,approvedPrompt);
+    const reply=currentPassage?guidedCoachReply(action,currentPassage):
+      sourceMode?sourceCoachReply(action,sourceMode,approvedPrompt):coachReply(action,approvedPrompt);
     setCoach(reply);
     if(fromText)setUsedAsRequest(true);
     if(reply.speak)onRead(reply.text,reply.pace);
+  }
+  function guideTo(index:number,fromText=false){
+    if(disabled||captureActive.current||document.hidden||sourceMode!=='reading'||passages.length<2)return;
+    clearDialogue();setCoach(null);onPauseTeacher();
+    if(fromText)setUsedAsRequest(true);
+    if(index<0||index>=passages.length){
+      setNotice(index<0?'已经是本页第一句。':'已经是本页最后一句；读完后请选择课堂的继续按钮。');
+      return;
+    }
+    setNotice('');setPaused(false);setGuideIndex(index);onRead(passages[index]);
+  }
+  function wholePage(){
+    if(disabled||captureActive.current||document.hidden)return;
+    clearDialogue();setCoach(null);setPaused(false);setGuideIndex(null);setNotice('');onPauseTeacher();onRead(approvedPrompt);
+  }
+  function respondToText(){
+    const action=currentPassage?guidedCoachIntent(text):coachIntent(text);
+    if(action==='next_passage'||action==='previous_passage'){
+      if(guideIndex!==null)guideTo(guideIndex+(action==='next_passage'?1:-1),true);
+      return;
+    }
+    localCoach(action,true);
   }
   function changeText(value:string){
     clearDialogue();setCoach(null);setUsedAsRequest(false);onStopRead();setText(value);
@@ -190,6 +229,18 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   const quickActions:[CoachAction,string][]=[['repeat','再说一遍'],['slow','慢一点'],['help','帮帮我'],['wait','等一下']];
   return <section className="speaking-coach" aria-label="和 Momo 互动练习">
     <div className="speaking-coach-intro"><strong>和 Momo 说一说</strong><small>{sourceMode?'在当前原页请求帮助。不作答、不计分，不会自动翻页。':'可以让老师重复、慢读或等你准备好。'}</small></div>
+    {sourceMode==='reading'&&passages.length>1&&(currentPassage!==null&&guideIndex!==null?
+      <section className="guided-reading" aria-label="本页分句带读">
+        <div className="guided-reading-head"><GuidedTeacher waiting={capturing||paused}/><div><strong>跟 Momo 读</strong><small>本页 {guideIndex+1} / {passages.length} 句（或短段）</small></div></div>
+        <p lang="en" aria-live="polite">{currentPassage}</p>
+        <div className="coach-actions">
+          <button type="button" className="secondary" disabled={disabled||capturing||guideIndex===0} onClick={()=>guideTo(guideIndex-1)}>上一句</button>
+          <button type="button" disabled={disabled||capturing} onClick={()=>guideTo(guideIndex)}>听这一句</button>
+          <button type="button" disabled={disabled||capturing||guideIndex===passages.length-1} onClick={()=>guideTo(guideIndex+1)}>下一句</button>
+          <button type="button" className="secondary" disabled={disabled||capturing} onClick={wholePage}>整页带读</button>
+        </div>
+        <small>{guideIndex===passages.length-1?'本页最后一句。读完后自己点继续。':'慢慢读，准备好了再点下一句。'}这是当前原页的已核对文字，不自动翻页或计分。</small>
+      </section>:<button type="button" className="secondary" disabled={disabled||capturing} onClick={()=>guideTo(0)}>开始分句带读</button>)}
     <div className="coach-actions">
       {quickActions.map(([action,label])=><button key={action} type="button" className="secondary" disabled={disabled||capturing}
         onClick={()=>localCoach(action)}>{label}</button>)}
@@ -213,8 +264,8 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
       {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
     {!speechMode&&<small>语音服务未启用或未授权，可进行文字练习。</small>}
     <label>{sourceMode?'课堂请求':'练习文字'}<input disabled={disabled||capturing} maxLength={300} value={text} onChange={e=>changeText(e.target.value)}/></label>
-    <button type="button" disabled={disabled||capturing||!text.trim()} onClick={()=>localCoach(coachIntent(text),true)}>让 Momo 回应（本地）</button>
-    <small>核对刚才录到或输入的文字后再让 Momo 回应。只识别明确的课堂请求；不判断发音或答案。</small>
+    <button type="button" disabled={disabled||capturing||!text.trim()} onClick={respondToText}>让 Momo 回应（本地）</button>
+    <small>核对刚才录到或输入的文字后再让 Momo 回应。只识别明确的课堂请求；不判断发音或答案。{currentPassage&&' 分句带读中也可以说 Next sentence 或 Previous sentence。'}</small>
     {!sourceMode&&<><button type="button" onClick={()=>readText()} disabled={capturing||!text.trim()}>本地朗读</button>
     <button type="button" onClick={onStopRead}>停止朗读</button></>}
     {!sourceMode&&capabilityLoaded&&speechMode!=='local'&&dialogue&&<button type="button" disabled={capturing||waiting||!text.trim()} onClick={()=>void askTeacher()}>请求云端老师反馈</button>}

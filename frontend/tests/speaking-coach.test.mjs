@@ -10,7 +10,7 @@ const tmp=mkdtempSync(join(tmpdir(),'momo-coach-'));
 execFileSync(process.execPath,[join(frontend,'node_modules/typescript/bin/tsc'),
   'src/speaking-coach.ts','--target','ES2022','--module','ESNext','--strict','--skipLibCheck','--outDir',tmp],{cwd:frontend});
 writeFileSync(join(tmp,'package.json'),'{"type":"module"}');
-const {coachIntent,coachReply,sourceCoachReply}=await import(pathToFileURL(join(tmp,'speaking-coach.js')).href);
+const {coachIntent,coachReply,sourceCoachReply,sourcePassages,guidedCoachIntent,guidedCoachReply}=await import(pathToFileURL(join(tmp,'speaking-coach.js')).href);
 after(()=>rmSync(tmp,{recursive:true,force:true}));
 test('explicit full English or Chinese requests, not words embedded in lesson answers',()=>{
   for(const [input,intent] of [['Again, please!','repeat'],['Please say it again.','repeat'],['慢一点！','slow'],
@@ -44,4 +44,38 @@ test('original-page assistance reads only visible pupil text on repeat and slow;
     assert.equal(work.pace,action==='slow'?'slow':'normal');
   }
   assert.match(sourceCoachReply('repeat','reading','').text,/Look at this page/);
+});
+
+test('reviewed page passages retain ordered exact source without new material',()=>{
+  assert.deepEqual(sourcePassages('A blue door. A green chair.'),['A blue door.','A green chair.']);
+  assert.deepEqual(sourcePassages('  One short title  '),['One short title']);
+  assert.deepEqual(sourcePassages('   '),[]);
+  const text='Mr. Green has a book. '+('Look at the red and blue animals on the page. '.repeat(21))+'That is all.';
+  const passages=sourcePassages(text);
+  assert.equal(passages.join(' '),text.trim().replace(/\\s+/g,' '));
+  assert.ok(passages.every(x=>x.length<=180));
+  const longSentence='A '+('long word '.repeat(40))+'ends.';
+  assert.equal(sourcePassages(longSentence).join(' '),longSentence);
+  assert.ok(sourcePassages(longSentence).every(x=>x.length<=180));
+});
+test('only an explicit whole guided-reading request navigates within a page',()=>{
+  for(const [input,expected] of [
+    ['Next sentence!','next_passage'],['Please read the next sentence.','next_passage'],
+    ['上一句','previous_passage'],['Previous sentence please','previous_passage'],
+    ['Next page','other'],['Do not read the next sentence','other'],
+    ['I see the next sentence in my book','other'],['Slow down','slow']]){
+    assert.equal(guidedCoachIntent(input),expected,input);
+    if(expected.endsWith('_passage'))assert.equal(coachIntent(input),'other');
+  }
+});
+
+test('guided teacher repeats, slows and restarts the selected passage only',()=>{
+  const passage='A green chair.';
+  for(const action of ['repeat','slow','ready','wait','help','other']){
+    const reply=guidedCoachReply(action,passage);
+    assert.equal(reply.text.includes(passage),['repeat','slow','ready'].includes(action));
+    assert.equal(reply.speak,action!=='wait');
+    assert.equal(reply.pace,action==='slow'?'slow':'normal');
+    assert.ok(!reply.text.includes('A blue door.'));
+  }
 });

@@ -20,10 +20,13 @@ const commands:Record<Exclude<CoachAction,'other'>,ReadonlySet<string>>={
 
 /** Match the whole confirmed input, not keywords in an attempted sentence.
  * Any unmatched or ambiguous content becomes a neutral encouragement. */
-export function coachIntent(value:string):CoachAction{
-  if(value.length>300)return 'other';
-  const text=value.normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'")
+function normalizedRequest(value:string):string{
+  return value.length>300?'':value.normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'")
     .trim().replace(/[.!?。！？]+$/g,'').replace(/[,，]/g,' ').replace(/\s+/g,' ');
+}
+
+export function coachIntent(value:string):CoachAction{
+  const text=normalizedRequest(value);
   for(const key of Object.keys(commands) as Array<Exclude<CoachAction,'other'>>)
     if(commands[key].has(text))return key;
   return 'other';
@@ -63,4 +66,45 @@ export function sourceCoachReply(action:CoachAction,mode:SourceCoachMode,visible
     other:"I'm here to help. You can ask me to repeat, slow down, or wait.",
   };
   return {action,text:text[action],pace:action==='slow'?'slow':'normal',speak:action!=='wait'};
+}
+
+
+/** This is a cursor in the currently visible, approved pupil-page text, not
+ * a lesson transition. No source text is synthesized, removed or reordered.
+ * Use sentence boundaries where available; wrap long sentences at words. */
+export function sourcePassages(page:string):string[]{
+  const text=page.trim().replace(/\s+/g,' ');
+  if(!text)return [];
+  const sentences=typeof Intl.Segmenter==='function'
+    ?Array.from(new Intl.Segmenter('en',{granularity:'sentence'}).segment(text),part=>part.segment.trim())
+    :text.split(/(?<=[.!?。！？])\s+/u);
+  const passages:string[]=[];
+  for(const sentence of sentences){
+    let passage='';
+    for(const word of sentence.split(/\s+/u).filter(Boolean)){
+      if(passage&&passage.length+1+word.length>180){passages.push(passage);passage='';}
+      passage=passage?passage+' '+word:word;
+    }
+    if(passage)passages.push(passage);
+  }
+  return passages;
+}
+
+export type GuidedCoachAction=CoachAction|'next_passage'|'previous_passage';
+const nextPassage=new Set(['next sentence','next sentence please','please read the next sentence','read the next sentence','下一句','请读下一句']);
+const previousPassage=new Set(['previous sentence','previous sentence please','please read the previous sentence','read the previous sentence','上一句','请读上一句']);
+
+/** Only guided pupil reading uses these commands; ordinary speaking and
+ * original-workbook assistance continue to use coachIntent. */
+export function guidedCoachIntent(value:string):GuidedCoachAction{
+  const text=normalizedRequest(value);
+  if(nextPassage.has(text))return 'next_passage';
+  if(previousPassage.has(text))return 'previous_passage';
+  return coachIntent(value);
+}
+
+
+export function guidedCoachReply(action:CoachAction,passage:string):CoachReply{
+  if(action==='ready')return {action,text:"Let's read this part together. "+passage,pace:'normal',speak:true};
+  return sourceCoachReply(action,'reading',passage);
 }

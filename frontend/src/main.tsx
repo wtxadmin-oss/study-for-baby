@@ -526,6 +526,12 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     } catch {if (token === generation.current) void record('camera_unavailable');}
   }
 
+  const sourceCoach=room?.activity&&(room.activity.kind==='reading'||room.activity.kind==='workbook')&&originalPageReady&&!pending.current?
+    <SourceCoach key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
+      sourceMode={room.activity.kind} disabled={busy}
+      approvedPrompt={room.activity.kind==='reading'&&'reader_text' in room.activity&&typeof room.activity.reader_text==='string'?room.activity.reader_text:''}
+      onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>:null;
+
   return <main className="classroom-page">
     <header><span className="class-brand">STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family" onClick={e=>{e.preventDefault();onFamily();}}>家长端</a></nav></header>
     <section className="card class-surface">
@@ -590,6 +596,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
             <div className="actions">{room.activity.pupil_audio.available&&<button disabled={busy||micBusy||!originalPageReady} onClick={workbookAudioPlaying?()=>stopPlayback('paused'):playWorkbookAudio}>{workbookAudioPlaying?'停止学生用书原音':room.activity.pupil_audio.played?'重听学生用书原音':'播放学生用书原音'}</button>}
             {!room.activity.pupil_audio.played&&!room.activity.pupil_audio.skipped&&<button className="secondary" disabled={busy||micBusy} onClick={()=>record('pupil_audio_skip')}>跳过学生用书原音（未验证）</button>}</div>
           </section>}
+          {sourceCoach}
           <button disabled={busy||micBusy||workbookAudioPlaying||!originalPageReady||!!room.activity.pupil_audio&&!room.activity.pupil_audio.played&&!room.activity.pupil_audio.skipped} onClick={()=>record('continue')}>读完这一页，继续</button>
         </>}
         {room.activity?.kind==='workbook'&&!pending.current&&<section className="studio-current" aria-label="原练习册陪伴">
@@ -609,6 +616,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
             <p lang="en">{room.activity.workbook_hint}</p>
             <button className="secondary" disabled={busy||micBusy||workbookAudioPlaying} onClick={()=>{stopPlayback();void teacherAudio.local(room.activity!.workbook_hint!);}}>听 Momo 提示</button>
           </details>}
+          {sourceCoach}
           <div className="actions">
             <button disabled={busy||micBusy||workbookAudioPlaying||!originalPageReady||!!room.activity.workbook_audio&&(!room.activity.workbook_audio.available||!room.activity.workbook_audio.played)} onClick={()=>record('workbook_attempt')}>我尝试了（未评分）</button>
             <button className="secondary" disabled={busy||micBusy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
@@ -621,11 +629,6 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           <p role="status" className="class-feedback">Momo：这一步上次需要练习。慢慢想，先自己试一试，再一起核对。</p>}
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
           <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
-        {room.activity&&(room.activity.kind==='reading'||room.activity.kind==='workbook')&&originalPageReady&&!pending.current&&
-          <SourceCoach key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
-            sourceMode={room.activity.kind} disabled={busy}
-            approvedPrompt={room.activity.kind==='reading'&&'reader_text' in room.activity&&typeof room.activity.reader_text==='string'?room.activity.reader_text:''}
-            onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
           <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id} approvedPrompt={room.activity.prompt??''} disabled={busy}
             onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}

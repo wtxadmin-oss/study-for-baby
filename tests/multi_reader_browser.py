@@ -101,7 +101,7 @@ try:
               window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
               Object.defineProperty(window,'speechSynthesis',{value:{
                 getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},
-                speak(line){window.workbookSpeech.push(line.text);line.onstart?.();setTimeout(()=>line.onend?.(),10);}
+                speak(line){window.workbookSpeech.push(line.text);line.onstart?.();if(window.holdGuideSpeech){window.heldGuidedUtterance=line;}else setTimeout(()=>line.onend?.(),10);}
               }});
             })()""")
             key = ctx.request.post(origin+"/api/studio/families",
@@ -227,6 +227,69 @@ try:
             page.get_by_role("button",name="选择School",exact=True).click()
             expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
             pupil_page=ctx.request.get(room_url+"/reader-page/2").body()
+            original=ctx.request.get(room_url).json()
+            page.evaluate("window.holdGuideSpeech=true")
+            coach_click("Momo 分句带读")
+            guide=page.get_by_role("region",name="本页分句带读")
+            expect(guide.get_by_text("A blue door.",exact=True)).to_be_visible()
+            expect(guide.get_by_text("本页 1 / 2 句（或短段）",exact=True)).to_be_visible()
+            expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+            expect(guide.get_by_role("button",name="上一句")).to_be_disabled()
+            page.wait_for_function("workbookSpeech.at(-1)==='A blue door.'")
+            expect(guide.locator(".guided-reading-teacher .teacher-speak")).to_be_visible()
+            assert guide.bounding_box()["y"] < page.get_by_role("button",name="读完这一页，继续").bounding_box()["y"]
+            if os.getenv("SFB_GUIDED_SCREENSHOT"):
+                guide.screenshot(path=os.environ["SFB_GUIDED_SCREENSHOT"])
+            page.evaluate("window.holdGuideSpeech=false;window.heldGuidedUtterance.onend?.()")
+            assert ctx.request.get(room_url).json()==original
+            coach_click("下一句")
+            expect(guide.get_by_text("A green chair.",exact=True)).to_be_visible()
+            expect(guide.get_by_role("button",name="下一句")).to_be_disabled()
+            page.wait_for_function("workbookSpeech.at(-1)==='A green chair.'")
+            coach_click("慢一点")
+            expect(page.get_by_text("Take it slowly. A green chair.",exact=True)).to_be_visible()
+            page.wait_for_function("workbookSpeech.at(-1)==='Take it slowly. A green chair.'")
+            coach_click("等一下")
+            expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_be_visible()
+            expect(guide.locator(".guided-reading-teacher .teacher-listen")).to_be_visible()
+            coach_click("我准备好了")
+            page.wait_for_function("workbookSpeech.at(-1)===\"Let's read this part together. A green chair.\"")
+            page.get_by_text("用语音或文字请老师帮忙",exact=True).click()
+            request_input=page.get_by_label("课堂请求")
+            request_input.fill("Next sentence")
+            coach_click("让 Momo 回应（本地）")
+            expect(page.get_by_text("已经是本页最后一句；读完后请选择课堂的继续按钮。",exact=True)).to_be_visible()
+            request_input.fill("Next page")
+            coach_click("让 Momo 回应（本地）")
+            expect(guide.get_by_text("A green chair.",exact=True)).to_be_visible()
+            request_input.fill("Previous sentence please")
+            coach_click("让 Momo 回应（本地）")
+            expect(guide.get_by_text("A blue door.",exact=True)).to_be_visible()
+            if source_voice:
+                coach_click("开始本机录音")
+                expect(page.get_by_role("button",name="停止录音",exact=True)).to_be_visible()
+                expect(guide.get_by_role("button",name="下一句")).to_be_disabled()
+                expect(page.get_by_role("button",name="读完这一页，继续")).to_be_disabled()
+                expect(request_input).to_have_value(re.compile(r".+"),timeout=35000)
+                expect(guide.get_by_text("A blue door.",exact=True)).to_be_visible()
+                assert page.evaluate("openMicStreams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+            request_input.fill("Next sentence")
+            coach_click("让 Momo 回应（本地）")
+            expect(guide.get_by_text("A green chair.",exact=True)).to_be_visible()
+            page.wait_for_function("workbookSpeech.at(-1)==='A green chair.'")
+            assert ctx.request.get(room_url).json()==original
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            coach_click("整页带读")
+            expect(guide).to_have_count(0)
+            page.wait_for_function("workbookSpeech.at(-1)==='A blue door. A green chair.'")
+            coach_click("开始分句带读")
+            expect(guide.get_by_text("A blue door.",exact=True)).to_be_visible()
+            coach_click("下一句")
+            page.reload()
+            expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+            expect(page.get_by_role("region",name="本页分句带读")).to_have_count(0)
+            expect(page.get_by_role("button",name="Momo 分句带读")).to_be_visible()
+            assert ctx.request.get(room_url).json()==original
             page.get_by_role("button",name="读完这一页，继续").click()
             expect(page.get_by_text("理解检查第 2 / 3 题",exact=False)).to_be_visible()
             page.get_by_role("button",name="选择Red",exact=True).click()
@@ -237,6 +300,7 @@ try:
             expect(page.get_by_text("理解检查第 3 / 3 题",exact=False)).to_be_visible()
             page.get_by_role("button",name="暂不回答（未验证）",exact=True).click()
             expect(page.get_by_role("img",name="原练习册第 2 页",exact=True)).to_be_visible()
+            expect(page.get_by_role("button",name="Momo 分句带读")).to_have_count(0)
             original=ctx.request.get(room_url).json()
             coach_click("请 Momo 帮忙")
             coach_click("帮帮我")
@@ -320,7 +384,7 @@ try:
             pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")
             assert [s["id"] for s in pending["result"]["draft"]["workflow"]]==[
                 "w-read-1","w-understanding-1","w-read-2","w-understanding-2","w-homework"]
-            print("PASS 390px multiple paired and plain reader authoring, page order and review reset, exact sequential checks, reload, results, separate original workbook, family record.")
+            print("PASS 390px original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice))
             browser.close()
 finally:
     if server:
