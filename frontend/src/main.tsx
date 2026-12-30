@@ -76,6 +76,7 @@ function Takeaways({room}: {room: Classroom}) {
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       {room.caption_course&&workflowEvidence.some(e=>e.result==='media_unavailable'||e.result==='caption_unverified')&&
         <p role="status">本次未完成的{(room.timed_source_kind==="scene"||room.timed_source_kind==="image")?'画面':room.timed_source_kind==="transcript"?'转写':'字幕'}理解题保持未验证，不计答对或答错。可在原素材恢复后重新学习。</p>}
+      {room.reading_check_progress&&<p>本次 {room.reading_check_progress.total} 道理解题：答对 {room.reading_check_progress.correct}，需复习 {room.reading_check_progress.incorrect}，未验证 {room.reading_check_progress.unverified}。</p>}
       {room.workbook_progress&&<p>已尝试 {room.workbook_progress.attempted} / {room.workbook_progress.total} 道原题（未评分）；{room.workbook_progress.unverified} 道未验证。</p>}
       <p>单次表现不代表长期掌握。</p></section>;
   }
@@ -550,9 +551,9 @@ function App({initialRoom=null,onFamily}:{initialRoom?:Classroom|null;onFamily:(
             <button className="secondary" disabled={busy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
           </div>
         </section>}
-        {room.workbook_course&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
+        {(room.workbook_course||room.reading_check_progress)&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
         {!room.caption_source_missing&&room.activity?.kind === 'exercise'&&<p>课后练习 · 根据故事回答</p>}
-        {!room.caption_source_missing&&room.activity?.kind === 'comprehension'&&<p>理解检查 · 想一想刚才读过的内容</p>}
+        {!room.caption_source_missing&&room.activity?.kind === 'comprehension'&&<p>{room.reading_check_progress?.index?'理解检查第 '+room.reading_check_progress.index+' / '+room.reading_check_progress.total+' 题':'理解检查'} · 想一想刚才读过的内容</p>}
         {room.review_guidance?.current_focus&&!pending.current&&!room.caption_source_missing&&
           <p role="status" className="class-feedback">Momo：这一步上次需要练习。慢慢想，先自己试一试，再一起核对。</p>}
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&

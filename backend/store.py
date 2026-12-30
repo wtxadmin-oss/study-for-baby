@@ -274,6 +274,14 @@ class PostgreSQL:
                 "index":workbook_steps.index(row["phase"])+1 if row["phase"] in workbook_steps else None,
                 "attempted":sum(e["stage"] in workbook_steps and e["result"]=="workbook_attempted" for e in evidence),
                 "unverified":sum(e["stage"] in workbook_steps and e["result"]=="workbook_unavailable" for e in evidence)}
+        understanding_progress=None
+        if source and source.get("source_kind")=="private-reader":
+            checks=[step.id for step in draft.workflow or [] if step.kind=="comprehension"]
+            if len(checks)>1:
+                from unit_progress import summarize_unit
+                understanding_progress={
+                    **summarize_unit([{"id":key,"kind":"comprehension"} for key in checks],evidence)["understanding"],
+                    "index":checks.index(row["phase"])+1 if row["phase"] in checks else None}
         review=db.execute("SELECT focus_plan FROM learner_reviews WHERE retake_session_id=%s",(sid,)).fetchone()
         guidance=None
         coaching=None
@@ -306,6 +314,7 @@ class PostgreSQL:
                 **({"review_guidance":guidance} if guidance else {}),
                 **({"review_coaching":coaching} if coaching else {}),
                 **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
+                **({"reading_check_progress":understanding_progress} if understanding_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
                 **({"caption_course":True,"timed_source_kind":"image" if source.get("scene_recipe")=="original-image-v1" else "scene" if source.get("scene_recipe") else "transcript" if source.get("transcript_track") else "caption"} if caption_checks else {}),
                 **({"caption_teaching":caption_teaching} if caption_teaching else {}),

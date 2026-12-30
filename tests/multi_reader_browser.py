@@ -1,0 +1,204 @@
+"""390px real React/FastAPI/PostgreSQL multi-check original-unit acceptance, synthetic PDFs."""
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.request import urlopen
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from playwright.sync_api import sync_playwright, expect
+import uvicorn
+
+if os.getenv("SFB_DISPOSABLE_FAMILY_AUTHORING") != "1":
+    raise SystemExit("Explicit disposable test DB required.")
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root/"backend"))
+for setting in ("STUDY_DRAFT_MODEL_KEY","STUDY_WEB_SEARCH_KEY","STUDY_QWEN_SEARCH_KEY",
+                "STUDY_VOLCENGINE_SPEECH_API_KEY","STUDY_OPEN_LIBRARY_SEARCH","STUDY_TTS_STORAGE"):
+    os.environ.pop(setting, None)
+os.environ["STUDY_WEB_ROOT"] = str(root/"frontend/dist")
+os.environ["STUDY_EDITOR_KEY"] = "synthetic-pair-editor-only"
+from test_private_reading import pdf_bytes
+from store import PostgreSQL
+from main import create_app
+import knowledge_web
+knowledge_web._request = lambda *args, **kwargs: (_ for _ in ()).throw(knowledge_web.KnowledgeWebError("Offline fixture"))
+
+dsn = os.environ["STUDY_TEST_DATABASE_URL"]
+schema = "multi_reader_browser_" + uuid4().hex
+origin = "http://127.0.0.1:18068"
+with psycopg.connect(dsn) as db:
+    db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+server = thread = None
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["STUDY_READING_STORAGE"] = tmp
+        database = PostgreSQL(dsn, schema)
+        database.migrate()
+        server = uvicorn.Server(uvicorn.Config(create_app(database), host="127.0.0.1", port=18068,
+                                               log_level="warning", access_log=False))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(100):
+            try:
+                if urlopen(origin+"/api/health", timeout=1).status == 200:
+                    break
+            except OSError:
+                time.sleep(.1)
+        else:
+            raise RuntimeError("API did not start.")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["SFB_CHROME"], headless=True)
+            ctx = browser.new_context(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True)
+            ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+            ctx.add_init_script("""(() => {
+              window.workbookSpeech=[];
+              window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
+              Object.defineProperty(window,'speechSynthesis',{value:{
+                getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},
+                speak(line){window.workbookSpeech.push(line.text);line.onstart?.();setTimeout(()=>line.onend?.(),10);}
+              }});
+            })()""")
+            key = ctx.request.post(origin+"/api/studio/families",
+                                   headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
+            page = ctx.new_page()
+            page.set_default_timeout(15000)
+            page.goto(origin+"/?mode=family")
+            page.get_by_label("家长凭证").fill(key)
+            page.get_by_role("button",name="家长登录",exact=True).click()
+            expect(page.get_by_role("region",name="家庭教材架")).to_be_visible()
+            base = origin+"/api/family/library"
+            def upload(title, lines):
+                r = ctx.request.post(base+"/readers", multipart={"title":title,"rights":"true",
+                    "file":{"name":"synthetic.pdf","mimeType":"application/pdf","buffer":pdf_bytes(lines)}})
+                assert r.status==201,r.text()
+                return r.json()
+            pupil=upload("Synthetic multi pupil",["Unit 1 Our new school","A blue door. A green chair."])
+            workbook=upload("Synthetic multi workbook",["Unit 1 Our new school","2 Draw a chair."])
+            def component(reader,isbn):
+                return {"reader_id":reader["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
+                        "first_page":1,"last_page":2,"printed_first_page":6,"coverage":"guardian_reviewed_full","confirm_reviewed":True}
+            created=ctx.request.post(base+"/unit-sources",data={"unit_number":1,"unit_title":"Our new school",
+                "pupil_book":component(pupil,"9781009810029"),"activity_book":component(workbook,"9781009810081")})
+            assert created.status==201,created.text()
+            page.reload()
+            page.get_by_label("课程来源").select_option("reader")
+            page.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
+            panel=page.locator('details[aria-label="单元原书与练习册配对"]')
+            panel.get_by_role("button",name="核验固定版本").click()
+            form=panel.get_by_role("form",name="原书与原练习册课堂")
+            expect(form).to_be_visible()
+            form.get_by_label("本次原页学习目标").fill("Read the two classroom pages.")
+            first=form.get_by_role("group",name="学生用书理解检查（家长核对，可计分）",exact=True)
+            def fill_check(group,n,prompt,correct,alternate,evidence):
+                for label,value in [("理解题 PDF 页码",str(n)),("理解题英语问题",prompt),
+                    ("理解题正确选项",correct),("理解题其他选项",alternate),("理解题原页证据",evidence)]:
+                    group.get_by_label(label,exact=True).fill(value)
+            fill_check(first,1,"What place is this?","School","Garden","Our new school")
+            form.get_by_role("button",name="添加理解检查",exact=True).click()
+            second=lambda:form.get_by_role("group",name="学生用书理解检查 2（家长核对，可计分）",exact=True)
+            fill_check(second(),2,"What color is the door?","Blue","Red","blue door")
+            form.get_by_role("button",name="添加理解检查",exact=True).click()
+            form.get_by_role("button",name="移除理解题 3",exact=True).click()
+            expect(second().get_by_label("理解题英语问题")).to_have_value("What color is the door?")
+            form.get_by_role("button",name="添加理解检查",exact=True).click()
+            third=form.get_by_role("group",name="学生用书理解检查 3（家长核对，可计分）",exact=True)
+            fill_check(third,1,"What color is the chair?","Green","Yellow","green chair")
+            for label,value in [("练习册 PDF 页码","2"),("该题印刷页码（如有）","7"),
+                    ("原题编号与短语（从该页复制）","2 Draw a chair."),("Momo 的一条英语提示（家长核对）","Think of its four legs.")]:
+                form.get_by_label(label,exact=True).fill(value)
+            form.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            reviewed=form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")
+            reviewed.check()
+            prepare=form.get_by_role("button",name="准备原书与练习册课堂",exact=True)
+            expect(prepare).to_be_disabled()
+            expect(form.get_by_text("请将题目页码调整为所选范围内的原页顺序。",exact=False)).to_be_visible()
+            assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
+            third.get_by_label("理解题 PDF 页码").fill("2")
+            expect(reviewed).not_to_be_checked()
+            reviewed.check()
+            expect(prepare).to_be_enabled()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            prepare.click()
+            confirm=page.get_by_role("button",name="确认课程",exact=True)
+            expect(confirm).to_be_visible(timeout=20000)
+            page.get_by_text("预览课堂内容",exact=True).click()
+            expect(page.get_by_text("理解检查 · 原书第 1 页",exact=True)).to_be_visible()
+            expect(page.get_by_text("理解检查 · 原书第 2 页",exact=True)).to_have_count(2)
+            expect(page.get_by_text("原练习册第 2 页 · 未评分",exact=True)).to_be_visible()
+            confirm.click()
+            expect(page.get_by_role("button",name="创建孩子的学习档案",exact=True)).to_be_visible()
+            learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic multi-check learner","consent":True}).json()["id"]
+            page.reload()
+            page.get_by_role("button",name="开始上课",exact=True).click()
+            expect(page.get_by_role("img",name="原书第 1 页",exact=True)).to_be_visible()
+            page.get_by_role("button",name="读完这一页，继续").click()
+            expect(page.get_by_text("理解检查第 1 / 3 题",exact=False)).to_be_visible()
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            room_url=origin+"/api/classrooms/"+sid
+            assert ctx.request.get(room_url+"/reader-page/2").status==404
+            page.get_by_role("button",name="选择School",exact=True).click()
+            expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+            pupil_page=ctx.request.get(room_url+"/reader-page/2").body()
+            page.get_by_role("button",name="读完这一页，继续").click()
+            expect(page.get_by_text("理解检查第 2 / 3 题",exact=False)).to_be_visible()
+            page.get_by_role("button",name="选择Red",exact=True).click()
+            expect(page.get_by_text("理解检查第 3 / 3 题",exact=False)).to_be_visible()
+            assert ctx.request.get(room_url+"/reader-review/w-understanding-2").body()==pupil_page
+            assert ctx.request.get(room_url+"/reader-review/w-understanding-3").status==404
+            page.reload()
+            expect(page.get_by_text("理解检查第 3 / 3 题",exact=False)).to_be_visible()
+            page.get_by_role("button",name="暂不回答（未验证）",exact=True).click()
+            expect(page.get_by_role("img",name="原练习册第 2 页",exact=True)).to_be_visible()
+            page.get_by_role("button",name="我尝试了（未评分）").click()
+            expect(page.get_by_text("本次 3 道理解题：答对 1，需复习 1，未验证 1。",exact=True)).to_be_visible()
+            final=ctx.request.get(room_url).json()
+            assert final["phase"]=="done"
+            assert [e["result"] for e in final["evidence"]]==["reading_viewed","comprehension_correct","reading_viewed",
+                "comprehension_other","comprehension_unverified","workbook_attempted"]
+            rows=ctx.request.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"]
+            assert rows[0]["unit_progress"]["understanding"]=={"total":3,"correct":1,"incorrect":1,"unverified":1}
+            assert rows[0]["unit_progress"]["workbook"]["attempted"]==1
+            page.goto(origin+"/?mode=family")
+            page.get_by_role("button",name="学习记录",exact=True).click()
+            card=page.get_by_role("region",name="原书单元学习证据")
+            expect(card).to_have_count(1)
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            # A plain family reader, without a companion workbook, has its
+            # own multi-question form and a distinct final supplemental exercise.
+            page.goto(origin+"/?mode=family")
+            page.get_by_label("课程来源").select_option("reader")
+            section=page.get_by_role("region",name="私有原书完整单元")
+            section.get_by_label("选择已上传原书").select_option(pupil["id"])
+            expect(section.get_by_label("完整单元名称")).to_have_value("Synthetic multi pupil")
+            section.get_by_label("本单元学习目标",exact=True).fill("Read and understand the whole unit.")
+            def fill_plain(group,n,prompt,correct,alternate,evidence):
+                for label,value in [("依据原书页",str(n)),("英语问题",prompt),("正确选项",correct),("其他选项",alternate),
+                                     ("原书证据（复制该页的短语，最多 160 字符）",evidence)]:
+                    group.get_by_label(label,exact=True).fill(value)
+            plain_first=section.get_by_role("group",name="共读中的理解检查（家长审核的补充题）",exact=True)
+            fill_plain(plain_first,1,"What place is this?","School","Garden","Our new school")
+            # Only the plain-reader form's add button; paired form is collapsed.
+            section.get_by_role("button",name="添加理解检查",exact=True).click()
+            plain_second=section.get_by_role("group",name="共读中的理解检查 2（家长审核的补充题）",exact=True)
+            fill_plain(plain_second,2,"What color is the chair?","Green","Yellow","green chair")
+            fill_plain(section.get_by_role("group",name="整单元读完后的练习（家长审核的补充题）",exact=True),
+                       2,"What color is the door?","Blue","Red","blue door")
+            section.get_by_label("我已核对完整单元、页码及题目答案。").check()
+            section.get_by_role("button",name="准备完整原书课堂",exact=True).click()
+            expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=20000)
+            pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")
+            assert [s["id"] for s in pending["result"]["draft"]["workflow"]]==[
+                "w-read-1","w-understanding-1","w-read-2","w-understanding-2","w-homework"]
+            print("PASS 390px multiple paired and plain reader authoring, page order and review reset, exact sequential checks, reload, results, separate original workbook, family record.")
+            browser.close()
+finally:
+    if server:
+        server.should_exit=True
+        thread.join(10)
+    with psycopg.connect(dsn) as db:
+        db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

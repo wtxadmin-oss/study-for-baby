@@ -15,7 +15,7 @@ type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:st
 type Source={transcript_windows?:{start_ms:number;end_ms:number;audio_ms:number}[];scene_recipe?:string;scene_checks?:Record<string,{cue:{index:number;start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
-  request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string}[]};source:Source;voice_ready:number;voice_total:number}};
+  request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string;reader_page?:number|null;review_source_step?:string|null}[]};source:Source;voice_ready:number;voice_total:number}};
 export type FamilyCourseProps={learners:{id:string;label:string}[];learnerId:string;onLearner:(id:string)=>void;
   onCreateLearner:()=>void;onStart:(courseId:string)=>Promise<void>;onStartUnit:(manifestId:string,courseId:string,version:number)=>Promise<void>;onResumeUnit:(manifestId:string,courseId:string,version:number,sessionId:string)=>Promise<void>;onPublished:()=>Promise<void>};
 
@@ -142,7 +142,14 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
         <p>{job.request.source.title} · {job.request.source.edition} · {job.request.source.level}</p>
         <p>{job.request.source.transcript_windows?'只播放已审核的原音选段，再做独立练习':job.request.source.media_sha?'先播放原素材，再做自主补充练习':job.request.source.topic||'自主补充练习'}</p>
         <small>{job.request.mode==='template'?'标准课程模板 · ':''}{job.course_id?'已保存到家庭课程':job.status==='queued'?'正在排队':job.status==='running'?'正在准备课程':job.status==='failed'?'生成未完成':'等待家长确认'}</small>
-        {job.result&&<details open={jobSelection?.id===job.id?true:undefined}><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=><li key={s.id}>{s.prompt}</li>)}</ol>
+        {job.result&&<details open={jobSelection?.id===job.id?true:undefined}><summary>预览课堂内容</summary><ol>{job.result.draft.workflow.map(s=>{
+          const sourcePage=job.result?.draft.workflow.find(step=>step.id===s.review_source_step)?.reader_page;
+          const label=job.request.target!=='private-reading'?null:
+            s.kind==='reading'?'原书第 '+s.reader_page+' 页 · 带读':
+            s.kind==='workbook'?'原练习册第 '+s.reader_page+' 页 · 未评分':
+            sourcePage?(s.kind==='comprehension'?'理解检查':'补充练习')+' · 原书第 '+sourcePage+' 页':null;
+          return <li key={s.id}>{label&&<><small>{label}</small><br/></>}<span>{s.prompt}</span></li>;
+        })}</ol>
           <p>{['private-reading','caption-reading','transcript-reading','scene-reading','image-reading'].includes(job.request.target)?'私有来源使用设备本地语音或屏幕提示，不上传原文或派生题目。':'教师配音：'+job.result.voice_ready+'/'+job.result.voice_total+'，缺失时用设备语音或屏幕提示。'}</p>
           {job.result.source.scene_checks&&<section aria-label="已固定的画面审核依据">
             <h4>本课画面与审核答案（不代表机器识别）</h4>

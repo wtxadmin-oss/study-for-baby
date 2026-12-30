@@ -83,7 +83,9 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                     _no_answer(event)
                     result="workbook_attempted" if event.kind=="workbook_attempt" else "workbook_unavailable"
                 elif (step.kind=="comprehension" and event.kind=="comprehension_skip"
-                      and draft.workflow[-1].kind=="workbook"):
+                      and (draft.workflow[-1].kind=="workbook" or (
+                          any(s.reader_id=="family-pdf" for s in draft.workflow)
+                          and sum(s.kind=="comprehension" for s in draft.workflow)>1))):
                     _no_answer(event)
                     result="comprehension_unverified"
                 elif step.kind=="reading" and pupil_audio_required and event.kind in {"pupil_audio_played","pupil_audio_skip"}:

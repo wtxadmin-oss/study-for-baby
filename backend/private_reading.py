@@ -11,7 +11,7 @@ from fastapi import Depends,File,Form,HTTPException,UploadFile,Response,Request
 from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,model_validator
 
 from authoring_queue import AuthoringQueue
-from curriculum import Draft,validate_course_template
+from curriculum import Draft,validate_course_template,MAX_READER_CHECKS
 from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,native_text,write_revision,read_revision
 
 Title=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=100)]
@@ -31,7 +31,35 @@ class ReviewedQuestion(BaseModel):
             raise ValueError("Answer choices must differ.")
         return self
 
-class UnitBrief(BaseModel):
+def _question_key(question):
+    return " ".join(question.question.split()).casefold()
+
+
+class ReadingChecksBrief(BaseModel):
+    """One legacy question, or an explicitly ordered list of reviewed questions."""
+    model_config=ConfigDict(extra="forbid")
+    understanding:ReviewedQuestion|None=None
+    understanding_checks:list[ReviewedQuestion]|None=Field(default=None,min_length=2,max_length=MAX_READER_CHECKS)
+
+    @model_validator(mode="after")
+    def review_checks(self):
+        if (self.understanding is None)==(self.understanding_checks is None):
+            raise ValueError("Provide one understanding check or an ordered list, not both.")
+        checks=self.selected_checks()
+        if ([q.page for q in checks]!=sorted(q.page for q in checks)
+                or len({_question_key(q) for q in checks})!=len(checks)):
+            raise ValueError("Understanding checks must be distinct and ordered by original page.")
+        return self
+
+    def selected_checks(self):
+        return self.understanding_checks if self.understanding_checks is not None else [self.understanding]
+
+    def omitted_check_fields(self):
+        # Keep the exact old queue payload, including idempotency across upgrades.
+        return {"understanding"} if self.understanding_checks is not None else {"understanding_checks"}
+
+
+class UnitBrief(ReadingChecksBrief):
     model_config=ConfigDict(extra="forbid")
     request_id:UUID
     reader_id:UUID
@@ -39,16 +67,18 @@ class UnitBrief(BaseModel):
     objective:Short
     first_page:int=Field(ge=1,le=MAX_PAGES)
     last_page:int=Field(ge=1,le=MAX_PAGES)
-    understanding:ReviewedQuestion
     homework:ReviewedQuestion
     confirm_reviewed:bool
 
     @model_validator(mode="after")
     def complete(self):
+        checks=self.selected_checks()
+        # Do not invalidate a pre-existing single-question job on upgrade.
+        question_key=_question_key if self.understanding_checks is not None else lambda q:q.question.casefold()
         if (not self.confirm_reviewed or self.first_page>self.last_page
-                or any(not self.first_page<=q.page<=self.last_page for q in (self.understanding,self.homework))
-                or self.understanding.question.casefold()==self.homework.question.casefold()):
-            raise ValueError("Review the complete unit and two distinct source-linked questions.")
+                or any(not self.first_page<=q.page<=self.last_page for q in (*checks,self.homework))
+                or question_key(self.homework) in {question_key(q) for q in checks}):
+            raise ValueError("Review the complete unit and distinct source-linked questions.")
         return self
 
 class ScanRegion(BaseModel):
@@ -94,12 +124,11 @@ class PupilAudio(WorkbookAudio):
     page:int=Field(ge=1,le=MAX_PAGES,strict=True)
 
 
-class PairedUnitBrief(BaseModel):
+class PairedUnitBrief(ReadingChecksBrief):
     model_config=ConfigDict(extra="forbid")
     request_id:UUID
     manifest_id:UUID
     objective:Short
-    understanding:ReviewedQuestion
     workbook:WorkbookExercise|None=None
     workbook_exercises:list[WorkbookExercise]|None=Field(default=None,min_length=2,max_length=12)
     pupil_audio:list[PupilAudio]=Field(default_factory=list,max_length=MAX_PAGES)
@@ -344,7 +373,7 @@ def _check_evidence(pages,questions):
 
 def _unit_text(reader,brief,scan_texts=None):
     pages=_selected_pages(reader,brief.first_page,brief.last_page,scan_texts)
-    _check_evidence(pages,(brief.understanding,brief.homework))
+    _check_evidence(pages,(*brief.selected_checks(),brief.homework))
     return pages
 
 class SuggestionRequest(BaseModel):
@@ -498,7 +527,7 @@ def prepare_private_reader(request:dict):
     if source.get("workbook"):
         brief=PairedUnitBrief.model_validate(request["unit"])
         pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
-        _check_evidence(pages,(brief.understanding,))
+        _check_evidence(pages,brief.selected_checks())
         check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
         title=source["unit_label"]
@@ -514,14 +543,17 @@ def prepare_private_reader(request:dict):
                 "review_source_step":f"w-read-{q.page}",
                 "teacher_action":"listen","teacher_note":("理解检查" if kind=="comprehension" else "补充课后练习")+f" · 原书第 {q.page} 页",
                 "feedback_correct":"That's right!","feedback_other":"Let's look back at the page."}
+    checks=brief.selected_checks()
     workflow=[]
     for n,text in pages.items():
         workflow.append({"id":f"w-read-{n}","kind":"reading","reader_id":"family-pdf","reader_page":n,
             "reader_sha":digest,"reader_text":text,"prompt":"Read the original page with Momo.",
             "teacher_note":("Guardian-reviewed scan transcription. Compare with the original page."
                 if str(n) in (source.get("scan_texts") or {}) else "Read along, then tell me what you understood."),"teacher_action":"show"})
-        if brief.understanding.page==n:
-            workflow.append(question("w-understanding","comprehension",brief.understanding))
+        for index,check in enumerate(checks,1):
+            if check.page==n:
+                step_id="w-understanding" if len(checks)==1 else f"w-understanding-{index}"
+                workflow.append(question(step_id,"comprehension",check,index%2==0))
     if workbook:
         for step_id,exercise in workbook:
             workflow.append({"id":step_id,"kind":"workbook","reader_id":"family-workbook",
@@ -540,7 +572,8 @@ def prepare_private_reader(request:dict):
     # No private uploaded text, prompts or answers are passed to an external provider.
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":"private-reading",
             "mode":"template","voice_ready":0,"voice_total":len(workflow),
-            "checks_kind":("guardian-reviewed reading check; original workbook companion, ungraded"
+            "checks_kind":((("guardian-reviewed reading check" if len(checks)==1 else
+                              "guardian-reviewed ordered reading checks")+"; original workbook companion, ungraded")
                 if workbook else "guardian-reviewed supplemental exercises; not publisher workbook answers")}
 
 def authorized_room_revision(database,room,digest,page,*,role="pupil_book"):
@@ -758,7 +791,8 @@ def install_private_reading(router,database,guardian):
             if brief.pupil_audio:
                 source["pupil_audio"]=[a.model_dump(mode="json") for a in brief.pupil_audio]
                 pin_tracks(db,fid,source,"pupil_audio_pins",pupil_audio_bindings(source))
-        unit=brief.model_dump(mode="json",exclude={"workbook_exercises"} if brief.workbook is not None else {"workbook"})
+        unit=brief.model_dump(mode="json",exclude=brief.omitted_check_fields() |
+            ({"workbook_exercises"} if brief.workbook is not None else {"workbook"}))
         if brief.workbook is not None:
             unit["workbook"]=workbook_dump(brief.workbook)
         else:
@@ -785,4 +819,4 @@ def install_private_reading(router,database,guardian):
         if scan_texts:
             source["scan_texts"]=scan_texts
         return queue.enqueue(brief.request_id,{"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
-            "source":source,"mode":"template","unit":brief.model_dump(mode="json")},fid)
+            "source":source,"mode":"template","unit":brief.model_dump(mode="json",exclude=brief.omitted_check_fields())},fid)

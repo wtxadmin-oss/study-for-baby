@@ -37,6 +37,8 @@ STEPS = {
     "picture": ("demo", "picture", "transfer"),
 }
 TITLE = {"my-toys": "My Toys", "my-colors": "My Colors"}
+MAX_READER_CHECKS = 8
+MAX_PRIVATE_READER_STEPS = 40 + MAX_READER_CHECKS + 12
 
 
 class Option(BaseModel):
@@ -148,7 +150,7 @@ class Draft(BaseModel):
     flow: Flow
     timeout_seconds: int = Field(ge=1, le=60)
     activities: dict[ActivityID, Activity]
-    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=53)
+    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=MAX_PRIVATE_READER_STEPS)
     order: list[Literal["listening", "demo", "picture", "transfer"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="after")
@@ -170,14 +172,29 @@ class Draft(BaseModel):
                 raise ValueError("Ordered distinct workbook activities must follow the private reading unit.")
             if private:
                 pages=[s.reader_page for s in private]
+                checks=[s for s in self.workflow if s.kind=="comprehension"]
+                tail=workbooks or [s for s in self.workflow if s.kind=="exercise"]
                 if ([s.reader_id for s in self.workflow if s.kind=="reading"]!=["family-pdf"]*len(private)
                         or len({s.reader_sha for s in private})!=1
                         or pages!=list(range(pages[0],pages[-1]+1))
-                        or len(self.workflow)!=len(private)+1+(len(workbooks) or 1)
-                        or sum(s.kind=="comprehension" for s in self.workflow)!=1
-                        or self.workflow[-1].kind not in {"exercise","workbook"}
+                        or not 1<=len(checks)<=MAX_READER_CHECKS
+                        or len(tail)!=(len(workbooks) or 1)
+                        or self.workflow[-len(tail):]!=tail
+                        or len(self.workflow)!=len(private)+len(checks)+len(tail)
                         or any(s.on_correct or s.on_other or s.on_skip for s in self.workflow)):
-                    raise ValueError("Private reader must cover its complete ordered unit, one understanding check and final exercise sequence.")
+                    raise ValueError("Private reader must cover its complete ordered unit, reviewed understanding checks and final exercise sequence.")
+                if len(checks)>1:
+                    # All new multi-check questions are bound to the page just
+                    # taught; older single-check releases remain readable.
+                    previous_page=None
+                    for step in self.workflow:
+                        if step.kind=="reading":
+                            previous_page=step.id
+                        elif step.kind=="comprehension" and (not previous_page or step.review_source_step!=previous_page):
+                            raise ValueError("Each understanding check must immediately follow its own original page.")
+                    questions=checks+([] if workbooks else tail)
+                    if len({" ".join(s.prompt.split()).casefold() for s in questions})!=len(questions):
+                        raise ValueError("Private original reading questions must be distinct.")
             elif len(self.workflow)>16:
                 raise ValueError("General workflows are limited to 16 steps.")
             ids = [step.id for step in self.workflow]

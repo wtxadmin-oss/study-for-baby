@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import type {WorkbookRegion} from './api';
+import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck,type ReadingCheckDraft} from './reader-checks';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
 type Component={reader_id:string;series:string;edition:string;level:string;isbn:string;first_page:number;last_page:number;
@@ -104,7 +105,6 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
   </details>;
 }
 
-type ReadingCheck={page:number;question:string;correct:string;alternate:string;evidence:string};
 type AudioRequirement={track_label:string;media_id:string|null};
 type FamilyAudio={id:string;name:string;mime:string;size:number};
 type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean;scan_region?:WorkbookRegion;audio?:AudioRequirement};
@@ -194,7 +194,7 @@ function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:
 function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise<void>}){
   const pupil=detail.manifest.pupil_book,workbook=detail.manifest.activity_book!;
   const [objective,setObjective]=useState('');
-  const [check,setCheck]=useState<ReadingCheck>({page:pupil.first_page,question:'',correct:'',alternate:'',evidence:''});
+  const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(pupil.first_page)]);
   const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [pupilAudio,setPupilAudio]=useState<Record<number,AudioRequirement>>({});
@@ -203,32 +203,39 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     .then(response=>{if(live)setAudioFiles(response.items.filter(file=>file.mime==='audio/wav'||file.mime==='audio/mpeg'));})
     .catch(()=>{});return()=>{live=false;};},[]);
   const [reviewed,setReviewed]=useState(false);
-  function changeCheck(change:Partial<ReadingCheck>){setCheck(v=>({...v,...change}));setReviewed(false);}
+  const checksOrdered=readingChecksInOrder(checks,pupil.first_page,pupil.last_page);
+  function changeCheck(key:string,change:Partial<ReadingCheck>){setChecks(v=>v.map(x=>x.key===key?{...x,...change}:x));setReviewed(false);}
+  function addCheck(){setChecks(v=>v.length<MAX_READING_CHECKS?[...v,newReadingCheck(Math.min(pupil.last_page,Math.max(pupil.first_page,v[v.length-1].page)))]:v);setReviewed(false);}
+  function removeCheck(key:string){setChecks(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
   function changeExercise(key:string,change:Partial<Exercise>){setExercises(v=>v.map(x=>x.key===key?{...x,...change,confirm_reviewed:false}:x));setReviewed(false);}
   function confirmExercise(key:string,value:boolean){setExercises(v=>v.map(x=>x.key===key?{...x,confirm_reviewed:value}:x));setReviewed(false);}
   function addExercise(){setExercises(v=>v.length<12?[...v,newExercise(v[v.length-1].page)]:v);setReviewed(false);}
   function removeExercise(key:string){setExercises(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
   const stripKey=({key,...value}:Exercise)=>value;
   async function prepare(){
-    if(busy)return;setBusy(true);setError('');setNotice('');
+    if(busy||!checksOrdered)return;setBusy(true);setError('');setNotice('');
     try{
       await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
-        objective,understanding:check,...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
+        objective,...readingCheckPayload(checks),...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
       setReviewed(false);setNotice('已加入课程准备队列，确认后才可上课。');await onQueued();
-    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对原页证据与原题短语。多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
+    }catch(e){setError(e instanceof Error&&e.message==='422'?'请核对理解题页码、各自的原页证据和不同问题。原练习册多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':e instanceof Error&&e.message==='409'?'原页版本缺失或变化，请核验固定版本。':'未能准备课堂，请重试。');}finally{setBusy(false);}
   }
   return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
     <h4>准备原书与原练习册课堂</h4>
     <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的原练习册活动（最多 12 道，按原页顺序），不把绘画、手写或操作题改成选择题，不自动评分。</p>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
-    <fieldset className="sfb-form" disabled={busy}><legend>学生用书理解检查（家长核对，可计分）</legend>
-      <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck({page:Number(e.target.value)})}/></label>
+    <p>在学生用书不同原页安排 1–8 道理解检查。问题按原页顺序，答题后继续读完整单元，再进入原练习册。</p>
+    {checks.map((check,index)=><fieldset key={check.key} className="sfb-form" disabled={busy}><legend>{checks.length===1?'学生用书理解检查（家长核对，可计分）':('学生用书理解检查 '+(index+1)+'（家长核对，可计分）')}</legend>
+      <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck(check.key,{page:Number(e.target.value)})}/></label>
       <details><summary>核对学生用书题目依据</summary><img loading="lazy" src={'/api/family/library/readers/'+pupil.reader_id+'/page/'+check.page} alt="理解题原书页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
-      <label>理解题英语问题<input required maxLength={160} value={check.question} onChange={e=>changeCheck({question:e.target.value})}/></label>
-      <label>理解题正确选项<input required maxLength={160} value={check.correct} onChange={e=>changeCheck({correct:e.target.value})}/></label>
-      <label>理解题其他选项<input required maxLength={160} value={check.alternate} onChange={e=>changeCheck({alternate:e.target.value})}/></label>
-      <label>理解题原页证据<textarea required maxLength={160} value={check.evidence} onChange={e=>changeCheck({evidence:e.target.value})}/></label>
-    </fieldset>
+      <label>理解题英语问题<input required maxLength={160} value={check.question} onChange={e=>changeCheck(check.key,{question:e.target.value})}/></label>
+      <label>理解题正确选项<input required maxLength={160} value={check.correct} onChange={e=>changeCheck(check.key,{correct:e.target.value})}/></label>
+      <label>理解题其他选项<input required maxLength={160} value={check.alternate} onChange={e=>changeCheck(check.key,{alternate:e.target.value})}/></label>
+      <label>理解题原页证据<textarea required maxLength={160} value={check.evidence} onChange={e=>changeCheck(check.key,{evidence:e.target.value})}/></label>
+      {checks.length>1&&<button type="button" className="secondary" onClick={()=>removeCheck(check.key)}>移除理解题 {index+1}</button>}
+    </fieldset>)}
+    <button type="button" className="secondary" disabled={busy||checks.length>=MAX_READING_CHECKS} onClick={addCheck}>添加理解检查</button>
+    <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
     <details><summary>学生用书原音（按原页选择，可选）</summary>
       <p>只记录对应书页的真实音轨；未取得的原音标记为未验证，不影响原书带读。音轨需先在「我的素材」上传。</p>
       {Array.from({length:pupil.last_page-pupil.first_page+1},(_,i)=>pupil.first_page+i).map(page=>{
@@ -273,7 +280,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <small>已选择 {exercises.length} / 12 道原题，不代表已覆盖整本练习册。</small>
     <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
     {Object.keys(pupilAudio).length>0&&<small>以上确认亦包括每个学生用书原音与原页的对应关系，或原音未提供。</small>}
-    <button disabled={busy||!reviewed||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
+    <button disabled={busy||!reviewed||!checksOrdered||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
     {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   </form>;
 }

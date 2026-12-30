@@ -88,6 +88,13 @@ try:
             page.get_by_label('想找什么教材？').fill('Power Up 第二版 Level 1 Unit 1');click('找教材')
             expect(page.get_by_role('link',name='学生用书 · Unit 1')).to_be_visible()
             expect(page.get_by_role('link',name='配套练习册 · Unit 1')).to_be_visible()
+            # Hold the real catalog save while the parent manually chooses
+            # a private PDF. A late catalog response must not discard the form.
+            held_catalog=[]
+            def hold_catalog(route):
+                if route.request.method=='POST':held_catalog.append(route)
+                else:route.continue_()
+            page.route(origin+'/api/family/library/textbooks',hold_catalog)
             click('加入我的教材架')
             page.get_by_label('课程来源').select_option('reader')
             section=page.get_by_role('region',name='私有原书完整单元')
@@ -95,7 +102,15 @@ try:
             lines=['The room has a blue chair.','The book is on the table.','The child reads the book.']
             pdf=Path(tmp)/'synthetic.pdf';pdf.write_bytes(scan_pdf_bytes(lines,os.getenv('SFB_TEST_OCR_FONT')) if scan_mode else pdf_bytes(lines))
             section.get_by_label('原书 PDF（最多 8 MB / 40 页）').set_input_files(str(pdf))
-            section.get_by_label('我有权为本家庭使用此文件。').check();click('上传授权原书')
+            section.get_by_label('我有权为本家庭使用此文件。').check()
+            assert len(held_catalog)==1
+            held_catalog[0].continue_()
+            expect(page.get_by_text('已保存到当前家长的教材架。',exact=True)).to_be_visible()
+            expect(page.get_by_label('课程来源')).to_have_value('reader')
+            expect(section.get_by_label('教材名')).to_have_value('Synthetic original')
+            expect(section.get_by_label('我有权为本家庭使用此文件。')).to_be_checked()
+            assert section.get_by_label('原书 PDF（最多 8 MB / 40 页）').evaluate('input=>input.files.length')==1
+            click('上传授权原书')
             expect(section.get_by_label('选择已上传原书')).to_be_visible()
             if scan_mode:
                 section.get_by_text('核对原页与提取文字',exact=True).click()

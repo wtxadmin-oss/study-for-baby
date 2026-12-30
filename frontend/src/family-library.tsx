@@ -125,6 +125,7 @@ function TextbookShelf(props:FamilyCourseProps) {
   const [bookSelection,setBookSelection]=useState<{bookId:string;unit:number|null;nonce:string}|null>(null);
   const [manifestSelection,setManifestSelection]=useState<{id:string;nonce:string}|null>(null);
   const [jobSelection,setJobSelection]=useState<{id:string;nonce:string}|null>(null);
+  const selectionRevision=useRef(0);
   const [roomRefresh,setRoomRefresh]=useState(0);
   const [rooms,setRooms]=useState<{key:string;byManifest:Record<string,UnitRoom[]>;failed:boolean}|null>(null);
   const roomKey=JSON.stringify([props.learnerId,found?.local_units?.map(unit=>unit.manifest_id)??[],roomRefresh]);
@@ -159,9 +160,9 @@ function TextbookShelf(props:FamilyCourseProps) {
     }
   }
   useEffect(()=>{
-    let active=true;
+    let active=true;const revision=selectionRevision.current;
     void familyRequest<{textbooks:SavedTextbook[];search_available:boolean}>('family/library').then(value=>{
-      if(active){setBooks(value.textbooks);setAvailable(value.search_available);setBookSelection(recalledUnit(value.textbooks));}
+      if(active){setBooks(value.textbooks);setAvailable(value.search_available);if(selectionRevision.current===revision)setBookSelection(recalledUnit(value.textbooks));}
     }).catch(error=>{if(active)setFeedback(errorMessage(error));}).finally(()=>{if(active)setLoaded(true);});
     return()=>{active=false;};
   },[]);
@@ -181,18 +182,25 @@ function TextbookShelf(props:FamilyCourseProps) {
     });
   }
   function chooseBook(book:SavedTextbook,unit:number|null){
+    selectionRevision.current++;
     setManifestSelection(null);setJobSelection(null);rememberUnit(book.id,unit);setBookSelection({bookId:book.id,unit,nonce:crypto.randomUUID()});
   }
   function save(book:Candidate){
+    const revision=++selectionRevision.current;
     void act(async()=>{
       const next=await familyRequest<SavedTextbook>('family/library/textbooks','POST',{receipt:book.receipt});
       setBooks(previous=>[next,...previous.filter(item=>item.id!==next.id)]);
-      chooseBook(next,book.requested_unit??null);
+      // Saving a catalog record should not replace a newer manual authoring choice.
+      if(selectionRevision.current===revision)chooseBook(next,book.requested_unit??null);
       setFeedback('已保存到当前家长的教材架。');
     });
   }
   function prepareManifest(id:string){
+    selectionRevision.current++;
     setBookSelection(null);setJobSelection(null);rememberUnit('',null);setManifestSelection({id,nonce:crypto.randomUUID()});
+  }
+  function manualSelection(){
+    selectionRevision.current++;rememberUnit('',null);
   }
   function openReader(){
     setQuery('I like to read!');
@@ -295,7 +303,7 @@ function TextbookShelf(props:FamilyCourseProps) {
         </article>;
       })}</div>
     </section>
-    <FamilyCourseAuthoring books={books} bookSelection={bookSelection} manifestSelection={manifestSelection} jobSelection={jobSelection} onManualSelection={()=>rememberUnit('',null)} {...props} onPublished={published}/>
+    <FamilyCourseAuthoring books={books} bookSelection={bookSelection} manifestSelection={manifestSelection} jobSelection={jobSelection} onManualSelection={manualSelection} {...props} onPublished={published}/>
   </section>;
 }
 

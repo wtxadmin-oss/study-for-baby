@@ -1,15 +1,15 @@
 import {useEffect,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitSources} from './unit-sources';
+import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck as Question,type ReadingCheckDraft} from './reader-checks';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
-type Question={page:number;question:string;correct:string;alternate:string;evidence:string};
 const emptyQuestion=(page:number):Question=>({page,question:'',correct:'',alternate:'',evidence:''});
 const root='family/library/readers';
 
-function ReviewQuestion({label,value,change,max,disabled}:{label:string;value:Question;change:(value:Question)=>void;max:number;disabled:boolean}){
+function ReviewQuestion({label,value,change,min=1,max,disabled}:{label:string;value:Question;change:(value:Question)=>void;min?:number;max:number;disabled:boolean}){
   return <fieldset className="sfb-form" disabled={disabled}><legend>{label}（家长审核的补充题）</legend>
-    <label>依据原书页<input type="number" min={1} max={max} value={value.page} required onChange={e=>change({...value,page:Number(e.target.value)})}/></label>
+    <label>依据原书页<input type="number" min={min} max={max} value={value.page} required onChange={e=>change({...value,page:Number(e.target.value)})}/></label>
     <label>英语问题<input maxLength={160} required value={value.question} onChange={e=>change({...value,question:e.target.value})}/></label>
     <label>正确选项<input maxLength={160} required value={value.correct} onChange={e=>change({...value,correct:e.target.value})}/></label>
     <label>其他选项<input maxLength={160} required value={value.alternate} onChange={e=>change({...value,alternate:e.target.value})}/></label>
@@ -20,7 +20,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [readers,setReaders]=useState<Reader[]>([]),[selected,setSelected]=useState('');
   const [file,setFile]=useState<File|null>(null),[title,setTitle]=useState(''),[rights,setRights]=useState(false);
   const [unit,setUnit]=useState(''),[objective,setObjective]=useState(''),[first,setFirst]=useState(1),[last,setLast]=useState(1);
-  const [understanding,setUnderstanding]=useState<Question>(emptyQuestion(1)),[homework,setHomework]=useState<Question>(emptyQuestion(1));
+  const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(1)]),[homework,setHomework]=useState<Question>(emptyQuestion(1));
   const [reviewed,setReviewed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[sharing,setSharing]=useState(false);
   const [dailySuggestions,setDailySuggestions]=useState(3);
@@ -30,6 +30,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [scanDraft,setScanDraft]=useState(''),[scanReviewed,setScanReviewed]=useState(false);
   const [ocrAvailable,setOcrAvailable]=useState(false);
   const reader=readers.find(x=>x.id===selected);
+  const checksOrdered=readingChecksInOrder(checks,first,last);
   async function load(){const value=await familyRequest<{items:Reader[]}>(root);setReaders(value.items);setSelected(old=>value.items.some(x=>x.id===old)?old:value.items[0]?.id||'');}
   useEffect(()=>{void load().catch(()=>setError('暂时无法读取原书列表。'));
     void familyRequest<{available:boolean;scope:'local'|'hosted'|null;daily_limit:number}>(root+'/suggestion-capability')
@@ -38,7 +39,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   },[]);
   useEffect(()=>{if(reader){
     setFirst(1);setLast(reader.page_count);setPreview(1);setUnit(reader.title);setReviewed(false);
-    setUnderstanding(emptyQuestion(1));setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionNotice('');
+    setChecks([newReadingCheck(1)]);setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionNotice('');
   }},[reader?.id]);
   useEffect(()=>{setSharing(false);setReviewed(false);setSuggestionNotice('');},[first,last]);
   useEffect(()=>{setExcerpt('');setTextOrigin(null);setScanDraft('');setScanReviewed(false);if(!reader)return;let live=true;
@@ -50,7 +51,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   },[reader?.id,preview]);
   async function run(fn:()=>Promise<void>){if(busy)return;setBusy(true);setError('');
     try{await fn();}catch(e){const code=e instanceof Error?e.message:'';
-      setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和两道不同的题目。扫描页须逐页校对，超长页面暂不支持共读。':
+      setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和不同的题目（理解题按原页顺序）。扫描页须逐页校对，超长页面暂不支持共读。':
                code==='413'?'PDF 最大 8 MB。':code==='429'?'家庭资料、课程或每日 AI 建议数量已达上限，或有建议请求正在处理。':
                code==='409'?'原书版本文件缺失或损坏，请恢复相同原件。':
                code==='503'?'当前环境的 AI 建议或本地 OCR 未启用，可继续手动准备。':
@@ -96,9 +97,9 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
           })}>保存校对文字</button>
         </section>}
       </details>
-      <form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
+      <form className="sfb-form" onSubmit={e=>{e.preventDefault();if(!checksOrdered)return;void run(async()=>{
         await familyRequest('family/reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),reader_id:reader.id,title:unit,
-          objective,first_page:first,last_page:last,understanding,homework,confirm_reviewed:reviewed});
+          objective,first_page:first,last_page:last,...readingCheckPayload(checks),homework,confirm_reviewed:reviewed});
         setReviewed(false);await onQueued();
       })}}>
         <span className="sfb-kicker">02 · 定义单元</span>
@@ -116,17 +117,24 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
               const data=await familyRequest<{suggestion:{objective:string;understanding:Question;homework:Question};source_sha256:string;first_page:number;last_page:number;requires_review:boolean}>(
                 root+'/'+reader.id+'/suggestions','POST',{first_page:first,last_page:last,consent:true,scope:suggestionScope});
               if(data.source_sha256!==reader.sha256||data.first_page!==first||data.last_page!==last||!data.requires_review)throw new Error('409');
-              setObjective(data.suggestion.objective);setUnderstanding(data.suggestion.understanding);setHomework(data.suggestion.homework);
-              setSuggestionNotice('建议已填入表单，还未创建课程。请逐条对照原页，修改或确认题目与答案后再提交。');
+              setObjective(data.suggestion.objective);setChecks(old=>old.map((check,i)=>i===0?{key:check.key,...data.suggestion.understanding}:check));setHomework(data.suggestion.homework);
+              setSuggestionNotice('建议已填入第一道理解题和课后练习，保留其他手工理解题；还未创建课程。请逐条核对原页与答案后再提交。');
             })}>AI 建议，核对后提交</button>
           </>:<small>当前环境未开启适用的私有原书 AI 建议；以下学习目标与题目可完整手工准备。</small>}
           {suggestionNotice&&<p role="status">{suggestionNotice}</p>}
         </fieldset>
         <span className="sfb-kicker">03 · 核对理解与练习</span>
-        <ReviewQuestion label="共读中的理解检查" value={understanding} change={value=>{setUnderstanding(value);setReviewed(false);}} max={reader.page_count} disabled={busy}/>
-        <ReviewQuestion label="整单元读完后的练习" value={homework} change={value=>{setHomework(value);setReviewed(false);}} max={reader.page_count} disabled={busy}/>
+        <p>可在完整单元的不同原页安排 1–8 道理解检查。同一页可有不同问题，按填写顺序依次进行；所有原页带读完毕后再做补充练习。</p>
+        {checks.map((check,index)=><div key={check.key} className="sfb-form">
+          <ReviewQuestion label={checks.length===1?'共读中的理解检查':'共读中的理解检查 '+(index+1)} value={check}
+            change={value=>{setChecks(old=>old.map(item=>item.key===check.key?{...item,...value}:item));setReviewed(false);}} min={first} max={last} disabled={busy}/>
+          {checks.length>1&&<button type="button" className="secondary" disabled={busy} onClick={()=>{setChecks(old=>old.filter(item=>item.key!==check.key));setReviewed(false);}}>移除理解题 {index+1}</button>}
+        </div>)}
+        <button type="button" className="secondary" disabled={busy||checks.length>=MAX_READING_CHECKS} onClick={()=>{setChecks(old=>[...old,newReadingCheck(Math.min(last,Math.max(first,old[old.length-1].page)))]);setReviewed(false);}}>添加理解检查</button>
+        <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
+        <ReviewQuestion label="整单元读完后的练习" value={homework} change={value=>{setHomework(value);setReviewed(false);}} min={first} max={last} disabled={busy}/>
         <label className="sfb-check"><input type="checkbox" required checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我已核对完整单元、页码及题目答案。</label>
-        <button disabled={busy||!reviewed}>准备完整原书课堂</button>
+        <button disabled={busy||!reviewed||!checksOrdered}>准备完整原书课堂</button>
       </form>
     </>}
     {error&&<p className="sfb-alert" role="status">{error}</p>}
