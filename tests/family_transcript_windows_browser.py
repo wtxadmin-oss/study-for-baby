@@ -106,6 +106,72 @@ try:
                 group.get_by_label("英语问题").fill(q)
                 group.get_by_label("正确选项（必须在该语音转写中）").fill(answer)
                 group.get_by_label("其他选项（不在该语音转写中）").fill(alternate)
+            if os.getenv("SFB_TRANSCRIPT_DRAFT_BROWSER")=="1":
+                # First device saves an unfinished edit and loses its committed response.
+                first.get_by_label("听原音校对后的文字").fill("This is a ball")
+                first.get_by_label("英语问题").fill("Temporary question")
+                first.get_by_label("正确选项（必须在该语音转写中）").fill("")
+                save=panel.get_by_role("button",name="保存转写备课草稿")
+                paths=[]
+                def lose(route):
+                    if route.request.method=="PUT":
+                        response=route.fetch();assert response.status==200,response.text()
+                        paths.append(route.request.url);assert "proof" not in response.json();route.abort()
+                    else:route.continue_()
+                pattern="**/transcript-drafts/0/0-5000_95000-100000"
+                page.route(pattern,lose);save.click()
+                expect(panel.get_by_text("保存结果暂未确认",exact=False)).to_be_visible()
+                page.unroute(pattern,lose);save.click()
+                expect(panel.get_by_text("已保存转写草稿版本 1")).to_be_visible()
+                expect(panel.get_by_label("从已保存的原音选段继续")).to_have_value("0:0-5000_95000-100000")
+                # Independent browser can discover the exact saved selection,
+                # without typing windows or persisting a signed receipt.
+                peer=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+                peer.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+                pp=peer.new_page();pp.goto(origin+"/?mode=family")
+                pp.get_by_label("家长凭证").fill(key);pp.get_by_role("button",name="家长登录").click()
+                pp.get_by_role("button",name="我的教材").click();pp.get_by_label("课程来源").select_option("media")
+                pp_panel=pp.get_by_role("region",name="按本地转写编课")
+                pp_panel.get_by_role("button",name="检查本地转写能力与音轨").click()
+                pp_panel.get_by_label("从已保存的原音选段继续").select_option("0:0-5000_95000-100000")
+                pp_first=pp_panel.get_by_role("group",name="理解检查（审核转写依据）")
+                expect(pp_first).to_have_count(0)
+                transcribe=pp_panel.get_by_role("button",name="本地转写多个原音选段")
+                # Corrupt only the presented digest, not actual signed source.
+                def mismatch(route):
+                    response=route.fetch();assert response.status==200
+                    data=response.json();data["track_sha"]="c"*64
+                    route.fulfill(response=response,json=data)
+                pp.route("**/combine-transcriptions",mismatch);transcribe.click()
+                expect(pp_panel.get_by_text("不会套用旧校对和答案",exact=False)).to_be_visible(timeout=120000)
+                expect(pp_first).to_have_count(0)
+                pp.unroute("**/combine-transcriptions",mismatch);transcribe.click()
+                expect(pp_first.get_by_label("英语问题")).to_have_value("Temporary question",timeout=120000)
+                expect(pp_first.get_by_label("听原音校对后的文字")).to_have_value("This is a ball")
+                expect(pp_first.get_by_label("正确选项（必须在该语音转写中）")).to_have_value("")
+                expect(pp_panel.get_by_role("button",name="准备转写共学课堂")).to_be_disabled()
+                pp_first.get_by_label("英语问题").fill("What is this?")
+                pp_first.get_by_label("正确选项（必须在该语音转写中）").fill("ball")
+                pp_first.get_by_label("其他选项（不在该语音转写中）").fill("tree")
+                pp_panel.get_by_role("button",name="保存转写备课草稿").click()
+                expect(pp_panel.get_by_text("已保存转写草稿版本 2")).to_be_visible()
+                peer.close()
+                first.get_by_label("英语问题").fill("Stale edit")
+                save.click();expect(panel.get_by_text("草稿或原音凭证已变化",exact=False)).to_be_visible()
+                expect(first.get_by_label("英语问题")).to_have_value("Stale edit")
+                reload=panel.get_by_role("button",name="读取最新转写草稿")
+                page.once("dialog",lambda d:d.dismiss());reload.click()
+                expect(first.get_by_label("英语问题")).to_have_value("Stale edit")
+                page.once("dialog",lambda d:d.accept());reload.click()
+                expect(panel.get_by_text("已保存转写草稿版本 2")).to_be_visible();expect(first).to_have_count(0)
+                panel.get_by_role("button",name="本地转写多个原音选段").click()
+                expect(first.get_by_label("英语问题")).to_have_value("What is this?",timeout=120000)
+                expect(first.get_by_label("正确选项（必须在该语音转写中）")).to_have_value("ball")
+                expect(panel.get_by_role("button",name="准备转写共学课堂")).to_be_disabled()
+                assert ctx.request.get(paths[0]).json()["revision"]==2
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+                page.screenshot(path=os.environ["SFB_TRANSCRIPT_DRAFT_SCREENSHOT"],full_page=True)
+                print("PASS draft lost save, cross-device selected windows, changed digest blocked, corrections restored, conflict and explicit review")
             prepare=panel.get_by_role("button",name="准备转写共学课堂")
             expect(prepare).to_be_disabled()
             approval=panel.get_by_label("我有权使用该素材",exact=False)
@@ -115,9 +181,36 @@ try:
             scope=page.get_by_role("region",name="已固定的原音选段")
             expect(scope).to_contain_text("0.000–5.000 秒")
             expect(scope).to_contain_text("95.000–100.000 秒")
+            if os.getenv("SFB_TRANSCRIPT_DRAFT_BROWSER")=="1":
+                expect(page.get_by_role("region",name="已固定的转写校对记录")).to_contain_text("家长已校对")
+            held=[]
+            if os.getenv("SFB_STALE_FAMILY_LOAD")=="1":
+                # Publish refresh reads the old empty learner list before
+                # its courses request. Release that response AFTER creation.
+                def hold_first_refresh(route):
+                    if route.request.method=="GET" and not held:
+                        response=route.fetch();assert response.ok
+                        held.append((route,response))
+                    else:route.continue_()
+                page.route("**/api/family/courses",hold_first_refresh)
             click("确认课程")
-            click("创建孩子的学习档案");page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic learner")
+            click("创建孩子的学习档案")
+            if os.getenv("SFB_STALE_FAMILY_LOAD")=="1":
+                for _ in range(100):
+                    if held:break
+                    page.wait_for_timeout(25)
+                assert held,"publication refresh did not reach held request"
+            page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic learner")
             page.get_by_label("我同意保留此档案的课堂事件和复习记录。").check();click("保存新档案")
+            expect(page.get_by_role('button',name='Synthetic learner',exact=True)).to_be_visible()
+            if held:
+                with page.expect_response(lambda r:r.url.endswith("/api/family/courses")):
+                    held[0][0].fulfill(response=held[0][1])
+                page.unroute("**/api/family/courses",hold_first_refresh)
+                # Wait until the held publication load has had a browser turn.
+                page.wait_for_timeout(250)
+                expect(page.get_by_role('button',name='Synthetic learner',exact=True)).to_be_visible(timeout=3000)
+                print("PASS stale publication response cannot erase newly created learner")
             click("我的教材");click("开始上课")
             player=page.get_by_role("region",name="多原音选段共学")
             expect(player).to_be_visible()

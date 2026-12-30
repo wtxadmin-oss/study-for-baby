@@ -6,7 +6,8 @@ type Track={index:number;codec:string;language:string;supported:boolean};
 type Cue={index:number;start_ms:number;end_ms:number;text:string};
 import {captionPacket,fromDraft,type Question} from './caption-draft';
 import {CaptionDraftActions,useCaptionDraft} from './caption-draft-controller';
-type Window={start_ms:number;end_ms:number};
+import {selectionKey,parseSelection,parseLocators,transcriptPacket,type Window,type DraftLocator,type TranscriptReceipt} from './transcript-draft';
+import {TranscriptDraftActions,useTranscriptDraft} from './transcript-draft-controller';
 type Captions={track:Track;track_sha:string;media_sha:string;duration_ms:number;caption_covered_ms:number;cues:Cue[];suggestions:Question[];receipt?:string|null;transcript_status?:string;audio_ms?:number;selected_window?:Window;selected_windows?:Window[]};
 const span=(cue:Cue)=>`${(cue.start_ms/1000).toFixed(3)}–${(cue.end_ms/1000).toFixed(3)} 秒`;
 const empty=(index=-1):Question=>({cue_index:index,question:'',correct:'',alternate:''});
@@ -40,6 +41,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
   const label=transcript?'语音转写':'字幕';
   const [capable,setCapable]=useState<boolean|null>(null);
   const [tracks,setTracks]=useState<Track[]|null>(null);
+  const [savedLocators,setSavedLocators]=useState<DraftLocator[]>([]);
   const [trackIndex,setTrackIndex]=useState('');
   const [duration,setDuration]=useState(0);
   const [windowed,setWindowed]=useState(false);
@@ -70,7 +72,15 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
   const root='family/library/media/'+encodeURIComponent(id);
   const preparation=useSourcePreparation(sourcePreparationKey(mode,id),onQueued,()=>setReviewed(false));
   const draft=useCaptionDraft(id,trackIndex,!transcript,captions,captionPacket(understanding,homework,additional,teaching),clear,()=>setReviewed(false));
-  const busy=working||preparation.busy||draft.busy;
+  const selection=transcript?(windowed?(multi?multiValid?selectionKey(ordered):null:windowValid?selectionKey([{start_ms:startMs,end_ms:endMs}]):null):'full'):null;
+  const audioDraft=useTranscriptDraft(id,trackIndex,selection,transcript?captions:null,
+    transcriptPacket(captionPacket(understanding,homework,additional,teaching),corrections),clear,()=>setReviewed(false));
+  useEffect(()=>{
+    if(!transcript||!trackIndex||selection===null||!audioDraft.revision||!audioDraft.updatedAt)return;
+    const locator={track:Number(trackIndex),selection,revision:audioDraft.revision,updated_at:audioDraft.updatedAt};
+    setSavedLocators(old=>[locator,...old.filter(d=>d.track!==locator.track||d.selection!==locator.selection)]);
+  },[transcript,trackIndex,selection,audioDraft.revision,audioDraft.updatedAt]);
+  const busy=working||preparation.busy||draft.busy||audioDraft.busy;
   const running=useRef(false);
   async function run(work:()=>Promise<void>){
     if(busy||running.current)return;
@@ -82,7 +92,26 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     }finally{running.current=false;setBusy(false);}
   }
   function clear(){setCaptions(null);setUnderstanding(empty());setHomework(empty());setAdditional([]);setTeaching([]);setTeachingChoice("-1");setCorrections({});setReviewed(false);}
-  function leaveDraft(){return transcript||!draft.dirty||window.confirm('尚有未保存的字幕编辑。确定离开当前轨道？');}
+  function leaveDraft(){return !(transcript?audioDraft.dirty:draft.dirty)||window.confirm('尚有未保存的编辑。确定离开当前原素材选段？');}
+  function selectSaved(value:string){
+    const locator=savedLocators.find(d=>d.track+':'+d.selection===value);
+    if(!locator||!leaveDraft())return;
+    const segments=parseSelection(locator.selection);
+    if(!segments)return;
+    clear();setTrackIndex(String(locator.track));setWindowed(segments.length>0);setMulti(segments.length>1);
+    setFrom(segments.length?String(segments[0].start_ms/1000):'0');
+    setTo(segments.length?String(segments[0].end_ms/1000):String(Math.min(90000,duration)/1000));
+    setMoreWindows(segments.length>1?segments.slice(1).map(w=>({from:String(w.start_ms/1000),to:String(w.end_ms/1000)})):[{from:'',to:''}]);
+  }
+  function acceptTranscript(receipt:TranscriptReceipt,result:Captions){
+    if(!audioDraft.accept(receipt,result))return;
+    if(!captions&&receipt.draft){
+      setUnderstanding(fromDraft(receipt.draft.understanding));setHomework(fromDraft(receipt.draft.homework));
+      setAdditional(receipt.draft.additional_checks.map(fromDraft));setTeaching(receipt.draft.additional_teaching_cues);
+      setCorrections(Object.fromEntries(receipt.draft.corrections.map(c=>[c.cue_index,c.text])));
+    }
+    setCaptions(result);setStatus('');
+  }
   function choose(index:number,set:(q:Question)=>void){
     set(transcript&&corrections[index]!==undefined?empty(index):captions?.suggestions.find(q=>q.cue_index===index)||empty(index));
     setTeaching(old=>old.filter(i=>i!==index));setTeachingChoice("-1");setReviewed(false);
@@ -125,7 +154,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
     <p>{transcript?'仅在个人机器上调用已配置的离线英语语音模型，短素材可完整转写，长素材可选择最多 90 秒的原始时间段；时间戳和文字均需家长听原音核对，不分析画面。':'提取视频自带的文字字幕，选择真实时间段带读并审核题目。不是自动听写或画面理解，无需模型账户。'}</p>
     <button type="button" className="secondary" disabled={busy} onClick={()=>void run(async()=>{
       if(!leaveDraft())return;
-      clear();setTrackIndex('');
+      clear();setTrackIndex('');setSavedLocators([]);
       if(transcript){
         const capability=await familyRequest<{available:boolean}>('family/library/transcription-capability');
         setCapable(capability.available);
@@ -135,6 +164,10 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
       const total=Math.floor(data.duration_seconds*1000);
       setDuration(total);setWindowed(total>90000);setMulti(false);setMoreWindows([{from:'',to:''}]);setFrom('0');setTo(String(Math.min(90000,total)/1000));
       setTracks(transcript?data.audio_tracks.map(t=>({...t,supported:true})):data.caption_tracks);
+      if(transcript){
+        try{setSavedLocators(parseLocators(await familyRequest<unknown>(root+'/transcript-drafts')));}
+        catch{setStatus('暂时无法读取已保存的选段列表，可选择原音轨和时间后重试。');}
+      }
     })}>{transcript?'检查本地转写能力与音轨':'检查文字字幕轨'}</button>
     {transcript&&capable===false&&<p role="status">尚未配置离线语音模型，无法进行本地语音转写；不会自动调用外部服务。</p>}
     {tracks&&tracks.length===0&&<p role="status">{transcript?'没有可用音轨，无法转写；不能据此判断画面内容。':'没有内嵌字幕轨，暂不能从这个视频生成字幕依据；不是已理解视频内容。'}</p>}
@@ -143,23 +176,27 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
         <option value="">请选择</option>{tracks.map(track=><option key={track.index} value={track.index} disabled={!track.supported}>{track.language} · {track.codec} · 轨 {track.index}{track.supported?'':'（不支持文字提取）'}</option>)}</select></label>
       {transcript&&<>
         <p>原素材时长 {(duration/1000).toFixed(3)} 秒。</p>
+        {!!savedLocators.length&&<label>从已保存的原音选段继续<select disabled={busy} value={savedLocators.some(d=>String(d.track)===trackIndex&&d.selection===selection)?trackIndex+':'+selection:''} onChange={e=>selectSaved(e.target.value)}>
+          <option value="">选择已保存草稿</option>{savedLocators.map(d=><option key={d.track+':'+d.selection} value={d.track+':'+d.selection} disabled={!tracks.some(t=>t.index===d.track)}>
+            轨 {d.track} · {d.selection==='full'?'完整短音频':parseSelection(d.selection)?.map(windowLabel).join('；')} · V{d.revision}
+          </option>)}</select></label>}
         {duration<=90000&&<label className="sfb-check"><input type="checkbox" checked={windowed} disabled={busy}
-          onChange={e=>{setWindowed(e.target.checked);setMulti(false);clear();}}/>仅转写指定选段</label>}
+          onChange={e=>{if(leaveDraft()){setWindowed(e.target.checked);setMulti(false);clear();}}}/>仅转写指定选段</label>}
         {windowed&&<fieldset className="sfb-form"><legend>选择原素材时间段（最长 90 秒）</legend>
-          <label>开始时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={from} disabled={busy} onChange={e=>{setFrom(e.target.value);clear();}}/></label>
-          <label>结束时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={to} disabled={busy} onChange={e=>{setTo(e.target.value);clear();}}/></label>
+          <label>开始时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={from} disabled={busy} onChange={e=>{if(leaveDraft()){setFrom(e.target.value);clear();}}}/></label>
+          <label>结束时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={to} disabled={busy} onChange={e=>{if(leaveDraft()){setTo(e.target.value);clear();}}}/></label>
           <p>{windowValid?`所选 ${((endMs-startMs)/1000).toFixed(3)} 秒，其他时段不转写、不纳入本课。`:'请输入素材范围内 0.1–90 秒的时间段。'}</p>
           <label className="sfb-check"><input type="checkbox" checked={multi} disabled={busy}
-            onChange={e=>{setMulti(e.target.checked);clear();}}/>选择多个不连续原音选段</label>
+            onChange={e=>{if(leaveDraft()){setMulti(e.target.checked);clear();}}}/>选择多个不连续原音选段</label>
           {multi&&<div className="sfb-form"><p>最多三段，每段 0.1–90 秒，总计最多 180 秒；未选时段完全不转写。</p>
             {moreWindows.map((w,i)=><fieldset className="sfb-form" key={i}><legend>额外原音选段 {i+2}</legend>
               <label>开始时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={w.from} disabled={busy}
-                onChange={e=>{setMoreWindows(old=>old.map((v,j)=>i===j?{...v,from:e.target.value}:v));clear();}}/></label>
+                onChange={e=>{if(leaveDraft()){setMoreWindows(old=>old.map((v,j)=>i===j?{...v,from:e.target.value}:v));clear();}}}/></label>
               <label>结束时间（秒）<input type="number" min="0" max={duration/1000} step="0.001" value={w.to} disabled={busy}
-                onChange={e=>{setMoreWindows(old=>old.map((v,j)=>i===j?{...v,to:e.target.value}:v));clear();}}/></label>
-              {i>0&&<button type="button" className="secondary" disabled={busy} onClick={()=>{setMoreWindows(old=>old.filter((_,j)=>i!==j));clear();}}>移除选段</button>}
+                onChange={e=>{if(leaveDraft()){setMoreWindows(old=>old.map((v,j)=>i===j?{...v,to:e.target.value}:v));clear();}}}/></label>
+              {i>0&&<button type="button" className="secondary" disabled={busy} onClick={()=>{if(leaveDraft()){setMoreWindows(old=>old.filter((_,j)=>i!==j));clear();}}}>移除选段</button>}
             </fieldset>)}
-            {moreWindows.length<2&&<button type="button" className="secondary" disabled={busy} onClick={()=>{setMoreWindows(old=>[...old,{from:'',to:''}]);clear();}}>添加原音选段</button>}
+            {moreWindows.length<2&&<button type="button" className="secondary" disabled={busy} onClick={()=>{if(leaveDraft()){setMoreWindows(old=>[...old,{from:'',to:''}]);clear();}}}>添加原音选段</button>}
             <p>{multiValid?'各选段不重叠，按原音时间顺序学习。':'请选择不重叠、在素材范围内且总长不超过 180 秒的选段。'}</p>
           </div>}
           {!captions&&!multi&&(mime.startsWith('audio/')?<audio key={id+'-preview'} src={'/api/'+root+'/content'} controls preload="metadata" aria-label="预听选段原音频" style={{width:'100%'}}/>:
@@ -167,8 +204,11 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
         </fieldset>}
       </>}
       {!transcript&&trackIndex&&!captions&&<CaptionDraftActions draft={draft} disabled={working||preparation.busy}/>}
+      {transcript&&trackIndex&&selection!==null&&!captions&&<TranscriptDraftActions draft={audioDraft} disabled={working||preparation.busy}/>}
       <button type="button" disabled={busy||!trackIndex||(!transcript&&draft.blocked)||(transcript&&windowed&&!(multi?multiValid:windowValid))} onClick={()=>void run(async()=>{
-        if(transcript)clear();else setReviewed(false);
+        setReviewed(false);
+        const original=transcript?await audioDraft.read():null;
+        if(transcript&&!original)return;
         if(transcript&&windowed&&multi){
           const receipts:string[]=[];
           for(const [i,w] of ordered.entries()){
@@ -178,7 +218,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
             receipts.push(result.receipt);
           }
           const result=await familyRequest<Captions>(root+'/combine-transcriptions','POST',{confirm:true,receipts});
-          setCaptions(result);setStatus('');
+          if(original)acceptTranscript(original,result);
         }else{
           const result=await familyRequest<Captions>(root+(transcript?'/transcriptions':'/captions'),'POST',{confirm:true,track:Number(trackIndex),...(transcript&&windowed?{start_ms:startMs,end_ms:endMs}:{})});
           if(!transcript){
@@ -189,7 +229,7 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
               setAdditional(receipt.draft.additional_checks.map(fromDraft));setTeaching(receipt.draft.additional_teaching_cues);
             }
           }
-          setCaptions(result);
+          if(transcript&&original)acceptTranscript(original,result);else setCaptions(result);
         }
       })}>{transcript?(windowed?(multi?'本地转写多个原音选段':'本地转写所选原音片段'):'本地转写完整短音频'):'提取完整字幕轨'}</button>
     </>}
@@ -230,8 +270,9 @@ export function CaptionLesson({id,mime,onQueued,mode='caption'}:{id:string;mime:
         </article>)}
       </details>
       {!transcript&&<CaptionDraftActions draft={draft} disabled={working||preparation.busy}/>}
+      {transcript&&selection!==null&&<TranscriptDraftActions draft={audioDraft} disabled={working||preparation.busy}/>}
       <label className="sfb-check"><input type="checkbox" checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>{additional.length||teaching.length?(transcript?'我有权使用该素材，已逐段听原音核对所有所选转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已逐段核对全部所选字幕、原视频时间和题目答案。'):(transcript?'我有权使用该素材，已听原音核对两段转写、时间和答案；校对后的文字用于编课。':'我有权使用该素材，已核对字幕时间、原视频和两道题的答案。')}</label>
-      <button type="button" disabled={!valid||busy||(!transcript&&draft.blocked)} onClick={()=>void run(async()=>{
+      <button type="button" disabled={!valid||busy||(transcript?audioDraft.blocked:draft.blocked)} onClick={()=>void run(async()=>{
         setReviewed(false);
         await preparation.submit(root+(transcript?'/transcript-authoring-jobs':'/caption-authoring-jobs'),{
           ...(transcript?{receipt:captions.receipt,corrections:[...used,...teaching].filter(i=>corrections[i]!==undefined).map(i=>({cue_index:i,text:corrections[i]}))}:{media_sha:captions.media_sha,track:captions.track.index,track_sha:captions.track_sha}),

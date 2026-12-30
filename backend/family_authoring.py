@@ -207,6 +207,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     install_visual_drafts(router,database,guardian)
     from caption_drafts import install_caption_drafts
     install_caption_drafts(router,database,guardian)
+    from transcript_drafts import install_transcript_drafts
+    install_transcript_drafts(router,database,guardian)
 
     @router.get("/courses")
     def courses(fid: UUID=Depends(guardian)):

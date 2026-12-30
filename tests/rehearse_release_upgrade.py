@@ -185,7 +185,7 @@ def seed(code,name,assets,state_path,bundle):
             return {p:digest(client.get(p).content) for p in paths}
         files={**fingerprints(retake),**fingerprints(interrupted),media_url:digest(wav),visual_url:digest(image.getvalue())}
         if caption:files[caption_url]=digest(caption_bytes)
-        state={"caption_id":caption["id"] if caption else None,"key":key,"other_key":other_key,"learner":learner,"review_id":due,
+        state={"media_id":media["id"],"caption_id":caption["id"] if caption else None,"key":key,"other_key":other_key,"learner":learner,"review_id":due,
                "retake":retake,"retake_event":retake_event,"interrupted":interrupted,
                "interrupted_event":interrupted_event,"page_hashes":files,"reader_sha":reader["sha256"],"reader_id":reader["id"],
                "visual_id":visual["id"],"visual_sha":digest(image.getvalue()),
@@ -275,6 +275,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
             assert conn.execute("SELECT count(*) AS n FROM family_reader_drafts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM family_visual_drafts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM family_caption_drafts").fetchone()["n"]==0
+            assert conn.execute("SELECT count(*) AS n FROM family_transcript_drafts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learner_reviews WHERE focus_plan IS NOT NULL").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learners WHERE local_speech_consent").fetchone()["n"]==0
     with TestClient(create_app(db)) as client, TestClient(create_app(db)) as other:
@@ -315,6 +316,9 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
                 "draft":{"kind":"image","reviews":[{**empty,"description":"Migrated image draft"},empty]}}))
             assert visual_saved["revision"]==1 and json_ok(client.get(visual_url))==visual_saved
             assert other.get(visual_url).status_code==404
+            audio_draft=FAMILY+"/library/media/"+state["media_id"]+"/transcript-drafts/0/full"
+            assert json_ok(client.get(audio_draft))["revision"]==0
+            assert other.get(audio_draft).status_code==404
             if state.get("caption_id"):
                 caption_root=FAMILY+"/library/media/"+state["caption_id"]
                 draft_url=caption_root+"/caption-drafts/1"

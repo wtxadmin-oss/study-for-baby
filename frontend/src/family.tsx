@@ -104,9 +104,13 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
   const recoveredRoom=recoveredMatches.length===1?recoveredMatches[0]:null;
   const learner=learners?.find(x=>x.id===selected);
   const data=progress?.id===selected?progress?.data:undefined;
+  const loadGeneration=useRef(0);
   async function load(){
+    const generation=++loadGeneration.current;
     const rows=await familyRequest<{learners:Learner[];private_speech_available?:boolean}>('family/learners');
     const available=await familyRequest<Catalog[]>('family/courses');
+    // Older publication refreshes must not replace a newly created learner.
+    if(generation!==loadGeneration.current)return;
     setLearners(rows.learners);setPrivateSpeechAvailable(rows.private_speech_available===true);setCourses(available);
     setSelected(current=>rows.learners.some(x=>x.id===current)?current:rows.learners[0]?.id||'');
     setCourse(current=>available.some(x=>x.course_id===current)?current:available[0]?.course_id||'');
@@ -208,7 +212,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
   return <main className="sfb-family">
     <header className="sfb-family-head"><div><span>STUDY FOR BABY</span><h1>家长管理端</h1><p>查看学习记录，安排下一次练习。</p></div>
       <nav><a href="?">儿童课堂</a>{learners!==null&&<button className="secondary" disabled={busy||roomOpening} onClick={()=>void run(async()=>{
-        await familyRequest('family/login','DELETE');setLearners(null);setSelected('');setProgress(null);setPracticeRecovery(null);setAdding(false);setActiveTab('textbooks');
+        ++loadGeneration.current;await familyRequest('family/login','DELETE');++loadGeneration.current;setLearners(null);setSelected('');setProgress(null);setPracticeRecovery(null);setAdding(false);setActiveTab('textbooks');
       })}>退出家长端</button>}</nav></header>
     {status&&<p className="sfb-alert" role="status">{status}</p>}
     {learners===null?<section className="sfb-panel sfb-login"><h2>登录家长端</h2><p>使用教研工作台签发的专用家长凭证。它与教研密钥不同。</p>

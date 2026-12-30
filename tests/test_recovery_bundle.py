@@ -441,6 +441,30 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     import shutil
     scene_room=None
     caption_draft_url=None
+    transcript_draft_url=None
+    from family_transcript import configuration
+    if os.getenv("SFB_REAL_WINDOW_ASR")=="1" and configuration():
+        from test_transcript_windows import original_windows
+        transcript_file=original_windows(tmp_path)
+        transcript_bytes=transcript_file.read_bytes()
+        transcript_upload=owner.post(family+"/library/media",files={"file":(transcript_file.name,transcript_bytes,"audio/wav")})
+        assert transcript_upload.status_code==201,transcript_upload.text
+        transcript_id=transcript_upload.json()["id"]
+        transcript_root=family+"/library/media/"+transcript_id
+        transcript_request={"confirm":True,"track":0,"start_ms":0,"end_ms":5000}
+        extracted=owner.post(transcript_root+"/transcriptions",json=transcript_request)
+        assert extracted.status_code==200,extracted.text
+        transcript=extracted.json();assert transcript["receipt"]
+        transcript_draft_url=transcript_root+"/transcript-drafts/0/0-5000"
+        empty_transcript={"cue_index":None,"question":"","correct":"","alternate":""}
+        saved=owner.put(transcript_draft_url,json={"source_sha256":transcript["media_sha"],"track_sha":transcript["track_sha"],
+            "proof":transcript["receipt"],"expected_revision":0,"draft":{"understanding":{**empty_transcript,"cue_index":0},
+                "homework":empty_transcript,"additional_checks":[],"additional_teaching_cues":[],
+                "corrections":[{"cue_index":0,"text":"Unfinished edit."}]}})
+        assert saved.status_code==200,saved.text
+        saved_transcript_draft=saved.json()
+        assert "proof" not in saved_transcript_draft and "receipt" not in saved_transcript_draft
+        transcript_path=source/"family-media"/owner_id.hex/transcript_id.replace("-","")
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         from test_family_caption import caption_fixture
         caption_file=caption_fixture(tmp_path)
@@ -608,6 +632,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         with pytest.raises(RecoveryError,match="private caption draft original revision"):
             snapshot(source,bundle,source_pg,REVISION,quiesced=True)
         caption_path.write_bytes(caption_bytes)
+    if transcript_draft_url:
+        transcript_path.write_bytes(transcript_bytes[:-1]+bytes([transcript_bytes[-1]^1]))
+        with pytest.raises(RecoveryError,match="private transcript draft original revision"):
+            snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+        transcript_path.write_bytes(transcript_bytes)
     from secrets import token_urlsafe,token_hex
     opening={"course_id":"my-toys","invitation":token_urlsafe(32),"opening_proof":token_hex(32)}
     db.create_invitation("my-toys",opening["invitation"])
@@ -710,6 +739,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         if caption_draft_url:
             assert recovered.get(caption_draft_url).json()==saved_caption_draft
             assert recovered.post(caption_root+"/captions",json={"confirm":True,"track":1}).json()==captions
+        if transcript_draft_url:
+            assert recovered.get(transcript_draft_url).json()==saved_transcript_draft
+            replay=recovered.post(transcript_root+"/transcriptions",json=transcript_request).json()
+            assert replay["track_sha"]==transcript["track_sha"] and replay["media_sha"]==transcript["media_sha"]
         if scene_room:
             assert recovered.get(scene_draft_url).json()==saved_scene_draft
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
@@ -725,6 +758,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(visual_draft_url).status_code==404
         if caption_draft_url:
             assert recovered.get(caption_draft_url).status_code==404
+        if transcript_draft_url:
+            assert recovered.get(transcript_draft_url).status_code==404
         if scene_room:
             assert recovered.get(scene_draft_url).status_code==404
         assert recovered.get(voice_url).status_code==404

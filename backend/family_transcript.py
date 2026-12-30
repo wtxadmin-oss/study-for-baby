@@ -456,7 +456,7 @@ def install_family_transcripts(router,database,guardian):
             receipt=issue_receipt({"family_id":str(fid),"media_id":str(asset_id),"media_sha":digest,
                                   "expires_at":int(time.time())+RECEIPT_SECONDS,"draft":draft},config[2])
         response.headers["Cache-Control"]="private, no-store"
-        return {**draft,"receipt":receipt,"suggestions":[q for c in draft["cues"] if (q:=suggest(c,"transcript")) is not None]}
+        return {**draft,"media_sha":digest,"receipt":receipt,"suggestions":[q for c in draft["cues"] if (q:=suggest(c,"transcript")) is not None]}
 
     @router.post("/library/media/{asset_id}/combine-transcriptions")
     def combine(asset_id:UUID,body:CombineWindowsRequest,response:Response,fid:UUID=Depends(guardian)):
@@ -471,7 +471,7 @@ def install_family_transcripts(router,database,guardian):
         receipt=issue_receipt({"family_id":str(fid),"media_id":str(asset_id),"media_sha":digest,
             "expires_at":min(r["expires_at"] for r in signed),"draft":draft},config[2])
         response.headers["Cache-Control"]="private, no-store"
-        return {**draft,"receipt":receipt,"suggestions":[q for c in draft["cues"] if (q:=suggest(c,"transcript")) is not None]}
+        return {**draft,"media_sha":digest,"receipt":receipt,"suggestions":[q for c in draft["cues"] if (q:=suggest(c,"transcript")) is not None]}
 
     @router.post("/library/media/{asset_id}/transcription-segment")
     def preview_segment(asset_id:UUID,body:SegmentPreviewRequest,fid:UUID=Depends(guardian)):
