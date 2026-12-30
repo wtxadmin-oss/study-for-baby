@@ -98,7 +98,7 @@ def checked_media(family_id, row, expected_sha=None, *, distinguish_missing=Fals
 
 def install_classroom_media(app,database,cookie_name):
     @app.get("/api/classrooms/{sid}/source-media")
-    def classroom_media(sid:UUID,request:Request):
+    def classroom_media(sid:UUID,request:Request,step_id:str|None=None):
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
         activity=room.get("activity") or {}
         if activity.get("kind")!="media":
@@ -106,10 +106,18 @@ def install_classroom_media(app,database,cookie_name):
         with database.transaction() as db:
             owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
                 JOIN classrooms c USING(course_id,version) JOIN learners l ON l.id=c.learner_id
-                WHERE c.session_id=%s AND l.family_id=f.family_id""",(sid,)).fetchone()
+                WHERE c.session_id=%s AND l.family_id=f.family_id AND c.phase=%s
+                AND c.expires_at>now() FOR SHARE OF c""",(sid,room["phase"])).fetchone()
             if not owner:
                 raise HTTPException(404,"Media not available for this classroom.")
             source=owner["source_snapshot"]
+            if source.get("source_kind")=="private-reader" and source.get("reader_owner")==str(owner["family_id"]):
+                if step_id!=activity["id"]:
+                    raise HTTPException(404,"No companion in the requested activity.")
+                from unit_media import checked_companion
+                path,mime=checked_companion(db,source,activity["id"],activity["media_sha"],activity["media_kind"],activity["prompt"])
+                return FileResponse(path,media_type=mime,content_disposition_type="inline",
+                                    headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
             if source.get("transcript_windows"):
                 raise HTTPException(404,"Only reviewed original audio segments are available for this lesson.")
             if (source.get("source_kind")!="private-media" or source.get("media_sha")!=activity.get("media_sha")
@@ -364,12 +372,25 @@ def install_family_media(router,database,guardian,pilot=False):
             if moved and not committed:
                 path.unlink(missing_ok=True)
 
-    @router.get("/library/media/{asset_id}/content")
-    def content(asset_id: UUID,fid: UUID=Depends(guardian)):
+    @router.get("/library/media/{asset_id}/revision")
+    def media_revision(asset_id: UUID,response: Response,fid: UUID=Depends(guardian)):
         with database.transaction() as db:
-            row=db.execute("SELECT name,mime,size FROM family_media WHERE id=%s AND family_id=%s",(asset_id,fid)).fetchone()
-        if not row:
-            raise HTTPException(404,"Media not found.")
+            row=db.execute(f"SELECT {COLUMNS} FROM family_media WHERE id=%s AND family_id=%s FOR KEY SHARE",
+                           (asset_id,fid)).fetchone()
+            if not row:
+                raise HTTPException(404,"Media not found.")
+            _,checksum=checked_media(fid,row)
+        response.headers["Cache-Control"]="private, no-store"
+        return {"id":row["id"],"sha256":checksum,"mime":row["mime"]}
+
+    @router.get("/library/media/{asset_id}/content")
+    def content(asset_id: UUID,sha256: str|None=None,fid: UUID=Depends(guardian)):
+        with database.transaction() as db:
+            row=db.execute("SELECT id,name,mime,size FROM family_media WHERE id=%s AND family_id=%s",(asset_id,fid)).fetchone()
+            if not row:
+                raise HTTPException(404,"Media not found.")
+            if sha256 is not None:
+                checked_media(fid,row,sha256)
         path=object_path(fid,asset_id)
         if not path.is_file() or path.stat().st_size!=row["size"]:
             raise HTTPException(404,"Media file unavailable.")

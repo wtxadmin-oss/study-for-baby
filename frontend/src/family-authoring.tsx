@@ -13,7 +13,7 @@ export type UnitObjective={index:number;unit_number?:number|null;topic:string;go
 type Book={id:string;title:string;edition:string;level:string;study_topics?:string[];unit_objectives?:UnitObjective[]};
 type TranscriptReview={original:{text:string;start_ms:number;end_ms:number};reviewed:{text:string};status:'guardian_confirmed'|'guardian_corrected'};
 type WorkbookSourceExercise={label:string;audio?:{track_label:string;media_id:string|null}};
-type Source={transcript_windows?:{start_ms:number;end_ms:number;audio_ms:number}[];scene_recipe?:string;scene_checks?:Record<string,{cue:{index:number;start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
+type Source={unit_media_pins?:Record<string,{page:number;label:string;sha256:string;mime:string}>;transcript_windows?:{start_ms:number;end_ms:number;audio_ms:number}[];scene_recipe?:string;scene_checks?:Record<string,{cue:{index:number;start_ms:number;text:string;frame_sha:string};question:{question:string;correct:string;alternate:string}}>;extra_teaching_cues?:{index:number;start_ms:number;end_ms:number;text:string}[];pupil_audio?:{page:number;track_label:string;media_id:string|null}[];pupil_audio_pins?:Record<string,{sha256:string;track_label:string}>;workbook?:WorkbookSourceExercise&{exercises?:WorkbookSourceExercise[]};workbook_audio_pins?:Record<string,{sha256:string;track_label:string}>;transcript_review_audit?:Record<string,TranscriptReview>;caption_track?:{index:number;language:string};media_sha?:string;title:string;edition:string;level:string;topic:string|null;source_url:string|null;source_kind:string;curriculum_reference?:{url:string;note:string}};
 type Media={id:string;name:string;mime:string};
 type Job={id:string;status:'queued'|'running'|'succeeded'|'failed';attempt:number;course_id:string|null;
   request:{source:Source;target:Target;mode?:'ai'|'template'};result?:{draft:{title:string;workflow:{id:string;kind:string;prompt:string;reader_page?:number|null;review_source_step?:string|null}[]};source:Source;voice_ready:number;voice_total:number}};
@@ -199,6 +199,10 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
               <p>模型原稿：<span lang="en">{review.original.text}</span></p>
               <p>课堂使用：<span lang="en">{review.reviewed.text}</span></p>
             </div>)}</section>}
+          {job.result.source.unit_media_pins&&<section aria-label="家庭补充素材来源">
+            <h4>家庭补充素材（不计分）</h4>
+            {Object.entries(job.result.source.unit_media_pins).map(([step,pin])=><p key={step}>PDF 第 {pin.page} 页之后 · {pin.label} · 固定版本 {pin.sha256.slice(0,12)}</p>)}
+          </section>}
           {!!job.result.source.pupil_audio?.length&&<section aria-label="学生用书原音来源">
             {job.result.source.pupil_audio.map(a=><p key={a.page}>学生用书第 {a.page} 页 · {a.track_label} · {job.result!.source.pupil_audio_pins?.['w-read-'+a.page]?'原音固定 SHA-256 '+job.result!.source.pupil_audio_pins['w-read-'+a.page].sha256.slice(0,12):'原音未提供（未验证，保留阅读）'}</p>)}
           </section>}

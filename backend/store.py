@@ -237,6 +237,8 @@ class PostgreSQL:
                     if not (source.get("scene_recipe") or source.get("transcript_windows")) or PostgreSQL._caption_source_available(db,source):
                         caption_review=check["cue"]
 
+        if activity.get("kind")=="media" and any(step.reader_id=="family-pdf" for step in draft.workflow or []):
+            activity["unit_companion"]=True
         if activity.get("kind")=="reading" and source and source.get("pupil_audio"):
             from private_reading import pupil_audio_binding,checked_pupil_audio
             audio=pupil_audio_binding(source,activity["id"])
@@ -476,6 +478,14 @@ class PostgreSQL:
             phase, result = transition(draft,row["phase"],event,allow_legacy=row["definition"] is None,
                 caption_media_required=caption_media_required,caption_source_missing=caption_source_missing,
                 workbook_audio_required=audio_required,pupil_audio_required=bool(pupil_audio))
+            if step and step.kind=="media" and result=="media_viewed" and any(
+                    item.reader_id=="family-pdf" for item in draft.workflow or []):
+                from unit_media import checked_companion
+                try:
+                    checked_companion(db,source or {},step.id,step.media_sha,step.media_kind,step.prompt)
+                except (HTTPException,KeyError,ValueError,TypeError):
+                    # Optional companion does not invalidate original reading or workbook.
+                    result="media_unavailable"
             if caption_media_required and result=="media_viewed":
                 if source.get("scene_recipe"):
                     from family_scenes import scene_source_available

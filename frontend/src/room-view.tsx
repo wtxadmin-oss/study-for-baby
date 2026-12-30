@@ -152,8 +152,18 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
   const allScenesReady=!visual||cues.every(c=>seenScenes.includes(c.index));
   const clip=room.transcript_window;
   const clipStart=(clip?.start_ms??0)/1000,clipEnd=(clip?.end_ms??0)/1000;
-  const source='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-media?retry='+attempt;
+  const companion=room.activity?.unit_companion===true;
+  const source='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-media?retry='+attempt+
+    (companion?'&step_id='+encodeURIComponent(room.phase):'');
   const kind=room.activity?.media_kind;
+  const companionPrompt=companion?room.activity?.prompt:null;
+  const narrated=useRef(false);
+  useEffect(()=>{
+    if(!companionPrompt||narrated.current||busy||document.hidden||!['ready','complete'].includes(state)
+      ||player.current&&!player.current.paused)return;
+    narrated.current=true;
+    onReadCaption(companionPrompt);
+  },[companionPrompt,state,busy,onReadCaption]);
   useEffect(()=>{
     const media=player.current;
     const pause=()=>media?.pause();
@@ -216,8 +226,13 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
     onTimeUpdate:position,onSeeked:position,
     onLoadedMetadata:loaded,style:{width:'100%',maxHeight:'55vh'},'aria-label':'家庭原素材'};
   return <section aria-label="原素材共学" className="studio-current">
-    <h2>和 Momo 看原素材</h2>
-    <p>先看或听家长选好的内容，之后再做对应的补充练习。素材不会发给模型。</p>
+    <h2>{companion?'和 Momo 看补充素材':'和 Momo 看原素材'}</h2>
+    <p>{companion?'这是家长选的补充图片或视频，不是教材原页；看完或跳过都能继续原书课堂。':'先看或听家长选好的内容，之后再做对应的补充练习。素材不会发给模型。'}</p>
+    {companionPrompt&&<div>
+      <p lang="en" className="prompt">{companionPrompt}</p>
+      <button type="button" className="secondary" disabled={busy||state==='loading'||state==='failed'}
+        onClick={()=>{player.current?.pause();narrated.current=true;onReadCaption(companionPrompt);}}>听 Momo 说</button>
+    </div>}
     {clip&&<p role="status">本课只学习原素材 {clipStart.toFixed(3)}–{clipEnd.toFixed(3)} 秒选段，未转写其余内容。</p>}
     {kind==='video'?<video key={attempt} ref={node=>{player.current=node;}} {...props} playsInline/>:
       kind==='audio'?<audio key={attempt} ref={node=>{player.current=node;}} {...props}/>:
@@ -253,9 +268,9 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
     {state==='ready'&&<p>{clip?'播放到选段结束后再继续。':'播放到结束后再继续。'}</p>}
     {state==='failed'&&<div role="alert">原素材暂不可用，可重试或跳过，不会记录为已观看。{room.caption_course&&(visual?' 本次画面理解题将保持未验证。':transcript?' 本次语音转写理解题将保持未验证。':' 本次字幕理解题将保持未验证。')}
       <button type="button" className="secondary" onClick={()=>{onStopPlayback();setMediaTime(0);setSeenScenes([]);setSceneIndex(0);setState('loading');setAttempt(n=>n+1);}}>重试加载原素材</button></div>}
-    {state==='complete'&&<p role="status">{clip?'所选原素材片段已播放到结束。':'原素材已显示或播放到结束。'}还不能判断是否理解。</p>}
-    <div className="actions"><button disabled={busy||state!=='complete'||!allScenesReady} onClick={()=>{player.current?.pause();onContinue();}}>看完了，继续练习</button>
-      <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>{room.caption_course?(visual?'结束本次课堂（画面未验证）':transcript?'结束本次课堂（转写未验证）':'结束本次课堂（字幕未验证）'):'跳过原素材（未验证）'}</button></div>
+    {state==='complete'&&<p role="status">{companion?'补充素材已显示或播放到结束。':clip?'所选原素材片段已播放到结束。':'原素材已显示或播放到结束。'}还不能判断是否理解。</p>}
+    <div className="actions"><button disabled={busy||state!=='complete'||!allScenesReady} onClick={()=>{player.current?.pause();onContinue();}}>{companion?'看完了，继续原书课堂':'看完了，继续练习'}</button>
+      <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>{room.caption_course?(visual?'结束本次课堂（画面未验证）':transcript?'结束本次课堂（转写未验证）':'结束本次课堂（字幕未验证）'):companion?'跳过补充素材，继续课堂':'跳过原素材（未验证）'}</button></div>
   </section>;
 }
 

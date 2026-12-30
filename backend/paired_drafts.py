@@ -14,6 +14,7 @@ from curriculum import MAX_READER_CHECKS
 from family_unit_sources import _digest
 from private_reading import ScanRegion
 from reader_storage import MAX_PAGES
+from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection
 
 
 Text = Annotated[str, StringConstraints(max_length=160, strict=True)]
@@ -57,6 +58,7 @@ class PairedDraft(BaseModel):
     checks: list[DraftCheck] = Field(min_length=1, max_length=MAX_READER_CHECKS)
     exercises: list[DraftExercise] = Field(min_length=1, max_length=12)
     pupil_audio: list[DraftPupilAudio] = Field(default_factory=list, max_length=MAX_PAGES)
+    unit_media: list[UnitMedia] = Field(default_factory=list, max_length=MAX_COMPANIONS)
 
 
 class SaveDraft(BaseModel):
@@ -86,6 +88,8 @@ def validate_draft(db, fid, draft, manifest):
         or len({x.page for x in draft.pupil_audio}) != len(draft.pupil_audio)
     ):
         raise HTTPException(422, "Draft page outside reviewed source scope.")
+    if draft.unit_media:
+        pin_selection(db,fid,draft.unit_media,pupil["first_page"],pupil["last_page"])
     audio = [*draft.pupil_audio, *(x.audio for x in draft.exercises if x.audio)]
     media_ids = {x.media_id for x in audio if x.media_id is not None}
     if media_ids:
@@ -130,10 +134,14 @@ def install_paired_drafts(router, database, guardian):
             saved = read_saved(db, manifest_id)
             current = response(manifest, saved)
             revision = current["revision"]
-            payload = body.draft.model_dump(mode="json")
+            payload = body.draft.model_dump(mode="json",exclude={"unit_media"} if not body.draft.unit_media else set())
             # Same-content save, including retry of a committed request whose
             # response was lost, is idempotent. Never overwrite newer content.
             if saved and saved["draft"] == payload and body.expected_revision in (revision, revision-1):
+                if body.draft.unit_media:
+                    # A lost success response is not proof those bytes still exist.
+                    pupil=manifest["manifest"]["pupil_book"]
+                    pin_selection(db,fid,body.draft.unit_media,pupil["first_page"],pupil["last_page"])
                 return current
             if body.expected_revision != revision or revision >= 2147483646:
                 raise HTTPException(409, "Draft changed in another session. Read the latest draft.")

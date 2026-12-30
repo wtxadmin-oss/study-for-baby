@@ -39,6 +39,7 @@ STEPS = {
 TITLE = {"my-toys": "My Toys", "my-colors": "My Colors"}
 MAX_READER_CHECKS = 8
 MAX_PRIVATE_READER_STEPS = 40 + MAX_READER_CHECKS + 12
+MAX_UNIT_MEDIA_STEPS = 4
 
 
 class Option(BaseModel):
@@ -150,19 +151,28 @@ class Draft(BaseModel):
     flow: Flow
     timeout_seconds: int = Field(ge=1, le=60)
     activities: dict[ActivityID, Activity]
-    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=MAX_PRIVATE_READER_STEPS)
+    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=MAX_PRIVATE_READER_STEPS + MAX_UNIT_MEDIA_STEPS)
     order: list[Literal["listening", "demo", "picture", "transfer"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="after")
     def validate_templates(self):
         if self.workflow is not None:
             media=[s for s in self.workflow if s.kind=="media"]
-            if media and (len(media)!=1 or self.workflow[0]!=media[0] or any(s.kind=="reading" for s in self.workflow)):
-                raise ValueError("Family media must be the single first observation before supplemental practice.")
             # Preserve the existing general workflow ceiling. Only a complete
             # contiguous private reading unit may exceed it.
             private=[s for s in self.workflow if s.reader_id=="family-pdf"]
             workbooks=[s for s in self.workflow if s.kind=="workbook"]
+            if media and not private and (len(media)!=1 or self.workflow[0]!=media[0] or any(s.kind=="reading" for s in self.workflow)):
+                raise ValueError("Family media must be the single first observation before supplemental practice.")
+            if private and media:
+                page=None
+                for step in self.workflow:
+                    if step.kind=="reading":
+                        page=step.reader_page
+                    elif step.kind=="media" and (step.id!=f"w-unit-media-{page}" or step.media_kind not in {"image","video"}):
+                        raise ValueError("Companions must follow their original pupil page.")
+                if not workbooks or len(media)>MAX_UNIT_MEDIA_STEPS:
+                    raise ValueError("Up to four optional companions belong to a paired unit.")
             if workbooks and (not private or not 1<=len(workbooks)<=12
                               or self.workflow[-len(workbooks):]!=workbooks
                               or len({s.reader_sha for s in workbooks})!=1
@@ -180,7 +190,7 @@ class Draft(BaseModel):
                         or not 1<=len(checks)<=MAX_READER_CHECKS
                         or len(tail)!=(len(workbooks) or 1)
                         or self.workflow[-len(tail):]!=tail
-                        or len(self.workflow)!=len(private)+len(checks)+len(tail)
+                        or len(self.workflow)!=len(private)+len(checks)+len(tail)+len(media)
                         or any(s.on_correct or s.on_other or s.on_skip for s in self.workflow)):
                     raise ValueError("Private reader must cover its complete ordered unit, reviewed understanding checks and final exercise sequence.")
                 if len(checks)>1:

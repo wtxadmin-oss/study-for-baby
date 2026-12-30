@@ -12,6 +12,7 @@ from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,mod
 
 from authoring_queue import AuthoringQueue
 from curriculum import Draft,validate_course_template,MAX_READER_CHECKS
+from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection, bindings as unit_media_bindings
 from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,native_text,write_revision,read_revision
 
 Title=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=100)]
@@ -132,6 +133,7 @@ class PairedUnitBrief(ReadingChecksBrief):
     workbook:WorkbookExercise|None=None
     workbook_exercises:list[WorkbookExercise]|None=Field(default=None,min_length=2,max_length=12)
     pupil_audio:list[PupilAudio]=Field(default_factory=list,max_length=MAX_PAGES)
+    unit_media:list[UnitMedia]=Field(default_factory=list,max_length=MAX_COMPANIONS)
     confirm_reviewed:StrictBool
 
     @model_validator(mode="after")
@@ -570,12 +572,14 @@ def prepare_private_reader(request:dict):
     digest=source["reader_sha"]
     _,data=read_revision(digest,owner)
     workbook=None
+    companions={}
     if source.get("workbook"):
         brief=PairedUnitBrief.model_validate(request["unit"])
         pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
         _check_evidence(pages,brief.selected_checks())
         check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
+        companions=unit_media_bindings(source,brief.unit_media)
         title=source["unit_label"]
     else:
         brief=UnitBrief.model_validate(request["unit"])
@@ -600,6 +604,11 @@ def prepare_private_reader(request:dict):
             if check.page==n:
                 step_id="w-understanding" if len(checks)==1 else f"w-understanding-{index}"
                 workflow.append(question(step_id,"comprehension",check,index%2==0))
+        step_id=f"w-unit-media-{n}"
+        if pin:=companions.get(step_id):
+            workflow.append({"id":step_id,"kind":"media","media_kind":pin["mime"].split("/")[0],
+                "media_sha":pin["sha256"],"prompt":pin["label"],"teacher_action":"show",
+                "teacher_note":f"Family supplemental material after original PDF page {n}; not publisher content."})
     if workbook:
         for step_id,exercise in workbook:
             workflow.append({"id":step_id,"kind":"workbook","reader_id":"family-workbook",
@@ -879,6 +888,8 @@ def install_private_reading(router,database,guardian):
             if brief.pupil_audio:
                 source["pupil_audio"]=[a.model_dump(mode="json") for a in brief.pupil_audio]
                 pin_tracks(db,fid,source,"pupil_audio_pins",pupil_audio_bindings(source))
+            if brief.unit_media:
+                source["unit_media_pins"]=pin_selection(db,fid,brief.unit_media,pupil["first_page"],pupil["last_page"])
         unit=brief.model_dump(mode="json",exclude=brief.omitted_check_fields() |
             ({"workbook_exercises"} if brief.workbook is not None else {"workbook"}))
         if brief.workbook is not None:
@@ -889,6 +900,8 @@ def install_private_reading(router,database,guardian):
             "source":source,"mode":"template","unit":unit}
         if not brief.pupil_audio:
             unit.pop("pupil_audio",None)
+        if not brief.unit_media:
+            unit.pop("unit_media",None)
         # Exact source and selected exercise validated now, on worker and at approval.
         prepare_private_reader(request)
         return queue.enqueue(brief.request_id,request,fid)

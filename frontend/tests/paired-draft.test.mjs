@@ -22,3 +22,13 @@ test('paired draft round trip retains incomplete fields and bindings but strips 
   restored.exercises[0].scan_region.left=200;
   assert.equal(packet.exercises[0].scan_region.left,100);
 });
+
+test('companion draft binds exact original revision, sorted page placement, no approvals',()=>{
+  const items=[{page:2,media_id:'second',sha256:'b'.repeat(64),label:'Watch this.'},
+    {page:1,media_id:'first',sha256:'a'.repeat(64),label:'Look.'}];
+  const packet=pairedDraftPayload('',[],[],{},items);
+  assert.deepEqual(packet.unit_media,[items[1],items[0]]);
+  const restored=restorePairedDraft(packet);
+  assert.deepEqual(restored.unitMedia,packet.unit_media);
+  assert.equal('unit_media' in pairedDraftPayload('',[],[],{}),false);
+});

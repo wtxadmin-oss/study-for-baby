@@ -301,11 +301,20 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     first=paired_brief.pop("workbook")
     paired_brief.update(manifest_id=pair["id"],workbook_exercises=[
         first,{**first,"label":"3 Count the pencils.","hint":"Point to each pencil."}])
+    # Two separate source pins: one published, one only in an unfinished draft.
+    companion=owner.post(family+"/library/media",files={"file":("unit-companion.png",image_bytes,"image/png")})
+    draft_only=owner.post(family+"/library/media",files={"file":("unit-draft.png",image_bytes,"image/png")})
+    assert companion.status_code==draft_only.status_code==201
+    def unit_pin(media,page):
+        return {"page":page,"media_id":media.json()["id"],"sha256":hashlib.sha256(image_bytes).hexdigest(),"label":"Look at the blue card."}
+    paired_brief["unit_media"]=[unit_pin(companion,1)]
+    companion_path=source/"family-media"/owner_id.hex/companion.json()["id"].replace("-","")
+    draft_companion_path=source/"family-media"/owner_id.hex/draft_only.json()["id"].replace("-","")
     draft_url=family+"/library/unit-sources/"+pair["id"]+"/draft"
     draft_payload={"objective":"Incomplete synthetic recovery draft",
                    "checks":[{**paired_brief["understanding"],"alternate":""}],
                    "exercises":[{k:v for k,v in e.items() if k!="confirm_reviewed"} for e in paired_brief["workbook_exercises"]],
-                   "pupil_audio":[]}
+                   "pupil_audio":[], "unit_media":[unit_pin(draft_only,2)]}
     draft_response=owner.put(draft_url,json={"manifest_digest":pair["digest"],"expected_revision":0,"draft":draft_payload})
     assert draft_response.status_code==200,draft_response.text
     saved_draft=draft_response.json()
@@ -318,7 +327,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     paired_room=owner.post(family+"/learners/"+child["id"]+"/classrooms",
                            json={"course_id":paired_course.json()["course_id"]}).json()
     paired_url="/api/classrooms/"+paired_room["session_id"]
-    for kind,choice in (("continue",None),("continue",None),("picture","choice-a")):
+    for kind,choice in (("continue",None),("continue",None),("continue",None),("picture","choice-a")):
         payload={"event_id":str(uuid4()),"activity_id":paired_room["phase"],"kind":kind}
         if choice:payload["choice"]=choice
         response=owner.post(paired_url+"/events",json=payload)
@@ -333,6 +342,14 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     pair_url=family+"/library/unit-sources/"+pair["id"]
     assert owner.get(pair_url).json()==pair
     workbook_path=source/"open-readers"/"private"/owner_id.hex/(workbook["sha256"]+".pdf")
+    companion_child=owner.post(family+"/learners",json={"label":"Synthetic companion recovery","consent":True}).json()["id"]
+    companion_room=owner.post(family+"/learners/"+companion_child+"/classrooms",
+        json={"course_id":paired_course.json()["course_id"]}).json()
+    companion_url="/api/classrooms/"+companion_room["session_id"]
+    companion_room=owner.post(companion_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()
+    companion_replay=companion_url+"/source-media?step_id=w-unit-media-1"
+    assert companion_room["phase"]=="w-unit-media-1" and owner.get(companion_replay).content==image_bytes
+    assert other.get(companion_replay).status_code==404
     # Restore the exact scanned workbook locator and reviewed transcript,
     # independently of the current editable scan review.
     from test_scan_workbook import mixed_pdf,REGION
@@ -343,7 +360,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         "activity_book":{**pair_body["activity_book"],"reader_id":scanned_workbook["id"]}}).json()
     scan_review=family+"/library/readers/"+scanned_workbook["id"]+"/scan-text/2"
     assert owner.put(scan_review,json={"text":"2 Draw a chair.","confirm":True}).status_code==200
-    scan_brief={k:v for k,v in paired_brief.items() if k!="workbook_exercises"}
+    scan_brief={k:v for k,v in paired_brief.items() if k not in {"workbook_exercises","unit_media"}}
     scan_brief.update(request_id=str(uuid4()),manifest_id=scan_pair["id"],workbook={**first,"scan_region":REGION})
     assert owner.post(family+"/paired-reader-authoring-jobs",json=scan_brief).status_code==202
     scan_job=queue.claim(allow_model=False)
@@ -606,6 +623,14 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with db.transaction() as connection:
         connection.execute("INSERT INTO family_readers(id,family_id,title,sha256,size,page_count,created_at) VALUES (%(id)s,%(family_id)s,%(title)s,%(sha256)s,%(size)s,%(page_count)s,%(created_at)s)",deleted)
     # Same-size tampering is not detected by library size alone.
+    companion_path.write_bytes(image_bytes[:-1]+bytes([image_bytes[-1]^1]))
+    with pytest.raises(RecoveryError,match="pinned family media revision"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    companion_path.write_bytes(image_bytes)
+    draft_companion_path.write_bytes(image_bytes[:-1]+bytes([image_bytes[-1]^1]))
+    with pytest.raises(RecoveryError,match="private unit media draft revision"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    draft_companion_path.write_bytes(image_bytes)
     voice_path.write_bytes(upload_bytes[:-1]+bytes([upload_bytes[-1]^1]))
     with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
@@ -667,6 +692,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(private_page_url).status_code == 409
         assert negative.get(private_room_page).status_code == 409
         assert negative.get(workbook_url).status_code==409
+        assert negative.get(companion_replay).status_code==409
         assert negative.get(voice_audio_url).status_code==409
         assert not negative.get(voice_url).json()["activity"]["workbook_audio"]["played"]
         assert negative.get(pupil_audio_url).status_code==409
@@ -717,6 +743,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             assert recovered.get(scene_url+"/source-scene/1").status_code==404
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.get(companion_url).json()==companion_room
+        assert recovered.get(companion_replay).content==image_bytes
+        resumed=recovered.post(companion_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-unit-media-1","kind":"continue"}).json()
+        assert resumed["phase"]=="w-read-2" and resumed["result"]=="media_viewed"
+        assert recovered.get(companion_replay).status_code==404
         assert recovered.get(pupil_url).json()==pupil_room
         assert recovered.get(pupil_audio_url).content==pupil_bytes
         pupil_continue=recovered.post(pupil_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()
@@ -753,6 +784,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
+        assert recovered.get(companion_replay).status_code==404
         assert recovered.get(draft_url).status_code==404
         assert recovered.get(reader_draft_url).status_code==404
         assert recovered.get(visual_draft_url).status_code==404

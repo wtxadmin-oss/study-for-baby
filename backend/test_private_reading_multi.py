@@ -196,9 +196,34 @@ def test_max_complete_unit_accepts_40_pages_8_checks_12_workbook_activities(data
     queue=AuthoringQueue(database); job=queue.claim(allow_model=False)
     result=prepare_family(job["request"]); steps=result["draft"]["workflow"]
     assert len(steps)==MAX_PRIVATE_READER_STEPS==60
+    original_steps=steps
     assert [s["reader_page"] for s in steps if s["kind"]=="reading"]==list(range(1,41))
     assert [s["id"] for s in steps if s["kind"]=="comprehension"]==[f"w-understanding-{i}" for i in range(1,9)]
     assert [s["reader_page"] for s in steps[-12:]]==list(range(1,13))
     queue.succeed(job,result,[])
     approved=a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve")
     assert approved.status_code==200,approved.text
+    # The existing sixty original/assessment stages retain their exact limit.
+    # Optional companions occupy four additional slots, never replace them.
+    from hashlib import sha256
+    from test_family_image_lesson import original_fixture
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(tmp_path/"media"))
+    data=original_fixture(tmp_path/"full-unit.png").read_bytes()
+    upload=a.post(ROOT+"/library/media",files={"file":("full-unit.png",data,"image/png")})
+    assert upload.status_code==201,upload.text
+    companions=[{"page":page,"media_id":upload.json()["id"],"sha256":sha256(data).hexdigest(),"label":"Look at the shapes."}
+        for page in (1,5,20,40)]
+    mixed={**brief,"request_id":str(uuid4()),"unit_media":companions}
+    assert a.post(ROOT+"/paired-reader-authoring-jobs",json={**mixed,
+        "unit_media":[*companions,{**companions[-1],"page":39}]}).status_code==422
+    queued=a.post(ROOT+"/paired-reader-authoring-jobs",json=mixed)
+    assert queued.status_code==202,queued.text
+    job=queue.claim(allow_model=False)
+    result=prepare_family(job["request"]);steps=result["draft"]["workflow"]
+    assert len(steps)==64
+    assert [step["id"] for step in steps if step["kind"]=="media"]==[f"w-unit-media-{n}" for n in (1,5,20,40)]
+    assert [step for step in steps if step["kind"]!="media"]==original_steps
+    assert steps[-12:][0]["id"]=="w-workbook-1"
+    queue.succeed(job,result,[])
+    approval=a.post(ROOT+"/authoring-jobs/"+mixed["request_id"]+"/approve")
+    assert approval.status_code==200,approval.text

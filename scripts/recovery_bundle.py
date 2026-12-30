@@ -214,6 +214,13 @@ class Postgres:
                 FROM public.family_courses f LEFT JOIN public.family_media m
                 ON m.family_id=f.family_id AND m.id::text=f.source_snapshot->>'media_id'
                 WHERE f.source_snapshot->>'media_sha' IS NOT NULL),
+            'unit_media', (SELECT COALESCE(json_agg(json_build_array(
+                f.family_id,f.source_snapshot->>'reader_owner',pin.value->>'media_id',
+                pin.value->>'sha256',pin.value->'size',pin.value->>'mime',m.id,m.size,m.mime)), '[]'::json)
+                FROM public.family_courses f CROSS JOIN LATERAL jsonb_each(
+                    CASE WHEN jsonb_typeof(f.source_snapshot->'unit_media_pins')='object'
+                    THEN f.source_snapshot->'unit_media_pins' ELSE '{}'::jsonb END) pin
+                LEFT JOIN public.family_media m ON m.family_id=f.family_id AND m.id::text=pin.value->>'media_id'),
             'workbook_audio', (SELECT COALESCE(json_agg(json_build_array(
                 f.family_id,f.source_snapshot->>'reader_owner',pin.value->>'media_id',
                 pin.value->>'sha256',pin.value->'size',pin.value->>'mime',m.id,m.size,m.mime)), '[]'::json)
@@ -240,7 +247,7 @@ class Postgres:
             filename = f"family-media/{family.replace('-', '')}/{asset.replace('-', '')}"
             if files.get(filename, {}).get("size") != size:
                 raise RecoveryError("Referenced family media is missing or has a mismatching size.")
-        for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["pinned_media"]:
+        for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["pinned_media"]+rows["unit_media"]:
             if (owner!=snapshot_owner or not asset or not re.fullmatch(r"[a-f0-9-]{36}",asset)
                     or not digest or not re.fullmatch(r"[a-f0-9]{64}",digest)
                     or type(size) is not int or not 0<size<=30*1024*1024
@@ -252,6 +259,23 @@ class Postgres:
             key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
             if registered_size!=size or registered_mime!=mime or files.get(key)!={"sha256":digest,"size":size}:
                 raise RecoveryError("A pinned family media revision is missing or damaged.")
+        if self.query("SELECT to_regclass('public.family_unit_drafts') IS NOT NULL") == "t":
+            companion_drafts=json.loads(self.query("""SELECT COALESCE(json_agg(json_build_array(
+                s.family_id, pin->>'media_id', pin->>'sha256', m.id, m.size, m.mime)), '[]'::json)
+                FROM public.family_unit_drafts d JOIN public.family_unit_sources s ON s.id=d.manifest_id
+                CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(d.draft->'unit_media')='array'
+                    THEN d.draft->'unit_media' ELSE '[]'::jsonb END) pin
+                LEFT JOIN public.family_media m ON m.family_id=s.family_id AND m.id::text=pin->>'media_id'"""))
+            for owner,asset,digest,registered,size,mime in companion_drafts:
+                if not owner or not asset or not re.fullmatch(r"[a-f0-9-]{36}",asset) or not digest or not re.fullmatch(r"[a-f0-9]{64}",digest):
+                    raise RecoveryError("A private unit media draft has invalid source identity.")
+                if registered is None:
+                    continue
+                if mime not in {"video/mp4","video/webm","image/jpeg","image/png","image/webp"} or type(size) is not int:
+                    raise RecoveryError("A private unit media draft has invalid source type.")
+                key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
+                if files.get(key)!={"sha256":digest,"size":size}:
+                    raise RecoveryError("A private unit media draft revision is missing or damaged.")
         # An unpublished visual draft still pins a specific original byte
         # revision. Earlier databases do not have this additive table.
         if self.query("SELECT to_regclass('public.family_visual_drafts') IS NOT NULL") == "t":
