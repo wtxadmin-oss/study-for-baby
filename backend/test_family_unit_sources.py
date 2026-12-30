@@ -96,8 +96,9 @@ def test_unit_source_migration_preserves_existing_reader(database, monkeypatch, 
     private_env(monkeypatch, tmp_path)
     # Simulate a disposable schema at 022; never touch an installed database.
     with database.transaction() as db:
+        db.execute("DROP TABLE family_unit_drafts")
         db.execute("DROP TABLE family_unit_sources")
-        db.execute("DELETE FROM study_schema_migrations WHERE filename='023_family_unit_sources.sql'")
+        db.execute("DELETE FROM study_schema_migrations WHERE filename IN ('023_family_unit_sources.sql','027_family_unit_drafts.sql')")
     a = guardian_client(database)
     contents = pdf_bytes(["Unit 1 Our new school"])
     reader = a.post(ROOT+"/readers", data={"title":"Existing original","rights":"true"},

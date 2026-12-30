@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import type {WorkbookRegion} from './api';
+import {newExercise,pairedDraftPayload,restorePairedDraft,type AudioRequirement,type Exercise,type DraftReceipt} from './paired-draft';
 import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck,type ReadingCheckDraft} from './reader-checks';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
@@ -105,10 +106,7 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
   </details>;
 }
 
-type AudioRequirement={track_label:string;media_id:string|null};
 type FamilyAudio={id:string;name:string;mime:string;size:number};
-type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean;scan_region?:WorkbookRegion;audio?:AudioRequirement};
-const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,printed_page:null,label:'',hint:'',confirm_reviewed:false});
 
 function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:{readerId:string;readerSha:string;page:number;onSelect:(label:string)=>void;region?:WorkbookRegion;onRegion:(region:WorkbookRegion|undefined)=>void}){
   const [opened,setOpened]=useState(false),[text,setText]=useState(''),[failed,setFailed]=useState(false),[selected,setSelected]=useState('');
@@ -196,7 +194,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [objective,setObjective]=useState('');
   const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(pupil.first_page)]);
   const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [busy,setBusy]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[suggestionCount,setSuggestionCount]=useState(1),[sharing,setSharing]=useState(false);
   const [dailySuggestions,setDailySuggestions]=useState(3);
   const [pupilAudio,setPupilAudio]=useState<Record<number,AudioRequirement>>({});
@@ -208,6 +206,58 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     .then(response=>{if(live){setSuggestionScope(response.available?response.scope:null);setDailySuggestions(response.daily_limit);}}).catch(()=>{});
     return()=>{live=false;};},[]);
   const [reviewed,setReviewed]=useState(false);
+  const [draftRevision,setDraftRevision]=useState<number|null>(null);
+  const [savedSignature,setSavedSignature]=useState<string|null>(null);
+  const [draftNotice,setDraftNotice]=useState('');
+  const [draftConflict,setDraftConflict]=useState(false);
+  const draftUrl=root+'/'+detail.id+'/draft';
+  const packet=pairedDraftPayload(objective,checks,exercises,pupilAudio);
+  const dirty=JSON.stringify(packet)!==savedSignature;
+
+  function validateReceipt(receipt:DraftReceipt){
+    if(receipt.manifest_id!==detail.id||receipt.manifest_digest!==detail.digest||
+      !Number.isSafeInteger(receipt.revision)||receipt.revision<0||(receipt.revision===0)!==(receipt.draft===null))throw new Error('409');
+  }
+  function applySaved(receipt:DraftReceipt){
+    validateReceipt(receipt);
+    const restored=receipt.draft?restorePairedDraft(receipt.draft):{
+      objective:'',checks:[newReadingCheck(pupil.first_page)],exercises:[newExercise(workbook.first_page)],pupilAudio:{}};
+    setObjective(restored.objective);setChecks(restored.checks);setExercises(restored.exercises);setPupilAudio(restored.pupilAudio);
+    setReviewed(false);setSharing(false);setDraftConflict(false);setDraftRevision(receipt.revision);
+    setSavedSignature(JSON.stringify(pairedDraftPayload(restored.objective,restored.checks,restored.exercises,restored.pupilAudio)));
+    setDraftNotice(receipt.draft?'已读取保存的备课草稿。请重新核对原题与课程内容，尚未准备或发布课程。':'此配对还没有保存的备课草稿。');
+  }
+  useEffect(()=>{
+    let live=true;
+    void familyRequest<DraftReceipt>(draftUrl).then(result=>{if(live)applySaved(result);})
+      .catch(()=>{if(live)setDraftNotice('草稿读取未完成，可继续手动备课，重试读取后才能保存。');})
+      .finally(()=>{if(live)setBusy(false);});
+    return()=>{live=false;};
+  },[draftUrl]);
+  async function saveDraft(){
+    if(busy||draftRevision===null||!dirty||draftConflict)return;
+    setBusy(true);setDraftNotice('');
+    try{
+      const receipt=await familyRequest<DraftReceipt>(draftUrl,'PUT',{manifest_digest:detail.digest,expected_revision:draftRevision,draft:packet});
+      validateReceipt(receipt);
+      if(!receipt.draft||receipt.revision<draftRevision)throw new Error('409');
+      setDraftConflict(false);setDraftRevision(receipt.revision);setSavedSignature(JSON.stringify(packet));
+      setDraftNotice('备课草稿已保存，可在另一设备继续编辑。没有准备或发布课程。');
+    }catch(e){
+      const code=e instanceof Error?e.message:'';
+      if(code==='409')setDraftConflict(true);
+      setDraftNotice(code==='409'?'保存冲突：另一设备已有新草稿。当前修改保留，请核对后再读取服务器版本。':
+        code==='404'?'草稿中选用的原音已不可用，请重新选择；当前修改保留。':
+        code==='422'?'草稿页码超出固定单元范围或格式不正确；当前修改保留。':'暂未确认保存，当前修改保留，可以重试。');
+    }finally{setBusy(false);}
+  }
+  async function reloadDraft(){
+    if(busy||(dirty&&!window.confirm('读取服务器草稿会替换当前未保存的输入。确定继续？')))return;
+    setBusy(true);setDraftNotice('');
+    try{applySaved(await familyRequest<DraftReceipt>(draftUrl));setError('');setNotice('');}
+    catch{setDraftNotice('读取草稿失败，保留当前输入。');}
+    finally{setBusy(false);}
+  }
   async function suggestChecks(){
     if(busy||!sharing||!suggestionScope)return;
     setBusy(true);setSharing(false);setReviewed(false);setError('');setNotice('');
@@ -241,7 +291,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   function removeExercise(key:string){setExercises(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
   const stripKey=({key,...value}:Exercise)=>value;
   async function prepare(){
-    if(busy||!checksOrdered)return;setBusy(true);setError('');setNotice('');
+    if(busy||!checksOrdered||draftConflict)return;setBusy(true);setError('');setNotice('');
     try{
       await familyRequest('family/paired-reader-authoring-jobs','POST',{request_id:crypto.randomUUID(),manifest_id:detail.id,
         objective,...readingCheckPayload(checks),...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
@@ -250,6 +300,14 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   }
   return <form className="sfb-form" aria-label="原书与原练习册课堂" onSubmit={e=>{e.preventDefault();void prepare();}}>
     <h4>准备原书与原练习册课堂</h4>
+    <section className="sfb-result" aria-label="家庭备课草稿">
+      <strong>备课草稿 {draftRevision!==null&&draftRevision>0?('V'+draftRevision):''}</strong>
+      <p>{draftRevision===null?'正在读取或尚未取得草稿版本。':dirty?'本次输入尚未保存。':draftRevision>0?'当前输入与已保存草稿一致。':'尚未保存，可填写后保存。'}</p>
+      <small>支持暂存未完成的题目、提示及原音选择。再次打开时必须重新核对，不保留审核或模型发送许可。</small>
+      <div className="actions"><button type="button" disabled={busy||draftRevision===null||!dirty||draftConflict} onClick={()=>void saveDraft()}>保存备课草稿</button>
+        <button type="button" className="secondary" disabled={busy} onClick={()=>void reloadDraft()}>读取服务器草稿</button></div>
+      {draftNotice&&<p role="status">{draftNotice}</p>}
+    </section>
     <p>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 读完后 Momo 陪做所选的原练习册活动（最多 12 道，按原页顺序），不把绘画、手写或操作题改成选择题，不自动评分。</p>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
     <fieldset className="sfb-form" disabled={busy}><legend>学生用书 AI 辅助备课（可选）</legend>
@@ -282,7 +340,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
           <label className="sfb-check"><input type="checkbox" checked={!!audio} onChange={e=>change(e.target.checked?{track_label:'',media_id:null}:undefined)}/>本页需要原版音频</label>
           {audio&&<><details><summary>核对本页原音标识</summary><img loading="lazy" src={'/api/family/library/readers/'+pupil.reader_id+'/page/'+page} alt="学生用书原页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
             <label>学生用书印刷音轨标识<input required maxLength={80} value={audio.track_label} onChange={e=>change({...audio,track_label:e.target.value})}/></label>
-            <label>学生用书对应原音<select value={audio.media_id??''} onChange={e=>change({...audio,media_id:e.target.value||null})}><option value="">未提供原音（保留阅读）</option>{audioFiles.map(file=><option key={file.id} value={file.id}>{file.name} · {Math.ceil(file.size/1024)} KB · {file.id.slice(0,8)}</option>)}</select></label>
+            <label>学生用书对应原音<select value={audio.media_id??''} onChange={e=>change({...audio,media_id:e.target.value||null})}><option value="">未提供原音（保留阅读）</option>{audio.media_id&&!audioFiles.some(file=>file.id===audio.media_id)&&<option value={audio.media_id}>已保存原音暂不可用，请重选</option>}{audioFiles.map(file=><option key={file.id} value={file.id}>{file.name} · {Math.ceil(file.size/1024)} KB · {file.id.slice(0,8)}</option>)}</select></label>
             {audio.media_id&&<audio key={audio.media_id} src={'/api/family/library/media/'+encodeURIComponent(audio.media_id)+'/content'} controls preload="metadata" style={{width:'100%'}} aria-label="试听学生用书原音"/>}
           </>}
         </fieldset>;
@@ -304,6 +362,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         <label>已拥有的对应原音<select value={exercise.audio.media_id??''}
           onChange={e=>changeExercise(exercise.key,{audio:{...exercise.audio!,media_id:e.target.value||null}})}>
           <option value="">未提供原音（此题保持未验证）</option>
+          {exercise.audio.media_id&&!audioFiles.some(file=>file.id===exercise.audio!.media_id)&&<option value={exercise.audio.media_id}>已保存原音暂不可用，请重选</option>}
           {audioFiles.map(file=><option key={file.id} value={file.id}>{file.name} · {Math.ceil(file.size/1024)} KB · {file.id.slice(0,8)}</option>)}
         </select></label>
         {exercise.audio.media_id&&<audio key={exercise.audio.media_id} src={'/api/family/library/media/'+encodeURIComponent(exercise.audio.media_id)+'/content'} controls preload="metadata" style={{width:'100%'}} aria-label="试听已选原音"/>}
@@ -317,7 +376,11 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <small>已选择 {exercises.length} / 12 道原题，不代表已覆盖整本练习册。</small>
     <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
     {Object.keys(pupilAudio).length>0&&<small>以上确认亦包括每个学生用书原音与原页的对应关系，或原音未提供。</small>}
-    <button disabled={busy||!reviewed||!checksOrdered||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
+    <div className="actions">
+      <button type="button" className="secondary" disabled={busy||draftRevision===null||!dirty||draftConflict} onClick={()=>void saveDraft()}>保存当前草稿</button>
+      <button disabled={busy||draftConflict||!reviewed||!checksOrdered||exercises.some(x=>!x.confirm_reviewed)}>准备原书与练习册课堂</button>
+    </div>
+    <small>{draftConflict?'请先读取服务器草稿。':dirty?'尚有未保存内容。':draftRevision&&draftRevision>0?'当前内容已保存。':'可先保存未完成的草稿。'}</small>
     {error&&<p role="alert" className="sfb-alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
   </form>;
 }

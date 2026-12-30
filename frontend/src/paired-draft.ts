@@ -1,0 +1,28 @@
+import type {WorkbookRegion} from './api';
+import type {ReadingCheck,ReadingCheckDraft} from './reader-checks';
+
+export type AudioRequirement={track_label:string;media_id:string|null};
+export type Exercise={key:string;page:number;printed_page:number|null;label:string;hint:string;confirm_reviewed:boolean;scan_region?:WorkbookRegion;audio?:AudioRequirement};
+export const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,printed_page:null,label:'',hint:'',confirm_reviewed:false});
+
+type SavedExercise={page:number;printed_page:number|null;label:string;hint:string;scan_region:WorkbookRegion|null;audio:AudioRequirement|null};
+export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_audio:(AudioRequirement&{page:number})[]};
+export type DraftReceipt={manifest_id:string;manifest_digest:string;revision:number;draft:PairedDraft|null;updated_at:string|null};
+
+/** Save unfinished form content only. Keys, review approvals and per-request
+ * model consent are session-local and never part of the durable draft. */
+export function pairedDraftPayload(objective:string,checks:ReadingCheckDraft[],exercises:Exercise[],pupilAudio:Record<number,AudioRequirement>):PairedDraft{
+  return {objective,checks:checks.map(({page,question,correct,alternate,evidence})=>({page,question,correct,alternate,evidence})),
+    exercises:exercises.map(({page,printed_page,label,hint,scan_region,audio})=>({page,printed_page,label,hint,
+      scan_region:scan_region?{left:scan_region.left,top:scan_region.top,right:scan_region.right,bottom:scan_region.bottom}:null,
+      audio:audio?{track_label:audio.track_label,media_id:audio.media_id}:null})),
+    pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),track_label:a.track_label,media_id:a.media_id}))
+      .sort((a,b)=>a.page-b.page)};
+}
+
+export function restorePairedDraft(draft:PairedDraft){
+  return {objective:draft.objective,checks:draft.checks.map(({page,question,correct,alternate,evidence})=>({key:crypto.randomUUID(),page,question,correct,alternate,evidence})),
+    exercises:draft.exercises.map(({page,printed_page,label,hint,scan_region,audio})=>({key:crypto.randomUUID(),page,printed_page,label,hint,
+      confirm_reviewed:false,...(scan_region?{scan_region:{...scan_region}}:{}),...(audio?{audio:{...audio}}:{})})),
+    pupilAudio:Object.fromEntries(draft.pupil_audio.map(({page,track_label,media_id})=>[page,{track_label,media_id}])) as Record<number,AudioRequirement>};
+}

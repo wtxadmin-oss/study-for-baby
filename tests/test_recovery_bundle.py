@@ -290,6 +290,15 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     first=paired_brief.pop("workbook")
     paired_brief.update(manifest_id=pair["id"],workbook_exercises=[
         first,{**first,"label":"3 Count the pencils.","hint":"Point to each pencil."}])
+    draft_url=family+"/library/unit-sources/"+pair["id"]+"/draft"
+    draft_payload={"objective":"Incomplete synthetic recovery draft",
+                   "checks":[{**paired_brief["understanding"],"alternate":""}],
+                   "exercises":[{k:v for k,v in e.items() if k!="confirm_reviewed"} for e in paired_brief["workbook_exercises"]],
+                   "pupil_audio":[]}
+    draft_response=owner.put(draft_url,json={"manifest_digest":pair["digest"],"expected_revision":0,"draft":draft_payload})
+    assert draft_response.status_code==200,draft_response.text
+    saved_draft=draft_response.json()
+    assert saved_draft["revision"]==1 and saved_draft["draft"]["checks"][0]["alternate"]==""
     assert owner.post(family+"/paired-reader-authoring-jobs",json=paired_brief).status_code==202
     paired_job=queue.claim(allow_model=False)
     queue.succeed(paired_job,prepare_family(paired_job["request"]),[])
@@ -623,6 +632,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert attempted["evidence"][-1]["result"]=="workbook_attempted"
         assert recovered.post(paired_url+"/events",json=first_attempt).json()==paired_room
         assert recovered.get(pair_url).json()==pair
+        assert recovered.get(draft_url).json()==saved_draft
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
         same = recovered.post(class_url + "/events", json=event)
         assert same.status_code == 200 and same.json() == next_room
@@ -631,6 +641,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
+        assert recovered.get(draft_url).status_code==404
         assert recovered.get(voice_url).status_code==404
         assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
         assert recovered.get(scan_workbook_url).status_code==404

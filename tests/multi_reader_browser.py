@@ -144,6 +144,14 @@ try:
             form=panel.get_by_role("form",name="原书与原练习册课堂")
             expect(form).to_be_visible()
             form.get_by_label("本次原页学习目标").fill("Read the two classroom pages.")
+            draft_path=base+"/unit-sources/"+created.json()["id"]+"/draft"
+            # A partly filled form is saveable without satisfying the course's required fields.
+            form.get_by_role("button",name="保存当前草稿",exact=True).click()
+            expect(form.get_by_text("备课草稿 V1",exact=True)).to_be_visible()
+            incomplete=ctx.request.get(draft_path).json()
+            assert incomplete["revision"]==1 and incomplete["draft"]["checks"][0]["question"]==""
+            assert incomplete["draft"]["exercises"][0]["hint"]==""
+            assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
             first=form.get_by_role("group",name="学生用书理解检查（家长核对，可计分）",exact=True)
             def fill_check(group,n,prompt,correct,alternate,evidence):
                 for label,value in [("理解题 PDF 页码",str(n)),("理解题英语问题",prompt),
@@ -184,6 +192,67 @@ try:
             expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).to_be_checked()
             assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
             reviewed.check()
+            share=form.get_by_label("我有权发送当前固定学生用书的教育文字",exact=False)
+            share.check()
+            # Persist the actual paired form but not approval or consent flags.
+            save=form.get_by_role("button",name="保存备课草稿",exact=True)
+            expect(save).to_be_enabled()
+            save.click()
+            expect(form.get_by_text("备课草稿已保存，可在另一设备继续编辑。",exact=False)).to_be_visible()
+            saved=ctx.request.get(draft_path).json()
+            assert saved["revision"]==2 and len(saved["draft"]["checks"])==3
+            assert "confirm_reviewed" not in str(saved["draft"]) and "consent" not in saved["draft"]
+            expect(reviewed).to_be_checked()
+            expect(save).to_be_disabled()
+            # Separate browser cookie jar, same family. No classroom was created.
+            peer=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            peer.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+            other_page=peer.new_page()
+            other_page.goto(origin+"/?mode=family")
+            other_page.get_by_label("家长凭证").fill(key)
+            other_page.get_by_role("button",name="家长登录",exact=True).click()
+            expect(other_page.get_by_role("region",name="家庭教材架")).to_be_visible()
+            def reopen_pair(target):
+                target.get_by_label("课程来源").select_option("reader")
+                target.get_by_text("配对学生用书与配套练习册（可选）",exact=True).click()
+                target.locator('details[aria-label="单元原书与练习册配对"]').get_by_role("button",name="核验固定版本").click()
+                return target.get_by_role("form",name="原书与原练习册课堂")
+            peer_form=reopen_pair(other_page)
+            expect(peer_form.get_by_label("本次原页学习目标")).to_have_value("Read the two classroom pages.")
+            expect(peer_form.get_by_label("原题编号与短语（从该页复制）")).to_have_value("2 Draw a chair.")
+            expect(peer_form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
+            expect(peer_form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")).not_to_be_checked()
+            expect(peer_form.get_by_label("我有权发送当前固定学生用书的教育文字",exact=False)).not_to_be_checked()
+            expect(peer_form.get_by_role("button",name="准备原书与练习册课堂")).to_be_disabled()
+            peer_form.get_by_label("本次原页学习目标").fill("Restored on second device.")
+            peer_form.get_by_role("button",name="保存备课草稿").click()
+            expect(peer_form.get_by_text("备课草稿 V3",exact=True)).to_be_visible()
+            assert peer.request.get(draft_path).json()["revision"]==3
+            form.get_by_label("本次原页学习目标").fill("Unsaved on first device.")
+            save.click()
+            expect(form.get_by_text("保存冲突：另一设备已有新草稿。",exact=False)).to_be_visible()
+            expect(form.get_by_label("本次原页学习目标")).to_have_value("Unsaved on first device.")
+            expect(save).to_be_disabled()
+            assert ctx.request.get(draft_path).json()["draft"]["objective"]=="Restored on second device."
+            form.get_by_role("button",name="读取服务器草稿",exact=True).click()
+            expect(form.get_by_label("本次原页学习目标")).to_have_value("Restored on second device.")
+            expect(reviewed).not_to_be_checked()
+            expect(share).not_to_be_checked()
+            # Reload the original browser, re-open the pair; the saved form
+            # and order are still there, but both approvals must be explicit.
+            page.reload()
+            form=reopen_pair(page)
+            expect(form.get_by_label("本次原页学习目标")).to_have_value("Restored on second device.")
+            expect(form.get_by_role("group",name="学生用书理解检查 3（家长核对，可计分）")).to_be_visible()
+            expect(form.get_by_label("Momo 的一条英语提示（家长核对）")).to_have_value("Think of its four legs.")
+            expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
+            expect(form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")).not_to_be_checked()
+            assert ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"]==[]
+            peer.close()
+            form.get_by_label("我核对了练习册实际题号、原文与提示。").check()
+            reviewed=form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")
+            reviewed.check()
+            prepare=form.get_by_role("button",name="准备原书与练习册课堂",exact=True)
             expect(prepare).to_be_enabled()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             prepare.click()
@@ -435,7 +504,7 @@ try:
             pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")
             assert [s["id"] for s in pending["result"]["draft"]["workflow"]]==[
                 "w-read-1","w-understanding-1","w-read-2","w-understanding-2","w-homework"]
-            print("PASS 390px original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice)+"; narration order="+order)
+            print("PASS 390px cross-browser paired draft/reload/conflict and review reset, original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice)+"; narration order="+order)
             browser.close()
 finally:
     if server:
