@@ -7,7 +7,7 @@ import {
 const results: Record<string,string> = {
   audio_played:'音频播放结束', audio_unavailable:'听音跳过／无可用音频',
   listening_correct:'听音选图答对', listening_other:'听音选了另一张图',
-  demo_viewed:'已完成示范', physical_correct:'镜头识别到了球',
+  demo_viewed:'已完成示范', physical_correct:'镜头识别到目标（观察）',
   vision_uncertain:'镜头未看清', other_object:'镜头识别到其他物体',
   camera_unavailable:'摄像头未启用', timeout:'镜头未在规定时间识别到球',
   picture_correct:'图片选择答对', picture_other:'图片选择答错',

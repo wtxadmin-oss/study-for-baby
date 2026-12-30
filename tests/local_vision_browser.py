@@ -175,7 +175,88 @@ try:
         # only in the current page. Never extrapolate to a real handset.
         print("PASS real pinned WASM model, small edge and actual uncertain CC0 ball, no false physical score, picture fallback, no frame or external request, refresh retained in PostgreSQL")
         print("Windows controlled-object bench only:",json.dumps(summary,ensure_ascii=False))
-        browser.close()
+        ctx.close()
+
+        # The detector can see a cup in a simulated display without proving
+        # 3D physical presence. Use the actual family classroom and confirm
+        # neither teacher feedback nor parent reports claim a scored answer.
+        manifest=json.loads((root/"tests/fixtures/vision-eval/manifest.json").read_text(encoding="utf-8"))
+        entry=next(x for x in manifest if x["id"]=="coffee-mug" and x["target"]=="cup")
+        cup=(root/"tests/fixtures/vision-eval"/entry["frame"]).read_bytes()
+        assert hashlib.sha256(cup).hexdigest()==entry["frame_sha256"]
+        cup_init=init.replace("data:image/jpeg;base64,"+base64.b64encode(fixture).decode("ascii"),
+                              "data:image/jpeg;base64,"+base64.b64encode(cup).decode("ascii"))
+        cup_init=cup_init.replace("if(state.scene==='center')c.drawImage(photo,160,120,320,240);",
+            """if(state.scene==='center'){c.fillStyle='#a8aaa5';c.fillRect(0,0,640,480);c.fillStyle='#27292b';c.fillRect(64,40,512,400);c.drawImage(photo,80,56,480,360);c.fillStyle='#444';c.fillRect(296,432,48,18);}""")
+        ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+        ctx.add_init_script(cup_init)
+        writes.clear();external.clear();assets.clear()
+        ctx.route("**/*",gate)
+        page=ctx.new_page();page.set_default_timeout(20000)
+        header={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}
+        def api(path,method="GET",data=None,*,editor=False,status=200):
+            response=ctx.request.fetch(origin+path,method=method,data=data,headers=header if editor else None)
+            assert response.status==status,(path,response.status,response.text()[:400])
+            return response.json()
+        competency=api("/api/studio/knowledge/entries","POST",{"kind":"competency","term":"Cup observation fixture",
+            "meaning":"Synthetic cup camera observation","metadata":{"assessment":"camera observation"}},editor=True,status=201)["id"]
+        api("/api/studio/knowledge/entries/"+competency+"/review","POST",{"status":"approved"},editor=True)
+        template=next(x for x in api("/api/studio/templates",editor=True) if x["course_id"]=="my-colors")["draft"]
+        template["title"]="Synthetic camera observation"
+        template["timeout_seconds"]=12
+        template["workflow"]=[
+            {"id":"w-camera","kind":"vision","target":"cup","prompt":"Show me a cup.",
+                "on_correct":"done","on_skip":"w-quiz","competency_id":competency},
+            {**template["activities"]["picture"],"id":"w-quiz","kind":"picture"},
+        ]
+        course="synthetic-camera-observation"
+        preview=api("/api/studio/preview","POST",{"course_id":course,"expected_version":0,"draft":template},editor=True)
+        assert preview["route_audit"]["unscored_path"]==[{"stage":"w-camera","result":"physical_correct","target":"done"}]
+        api("/api/studio/publish","POST",{"preview_token":preview["preview_token"]},editor=True)
+        key=api("/api/studio/families","POST",editor=True)["key"]
+        api("/api/family/login","POST",{"key":key})
+        learner=api("/api/family/learners","POST",{"label":"Synthetic camera learner","consent":True},status=201)["id"]
+        family="/api/family/learners/"+learner
+        room=api(family+"/classrooms","POST",{"course_id":course},status=201)
+        sid=room["session_id"];path="/api/classrooms/"+sid
+        page.goto(origin)
+        page.evaluate("""sid=>{sessionStorage.setItem('study-for-baby-s04',sid);history.replaceState({sfb:'room',id:sid,source:'family'},'','/')}""",sid)
+        page.reload()
+        page.get_by_role("button",name="打开摄像头",exact=True).click()
+        expect(page.locator(".camera-guide")).to_be_visible()
+        assert page.evaluate("visionFixture.requested.audio") is False
+        with page.expect_response(lambda r:r.url.endswith("/events") and r.request.method=="POST",timeout=18000) as positive:
+            page.evaluate("visionFixture.scene='center'")
+        finished=positive.value.json()
+        assert positive.value.ok and finished["phase"]=="done" and finished["result"]=="physical_correct",finished
+        expect(page.get_by_text("镜头识别到目标！本次观察已记录。",exact=True)).to_be_visible()
+        expect(page.get_by_text("镜头识别到目标（观察，不证明是实物或已掌握）",exact=True)).to_be_visible()
+        assert page.evaluate("visionFixture.stream.getTracks().every(t=>t.readyState==='ended')")
+        page.reload()
+        expect(page.get_by_text("镜头识别到目标（观察，不证明是实物或已掌握）",exact=True)).to_be_visible()
+        assert api(path)==finished
+        progress=api(family+"/progress")
+        memory=next(x for x in progress["competencies"] if x["competency_id"]==competency)
+        assert (memory["correct"],memory["valid"],memory["observation"])==(0,0,1)
+        assert progress["reviews"]==[] and progress["next_review"] is None
+        recent=next(x for x in api(family+"/classrooms")["rooms"] if x["session_id"]==sid)
+        assert recent["phase"]=="done" and recent["scored_completion"] is False and recent["result"]=="physical_correct"
+        report=api("/api/studio/analytics",editor=True)
+        item=next(x for x in report["evidence"] if x["course_id"]==course)
+        assert (item["valid"],item["correct"],item["observation"])==(0,0,1)
+        own_events=[data for url,data in writes if url.endswith("/events")]
+        assert len(own_events)==1 and own_events[0]["kind"]=="vision" and own_events[0]["choice"]=="cup"
+        assert own_events[0]["source"]=="local" and set(own_events[0])<={"event_id","step_id","activity_id","kind","choice","confidence","source"}
+        assert not external,external
+        page.get_by_role("link",name="家长端",exact=True).click()
+        page.get_by_role("button",name="学习记录",exact=True).click()
+        expect(page.get_by_text("已结束 · 镜头观察（未计分）",exact=True)).to_be_visible()
+        expect(page.get_by_text("答对 0/0 · 答错 0 · 未验证 0 · 观察 1",exact=True)).to_be_visible()
+        if os.getenv("SFB_VISION_OBSERVATION_SCREENSHOT"):
+            page.get_by_text("答对 0/0 · 答错 0 · 未验证 0 · 观察 1",exact=True).scroll_into_view_if_needed()
+            page.screenshot(path=os.environ["SFB_VISION_OBSERVATION_SCREENSHOT"],full_page=False)
+        print("PASS actual pinned detector found cup in synthetic display; stored observation not scored, no review or pixel transmission, reload retained.")
+        ctx.close();browser.close()
 finally:
     if server is not None:
         server.should_exit=True

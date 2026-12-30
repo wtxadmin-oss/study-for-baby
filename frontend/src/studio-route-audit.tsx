@@ -4,7 +4,7 @@ const outcomes:Record<string,string>={
   demo_viewed:'完成示范',reading_viewed:'完成共读',picture_correct:'答对',picture_other:'答错',
   transfer_correct:'答对',transfer_other:'答错',letter_correct:'答对',letter_other:'答错',
   comprehension_correct:'理解题答对',comprehension_other:'理解题答错',exercise_correct:'练习答对',exercise_other:'练习答错',
-  physical_correct:'识别到目标',other_object:'识别到其他物体',vision_uncertain:'置信度不足',
+  physical_correct:'镜头识别到目标（观察）',other_object:'识别到其他物体',vision_uncertain:'置信度不足',
   camera_unavailable:'摄像头不可用',timeout:'识别超时',
   speaking_practiced_unverified:'跟读完成（未评分）',speaking_skipped:'跳过跟读',
   audio_completed:'听力播放结束',audio_unavailable:'听力无法播放或跳过',

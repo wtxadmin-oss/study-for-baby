@@ -6,10 +6,8 @@ the previous committed scored choice in that exact lineage, not delay_days.
 """
 from analytics import CORRECT, INCORRECT, scored_completion
 
-# Physical recognition is a different observation modality, not an
-# independently answered recall item. Unverified and ungraded are excluded.
-CHOICE_CORRECT=CORRECT-{"physical_correct"}
-CHOICE_RESULTS=sorted(CHOICE_CORRECT|INCORRECT)
+# Analytics CORRECT already excludes camera observations. Only scored choices enter this interval report.
+CHOICE_RESULTS=sorted(CORRECT|INCORRECT)
 INTERVAL_SECONDS=24*60*60
 
 
@@ -63,4 +61,4 @@ def same_item_review_intervals(db, learner_id):
            bool_or(correct) FILTER (WHERE newest=1) AS latest_correct,
            max(created_at) AS latest_at
     FROM observed GROUP BY competency_id,term ORDER BY latest_at DESC,competency_id""",
-        (learner_id,CHOICE_RESULTS,learner_id,CHOICE_RESULTS,sorted(CHOICE_CORRECT))).fetchall()
+        (learner_id,CHOICE_RESULTS,learner_id,CHOICE_RESULTS,sorted(CORRECT))).fetchall()

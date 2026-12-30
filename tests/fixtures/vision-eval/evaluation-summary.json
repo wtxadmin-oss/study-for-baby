@@ -1,0 +1,2414 @@
+{
+  "environment": "Windows desktop, Chromium mobile-width viewport 390px; controlled canvas video; CPU WASM, not physical phone",
+  "chrome_version": "159.0.8154.113",
+  "source_count": 11,
+  "sources": {
+    "ball": 2,
+    "book": 2,
+    "cup": 2,
+    "bottle": 3,
+    "teddy-bear": 2
+  },
+  "models": {
+    "lite0-float32": {
+      "sha256": "40338edf5ec70d43e318b0a716a84d4564cd1802759a7a07170c7e43796dbf58",
+      "summary": {
+        "load_ms": 294.7,
+        "cases": 54,
+        "target_holds": 7,
+        "target_cases": 22,
+        "negative_target_holds": 0,
+        "negative_cases": 27,
+        "display_holds": 2,
+        "display_cases": 5,
+        "inference_frames": 648,
+        "median_ms": 64.2,
+        "p95_ms": 69.1,
+        "max_ms": 79,
+        "fresh_frames": 648,
+        "by_mode": {
+          "full": {
+            "held": 3,
+            "cases": 11
+          },
+          "dim": {
+            "held": 4,
+            "cases": 11
+          },
+          "edge": {
+            "held": 0,
+            "cases": 11
+          },
+          "display": {
+            "held": 2,
+            "cases": 5
+          }
+        }
+      },
+      "per_class": {
+        "ball": {
+          "held": 0,
+          "cases": 4
+        },
+        "cup": {
+          "held": 4,
+          "cases": 4
+        },
+        "bottle": {
+          "held": 1,
+          "cases": 6
+        },
+        "book": {
+          "held": 0,
+          "cases": 4
+        },
+        "teddy-bear": {
+          "held": 2,
+          "cases": 4
+        }
+      },
+      "cases": [
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7262,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7556,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.7104,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7747,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.81,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7764,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7673,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.4296,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.5232,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.6835,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "ball",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "book",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7857,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "cup",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "bottle",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.8633,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "teddy-bear",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        }
+      ]
+    },
+    "lite2-int8": {
+      "sha256": "b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896",
+      "summary": {
+        "load_ms": 139.4,
+        "cases": 54,
+        "target_holds": 6,
+        "target_cases": 22,
+        "negative_target_holds": 0,
+        "negative_cases": 27,
+        "display_holds": 2,
+        "display_cases": 5,
+        "inference_frames": 595,
+        "median_ms": 156.6,
+        "p95_ms": 163.1,
+        "max_ms": 172,
+        "fresh_frames": 559,
+        "by_mode": {
+          "full": {
+            "held": 3,
+            "cases": 11
+          },
+          "dim": {
+            "held": 3,
+            "cases": 11
+          },
+          "edge": {
+            "held": 0,
+            "cases": 11
+          },
+          "display": {
+            "held": 2,
+            "cases": 5
+          }
+        }
+      },
+      "per_class": {
+        "ball": {
+          "held": 0,
+          "cases": 4
+        },
+        "cup": {
+          "held": 4,
+          "cases": 4
+        },
+        "bottle": {
+          "held": 0,
+          "cases": 6
+        },
+        "book": {
+          "held": 0,
+          "cases": 4
+        },
+        "teddy-bear": {
+          "held": 2,
+          "cases": 4
+        }
+      },
+      "cases": [
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "soccer-ground",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.8789,
+          "frames": 11
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9102,
+          "frames": 11
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.8203,
+          "frames": 11
+        },
+        {
+          "id": "coffee-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": true,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9375,
+          "frames": 11
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9375,
+          "frames": 11
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.4766,
+          "frames": 11
+        },
+        {
+          "id": "tea-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": true,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-hours",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9258,
+          "frames": 11
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9414,
+          "frames": 11
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-striped",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": true,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-fat",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.6094,
+          "frames": 11
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.5,
+          "frames": 11
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "water-bottle",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "basketball",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": null,
+          "target": "ball",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": null,
+          "target": "book",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.8203,
+          "frames": 11
+        },
+        {
+          "id": null,
+          "target": "cup",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": null,
+          "target": "bottle",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.8789,
+          "frames": 11
+        },
+        {
+          "id": null,
+          "target": "teddy-bear",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 11
+        }
+      ]
+    },
+    "lite2-float32": {
+      "sha256": "ad2abbf2b4e10585e15176fd7b5ef03c28dda959ae26fc142549fdd1814db91d",
+      "summary": {
+        "load_ms": 199.3,
+        "cases": 54,
+        "target_holds": 6,
+        "target_cases": 22,
+        "negative_target_holds": 0,
+        "negative_cases": 27,
+        "display_holds": 2,
+        "display_cases": 5,
+        "inference_frames": 540,
+        "median_ms": 179.5,
+        "p95_ms": 188.5,
+        "max_ms": 197.6,
+        "fresh_frames": 487,
+        "by_mode": {
+          "full": {
+            "held": 3,
+            "cases": 11
+          },
+          "dim": {
+            "held": 3,
+            "cases": 11
+          },
+          "edge": {
+            "held": 0,
+            "cases": 11
+          },
+          "display": {
+            "held": 2,
+            "cases": 5
+          }
+        }
+      },
+      "per_class": {
+        "ball": {
+          "held": 0,
+          "cases": 4
+        },
+        "cup": {
+          "held": 4,
+          "cases": 4
+        },
+        "bottle": {
+          "held": 0,
+          "cases": 6
+        },
+        "book": {
+          "held": 0,
+          "cases": 4
+        },
+        "teddy-bear": {
+          "held": 2,
+          "cases": 4
+        }
+      },
+      "cases": [
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "soccer-ground",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.873,
+          "frames": 10
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9102,
+          "frames": 10
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.8273,
+          "frames": 10
+        },
+        {
+          "id": "coffee-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": true,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9347,
+          "frames": 10
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9332,
+          "frames": 10
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.4907,
+          "frames": 10
+        },
+        {
+          "id": "tea-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": true,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-hours",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.9313,
+          "frames": 10
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.937,
+          "frames": 10
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-striped",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": true,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-fat",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.5843,
+          "frames": 10
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.5358,
+          "frames": 10
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "water-bottle",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "basketball",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": null,
+          "target": "ball",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": null,
+          "target": "book",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.8227,
+          "frames": 10
+        },
+        {
+          "id": null,
+          "target": "cup",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": null,
+          "target": "bottle",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.8821,
+          "frames": 10
+        },
+        {
+          "id": null,
+          "target": "teddy-bear",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 10
+        }
+      ]
+    },
+    "ssd-mobilenet-v2-float32": {
+      "sha256": "b8ccb1a25d45455ba52e85f26531948e1cb75efeb94c7c3d456d54fd4d6fbdd2",
+      "summary": {
+        "load_ms": 143.6,
+        "cases": 54,
+        "target_holds": 6,
+        "target_cases": 22,
+        "negative_target_holds": 0,
+        "negative_cases": 27,
+        "display_holds": 2,
+        "display_cases": 5,
+        "inference_frames": 648,
+        "median_ms": 49.0,
+        "p95_ms": 54.6,
+        "max_ms": 61.3,
+        "fresh_frames": 648,
+        "by_mode": {
+          "full": {
+            "held": 3,
+            "cases": 11
+          },
+          "dim": {
+            "held": 3,
+            "cases": 11
+          },
+          "edge": {
+            "held": 0,
+            "cases": 11
+          },
+          "display": {
+            "held": 2,
+            "cases": 5
+          }
+        }
+      },
+      "per_class": {
+        "ball": {
+          "held": 0,
+          "cases": 4
+        },
+        "cup": {
+          "held": 4,
+          "cases": 4
+        },
+        "bottle": {
+          "held": 0,
+          "cases": 6
+        },
+        "book": {
+          "held": 0,
+          "cases": 4
+        },
+        "teddy-bear": {
+          "held": 2,
+          "cases": 4
+        }
+      },
+      "cases": [
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7993,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7762,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0.553,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.6741,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7381,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "cup",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "tea-mug",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-2",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "book",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-apocalypse",
+          "target": "cup",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7831,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7699,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "teddy-bear",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-fat",
+          "target": "ball",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "bottle",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "water-bottle",
+          "target": "teddy-bear",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "ball",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "basketball",
+          "target": "book",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "soccer-ground",
+          "target": "ball",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "ball",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "book-hours",
+          "target": "book",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "book",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "coffee-mug",
+          "target": "cup",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.835,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "cup",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "glass-bottle-1",
+          "target": "bottle",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "bottle",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        },
+        {
+          "id": "teddy-striped",
+          "target": "teddy-bear",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_target_score": 0.7601,
+          "frames": 12
+        },
+        {
+          "id": null,
+          "target": "teddy-bear",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_target_score": 0,
+          "frames": 12
+        }
+      ]
+    }
+  }
+}

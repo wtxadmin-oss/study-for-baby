@@ -1,14 +1,55 @@
-# T07：本地实物观察（固定支持类别）
+# T07：本地镜头观察（固定支持类别）
 
 教师在「多步骤模式 → 摄像头找物」中只能选择球、书、杯子、瓶子、泰迪熊玩偶。目标保存在发布的工作流快照中，旧课堂继续使用旧快照。这里不是开放世界视觉问答，也不是服装、颜色、字母或任意词汇辨识。
 
 - 本地模型仍是原固定 SHA-256 的 EfficientDet Lite0，类别一一对应 `sports ball`、`book`、`cup`、`bottle`、`teddy bear`。
-- 摄像头仍由孩子主动开启，处理本地画面，连续 3 帧达到目标阈值（0.65）才产生本次实物观察；弱识别、未知类别、设备不可用或超时保持未验证。其他已支持物体在目标完全未出现且分数至少 0.8 时可触发其他物体分支，不计为答错；不确定不代表未掌握。
+- 摄像头仍由孩子主动开启，处理本地画面，至少 3 帧且连续覆盖 500ms、每帧新鲜且符合中央完整物体约束、达到目标阈值（0.65）才产生本次镜头观察；弱识别、未知类别、设备不可用或超时保持未验证。其他已支持物体在目标完全未出现且分数至少 0.8 时可触发其他物体分支，不计为答错；不确定不代表未掌握。
 - 后端按当前活动发布版本接受精确目标 slug 或 `other`，拒绝其他任意字符串和非球云端事件。既有球类视觉服务只在球活动可用，且仍需要家长授权和本次确认；非球目标不传送云端图像。
-- 浏览器端分类器输出不等于现场真实物体、学习者主动拿出或长期能力。测试使用合成类别结果和合成课堂证据；实际相机、实际光照条件、移动设备性能和识别准确率尚需真机验证。本地模型若加载失败，应走未验证分支，不应模拟正确结果。
+- 浏览器端分类器输出不等于现场真实三维物体、学习者主动拿出或长期能力：实体物品、物品照片、屏幕或印刷品都可能生成相同类别结果。保留“找实物”的练习指令，成功反馈描述为镜头识别观察；历史 physical_correct 结果码和课堂分支保持不变，家长与教研统计归入观察，不记作计分答对。仅镜头观察结课不会生成计分复习；包含独立计分选择题的结课仍正常生成 1/7 日复习。历史事件、已开始或结束的复习记录未删除；旧的仅观察且未开课的计分复习不再被当作计分推荐。真实摄像头、真实光照及移动设备性能尚需真机验证。本地模型若加载失败，应走未验证分支，不应模拟正确结果。
 
 旧 `my-toys` 球流程及分支仍保留，可独立运行。教研演练模拟已选目标，不打开摄像头。教师可以把图片/跟读活动作为替代分支。
 
 Camera permission is user-paced; the **20-second local startup budget** begins only after permission is granted. It covers video playback, SDK import, WASM resolution and detector creation. If startup fails or expires, the stream is stopped, a late detector is closed, and the activity takes its existing unavailable/unverified path (picture fallback or the published workflow's next step). The child's configured response window begins only after the detector is ready. Stop, skip and backgrounding continue to invalidate older async operations; a late permission grant is stopped without recording an attempt. The production-bundle browser test `tests/camera_startup_browser.py` uses synthetic camera streams/SDK promises to verify these races; it is not evidence of real handset camera performance.
 
 For the hosted pilot, check the actual HTTPS asset delivery in addition to `/api/health`: the same-origin `/vendor/ball-detector.tflite` must match the SHA-256 in `frontend/scripts/prepare-vision.mjs`, and both `/vendor/wasm/vision_wasm_{internal,nosimd_internal}.{js,wasm}` variants must be served successfully (WASM with `application/wasm`). A green API health endpoint does not prove these assets are present or that the handset can initialize its detector.
+
+
+## 本地浏览器模型对照（不接真实相机）
+
+评测脚本 tests/vision_model_eval.py 与测试照片 tests/fixtures/vision-eval/ 一同固定。先正常构建 frontend；脚本使用实际打包后的 MediaPipe Tasks Vision WASM、同一 CPU VIDEO 配置（scoreThreshold 0.4、maxResults 4）以及从产品 vision-targets.ts 编译的帧规则。浏览器由受控 canvas 新鲜帧驱动，摄像头和麦克风无需启用，禁用外部请求。仅测试照片及检测输出参与评测，不采集/上传用户画面。每个源照片有正常、调暗、边缘小框和不匹配类别四种场景；另有每类首张照片模拟显示屏，以及空场景。每场景使用同一 2.2 秒窗口，最多计算该场景是否满足完整、中央、稳定的新鲜目标框一次；重复帧不是独立样本。其他物体稳定只意味着可展示确认按钮，不自动计分。
+
+复现（桌面 Windows 示例，Linux 可自行设置相应可执行文件路径）：
+
+    cd frontend
+    npm ci
+    npm run build
+    cd ..
+    # SFB_CHROME 指定本机 Chrome 可执行文件，SFB_NODE 指定 Node
+    # SFB_VISION_REPORT 可选，指向独立工作区的 JSON 输出
+    # SFB_VISION_CANDIDATE_DIR 可选，存放下列固定文件
+    python tests/vision_model_eval.py
+
+候选模型来自 [Google MediaPipe 官方任务文档](https://developers.google.com/edge/mediapipe/solutions/vision/object_detector)；[Lite2 模型说明及哈希](https://huggingface.co/litert-community/MediaPipe-ObjectDetector-EfficientDet-Lite2) 和 [SSD MobileNet V2 模型说明及哈希](https://huggingface.co/litert-community/MediaPipe-ObjectDetector-SSD-MobileNet-V2) 明确 Apache-2.0，并指向固定版本的 Google Storage 原件。候选仅放置在独立评测目录，不修改生产模型文件：
+
+| 文件名 | 官方固定版本 |
+| --- | --- |
+| lite2-int8.tflite | [Lite2 int8](https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/int8/1/efficientdet_lite2.tflite) |
+| lite2-float32.tflite | [Lite2 float32](https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float32/1/efficientdet_lite2.tflite) |
+| ssd-mobilenet-v2-float32.tflite | [SSD float32](https://storage.googleapis.com/mediapipe-models/object_detector/ssd_mobilenet_v2/float32/1/ssd_mobilenet_v2.tflite) |
+
+脚本逐字节校验官方哈希；默认只测当前固定 Lite0，指定候选目录即对照全部候选。模拟屏幕由同一照片加边框合成，不是拍摄真实打印品。计时仅为 Windows 390px Chromium WASM 推理，不是手机端启动、播放、联网或课堂整体时延。正常照片/调暗照片识别率不是通用准确率；不把模拟屏幕识别当作真实三维物体证明。
+
+### 2026-12-30 实测结果（11 张照片、每模型 54 个场景）
+
+| 模型 | 正常+调暗目标保持 | 不匹配/小边缘/空场景误接受目标 | 模拟显示屏保持 | CPU WASM 推理中位数/P95 |
+| --- | ---: | ---: | ---: | ---: |
+| lite0-float32 | 7/22 | 0/27 | 2/5 | 64.2 / 69.1 ms |
+| lite2-int8 | 6/22 | 0/27 | 2/5 | 156.6 / 163.1 ms |
+| lite2-float32 | 6/22 | 0/27 | 2/5 | 179.5 / 188.5 ms |
+| ssd-mobilenet-v2-float32 | 6/22 | 0/27 | 2/5 | 49.0 / 54.6 ms |
+
+结论：保持 Lite0 固定权重和原阈值。Lite2 两种精度耗时增加且在这组样本未改善目标保持；SSD 更快，但也未提升目标保持，暂不切换。当前 Lite0 的正常+调暗样本分项：球 0/4、书 0/4、杯子 4/4、瓶子 1/6、泰迪熊 2/4。这些是取样场景数，不是模型通用准确率、现场实时成功率或真实手机成绩。古籍和异形玻璃瓶尤其不代表现代教材和普通水杯；古瓶输出了 vase，不能将花瓶或其他近邻类别擅自改成 bottle。不同类别、实际家庭光照与手机需继续扩展评测，球/书没有在当前样本取得可靠保持。
+
+四个模型都在 5 个模拟显示屏场景中的 2 个（杯子和泰迪熊）满足保持，证明二维图像识别不能验证物理实物；此处是合成屏幕而非实物照片与真实打印品对照。tests/local_vision_browser.py 用当前 Lite0 在真实 React/FastAPI/PostgreSQL 课堂中重放模拟屏幕杯子，观察成功并保留历史事件码，家长能力记录和教师统计观察 1、答对 0、有效计分 0，不生成计分复习；同一课堂刷新保留、不发送像素、不请求外部服务。另保留已知弱球图的超时/图片选择回退。
+
+每场景汇总见 tests/fixtures/vision-eval/evaluation-summary.json。运行脚本可生成包含全部实际帧分数、类别、耗时的详细报告；这些采样只来自公开授权测试照片，不来自用户相机。

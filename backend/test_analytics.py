@@ -1,5 +1,5 @@
 from fastapi.testclient import TestClient
-from analytics import summarize
+from analytics import classify, summarize
 from main import create_app
 from test_main import database,HEADERS
 
@@ -10,8 +10,11 @@ def test_analytics_denominator_and_retakes():
           dict(base,retake=0,result="vision_uncertain",count=3),
           dict(base,retake=1,result="physical_correct",count=1)]
     first,retest=summarize(rows)
-    assert (first["valid"],first["incorrect"],first["unverified"])==(2,0,3)
-    assert retest["retake"]==1 and retest["valid"]==1
+    assert (first["valid"],first["correct"],first["incorrect"],first["unverified"],first["observation"])==(0,0,0,3,2)
+    assert retest["retake"]==1 and retest["valid"]==0 and retest["observation"]==1
+    assert classify("physical_correct")=="observation"
+    mixed=summarize(rows+[dict(base,retake=0,result="picture_correct",count=1)])[0]
+    assert mixed["valid"]==1 and mixed["correct"]==1 and mixed["observation"]==2
 
 
 def test_analytics_requires_editor_and_counts_missing(database):

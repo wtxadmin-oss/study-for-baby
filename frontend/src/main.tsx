@@ -57,7 +57,7 @@ const wasmURL = import.meta.env.VITE_VISION_WASM_URL ??
 // Permission prompts are user-paced. Only the post-grant startup is bounded.
 const cameraStartupMs = 20_000;
 const captions: Record<string,string> = {
-  physical_correct:'Yes! A ball! 本次是实物识别。',
+  physical_correct:'Yes! A ball! 镜头识别到球了。',
   picture_correct:'Yes! A ball! 本次是图片指认。',
   picture_other:'This is the ball. 我们下次再试。',
   other_object:'That looks like something else. 试试看图片。',
@@ -74,7 +74,7 @@ const captions: Record<string,string> = {
 function Takeaways({room}: {room: Classroom}) {
   const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
   if(workflowEvidence.length){
-    const description:Record<string,string>={pupil_audio_completed:'学生用书原音已完整播放（观察，不代表听懂）',pupil_audio_unavailable:'学生用书原音跳过（未验证，保留阅读）',workbook_audio_completed:'原练习册原音已播放结束（观察记录，未验证听懂）',workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:(room.timed_source_kind==="scene"||room.timed_source_kind==="image")?'无原素材观察，画面理解未验证':room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'观察到指定实物',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    const description:Record<string,string>={pupil_audio_completed:'学生用书原音已完整播放（观察，不代表听懂）',pupil_audio_unavailable:'学生用书原音跳过（未验证，保留阅读）',workbook_audio_completed:'原练习册原音已播放结束（观察记录，未验证听懂）',workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:(room.timed_source_kind==="scene"||room.timed_source_kind==="image")?'无原素材观察，画面理解未验证':room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'镜头识别到目标（观察，不证明是实物或已掌握）',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
     return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       {room.caption_course&&workflowEvidence.some(e=>e.result==='media_unavailable'||e.result==='caption_unverified')&&
@@ -96,7 +96,7 @@ function Takeaways({room}: {room: Classroom}) {
   const classified = (result?: string) => result?.endsWith('_correct') ? '本次选对了。' :
     result?.endsWith('_other') ? '本次选了另一张图。' : '没有记录。';
   const physicalText: Record<string, string> = {
-    physical_correct: '镜头识别到了球。',
+    physical_correct: '镜头识别到了球（观察记录，不证明是实物或已掌握）。',
     camera_unavailable: '没有使用可用的摄像头，未验证实物。',
     vision_uncertain: '镜头没看清，未验证实物。',
     timeout: '时间内未识别到球，不能判断有没有拿对。',
@@ -303,7 +303,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const displayedPrompt = room ? roomPrompt(room) : null;
   const pictureOnly = room?.course.flow === 'picture';
   const workflowResult = room?.evidence?.some(e=>e.stage.startsWith('w-'));
-  const caption = workflowResult && room?.result === 'physical_correct' ? '识别到目标实物！本次观察已记录。' :
+  const caption = workflowResult && room?.result === 'physical_correct' ? '镜头识别到目标！本次观察已记录。' :
     workflowResult && room?.result === 'timeout' ? '这次没有识别到目标，未验证实物。' : (pictureOnly || room?.course.customized) && room?.result && /^(picture|transfer)_/.test(room.result) ? ({picture_correct:'答对了！',picture_other:'选了另一张图片。',transfer_correct:'换一张图也认出来了！',transfer_other:'这次选了另一张图。'} as Record<string,string>)[room.result] : room?.result && captions[room.result];
 
   const cue=useSyncExternalStore(teacherAudio.subscribe,teacherAudio.snapshot);
@@ -714,7 +714,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{onClearRoom(room.session_id);setRoom(null);}}>选其他课程</button>}
         </>}
-        <footer>课程 V{room.course.version} · 默认实物识别在设备本地；录音及可选云端媒体仅在本次明确授权后传输</footer>
+        <footer>课程 V{room.course.version} · 默认镜头识别在设备本地；录音及可选云端媒体仅在本次明确授权后传输</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}
       </div>

@@ -34,7 +34,7 @@ const clips: Record<string,string> = {
   'which-one-is-a-ball-v1':'Which one is a ball?',
 };
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const stageLabels: Record<Stage,string> = {listening:'听音选图',listening_choice:'听音选图',demo:'示范',vision:'实物识别',picture:'图片选择',transfer:'换图再认'};
+const stageLabels: Record<Stage,string> = {listening:'听音选图',listening_choice:'听音选图',demo:'示范',vision:'镜头找实物',picture:'图片选择',transfer:'换图再认'};
 
 function describeError(error: unknown) {
   const code = error instanceof ApiError ? error.status : 0;
@@ -340,7 +340,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
               <option value="single">单步</option><option value="full">完整小课</option>
             </>}
           </select></label>
-          {draft.activities.vision && <label>实物识别等待秒数<input type="number" min={1} max={60} step={1}
+          {draft.activities.vision && <label>镜头识别等待秒数<input type="number" min={1} max={60} step={1}
             value={draft.timeout_seconds} onChange={e=>edit({...draft,timeout_seconds:e.target.valueAsNumber || 1})}/></label>}
           {draft.flow === 'picture' && <label className="inline-field"><input type="checkbox"
             checked={Boolean(draft.activities.listening)} onChange={e=>toggleListening(e.target.checked)}/>启用听音选图</label>}
@@ -430,7 +430,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
         {(room.phase === 'picture' || room.phase === 'transfer') && <Choices room={room} editorKey={pilot ? undefined : key.trim()} disabled={busy}
           choose={id=>rehearse(room.phase === 'picture' ? 'picture' : 'transfer',id)}/>}
         {room.result && <p role="status">
-          {({demo_viewed:'示范完成',physical_correct:'实物识别成功',picture_correct:'图片选择正确',picture_other:'选了另一张图片',
+          {({demo_viewed:'示范完成',physical_correct:'镜头识别到目标（观察）',picture_correct:'图片选择正确',picture_other:'选了另一张图片',
             transfer_correct:'换图辨认正确',transfer_other:'换图选了另一张图片',camera_unavailable:'摄像头不可用，转入图片',
             listening_correct:'模拟听音选择正确',listening_other:'模拟听音选了另一张图片',audio_unavailable:'模拟跳过听音题',
             timeout:'识别超时，转入图片',other_object:'识别到其他物品，转入图片'} as Record<string,string>)[room.result] ?? room.result}

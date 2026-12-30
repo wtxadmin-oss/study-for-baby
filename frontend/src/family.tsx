@@ -299,7 +299,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
           </section>
           <section className="sfb-panel"><h2>最近课堂</h2><p>最近 20 次，每次课堂独立记录，复习与不同版本不合并。</p>
             {recent?.id!==selected||recent.refresh!==progressVersion?<p>最近课堂尚未加载。可点击“查看学习记录”重新加载。</p>:recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
-              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
+              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':r.result==='physical_correct'?'已结束 · 镜头观察（未计分）':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
               {r.started_at&&<small>{new Date(r.started_at).toLocaleString()}</small>}
               {r.unit_progress&&<UnitProgressCard unit={r.unit_progress}/>}
               {!r.unit_progress&&!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。</p>}
@@ -321,7 +321,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
                   <small>共 {x.review_sessions} 次有可比较答题的复习课堂；{x.spaced_incorrect>0?'较长间隔仍有错题，建议继续练习。':x.spaced_correct>0?'已有间隔答对记录，仍需不同例子检验。':'目前仅有不足 24 小时的重复答题记录。'}</small>
                 </article>)}
               </section>
-              <h3>跨课程能力记录</h3>{!data.competencies.length&&<p>当前没有绑定能力点的证据。</p>}
+              <h3>跨课程能力记录</h3><p>镜头识别、跟读与原音播放属于观察记录，不记为答对或证明已掌握。</p>{!data.competencies.length&&<p>当前没有绑定能力点的证据。</p>}
               {data.competencies.map(x=><article className="sfb-result" key={x.competency_id+':'+x.review_days}><strong>{x.term}</strong>
                 <p>{x.review_days?'计划第 '+x.review_days+' 天复习':'常规课堂'} · {x.courses.join('、')} · 最近记录 {new Date(x.latest).toLocaleString()}</p>
                 <p>答对 {x.correct}/{x.valid} · 答错 {x.incorrect} · 未验证 {x.unverified} · 观察 {x.observation}</p>
@@ -331,7 +331,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
                   vary_examples:'试不同场景复测；不能据此认定已经掌握。',
                 }[x.advisory]}</small>}
               </article>)}
-              {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result==="workbook_audio_completed"?"练习册原音播放结束（未验证听懂）":e.result==="pupil_audio_completed"?"学生用书原音播放结束（未验证听懂）":e.result==="pupil_audio_unavailable"?"学生用书原音跳过（未验证）":e.result}：{e.count} 次</p>)}</details>}
+              {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result==="physical_correct"?"镜头识别到目标（观察，不证明是实物或已掌握）":e.result==="workbook_audio_completed"?"练习册原音播放结束（未验证听懂）":e.result==="pupil_audio_completed"?"学生用书原音播放结束（未验证听懂）":e.result==="pupil_audio_unavailable"?"学生用书原音跳过（未验证）":e.result}：{e.count} 次</p>)}</details>}
           </section>}
           <details className="sfb-panel" key={learner.id}><summary>档案设置与隐私</summary>
             <p>录音分别授权；不影响不录音的课堂。离线录音需先在个人电脑安装并启用本机语音模型，不发送给外部语音服务。</p>

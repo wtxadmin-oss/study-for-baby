@@ -1,0 +1,112 @@
+[
+  {
+    "id": "soccer-ground",
+    "target": "ball",
+    "source": "https://commons.wikimedia.org/wiki/File:Soccer_ball_on_ground.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/1/1e/Soccer_ball_on_ground.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "c26dfdad02683aa824e04cbb440e9caacdf69c78e46a7e0114e6ef0d32286ee0",
+    "frame_sha256": "7893cfe8053e7602523931b151d2b036b28b519d638bd34f6251a31b0e7ff6ee",
+    "frame": "soccer-ground.jpg"
+  },
+  {
+    "id": "coffee-mug",
+    "target": "cup",
+    "source": "https://commons.wikimedia.org/wiki/File:Coffee_in_a_mug.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/9/99/Coffee_in_a_mug.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "43e8da33690c6483a50dd2e013c1153c644e7d7ee7e09b7998e6b870df21fcaf",
+    "frame_sha256": "1fc30d2b09633b7bfdbb2b37a848e6287ec07fe5ce3e9c474562d2719b30b424",
+    "frame": "coffee-mug.jpg"
+  },
+  {
+    "id": "tea-mug",
+    "target": "cup",
+    "source": "https://commons.wikimedia.org/wiki/File:Mug_of_English_Breakfast_Tea.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/4/4e/Mug_of_English_Breakfast_Tea.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "f181c89ec90a7d16c297d398158a82d3d7b06d4325029030fd690ae9948a3dd3",
+    "frame_sha256": "d551c050658f146f87aa6f19266899813d84183fd63b535cc7f4e522d360a5d0",
+    "frame": "tea-mug.jpg"
+  },
+  {
+    "id": "glass-bottle-1",
+    "target": "bottle",
+    "source": "https://www.metmuseum.org/art/collection/search/1100",
+    "download": "https://images.metmuseum.org/CRDImages/ad/web-large/DP206754.jpg",
+    "license": "Met Open Access CC0",
+    "source_sha256": "9cd64c31988351f075ab5602ddc43b8f8f3771fb1d1e3e3e11344a53374d5667",
+    "frame_sha256": "6e9f42e28dd4e9f0e96fdcbefd9b6e008d6159a18c12695061419bbe61235b51",
+    "frame": "glass-bottle-1.jpg"
+  },
+  {
+    "id": "glass-bottle-2",
+    "target": "bottle",
+    "source": "https://www.metmuseum.org/art/collection/search/5187",
+    "download": "https://images.metmuseum.org/CRDImages/ad/web-large/DP206768.jpg",
+    "license": "Met Open Access CC0",
+    "source_sha256": "1a3e2905d3f573dbf08ba09ef9908bf056be6a7efc987aca39a148087d00fc5c",
+    "frame_sha256": "2063db554836d1e614af04184b23c51fa59a6c07f7cd80b11aae976da1194913",
+    "frame": "glass-bottle-2.jpg"
+  },
+  {
+    "id": "book-hours",
+    "target": "book",
+    "source": "https://www.metmuseum.org/art/collection/search/684184",
+    "download": "https://images.metmuseum.org/CRDImages/cl/web-large/DP-634-007.jpg",
+    "license": "Met Open Access CC0",
+    "source_sha256": "8bd657bacbc6b170084c70f5e7800572d9faf7caf860f292973c4ed91ff39ce7",
+    "frame_sha256": "cbfbb2c3007f6b93a17919cd52adf07d32056d0e654e7488266456bb1f5445c2",
+    "frame": "book-hours.jpg"
+  },
+  {
+    "id": "book-apocalypse",
+    "target": "book",
+    "source": "https://www.metmuseum.org/art/collection/search/471869",
+    "download": "https://images.metmuseum.org/CRDImages/cl/web-large/DP225775.jpg",
+    "license": "Met Open Access CC0",
+    "source_sha256": "73bfcf5af57b3ae825ad71d9adf8d9067f9a04a839e3ce72c8b6fcd6b4780a77",
+    "frame_sha256": "43b4d6e86983b14acadc8cc3a2f425de8983365d96aef2cf6c762be9716cb73e",
+    "frame": "book-apocalypse.jpg"
+  },
+  {
+    "id": "teddy-striped",
+    "target": "teddy-bear",
+    "source": "https://commons.wikimedia.org/wiki/File:EmiMa-005.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/b/b6/EmiMa-005.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "31d64858398b3d74720ee47560bda7091123c05debc3776ac103d7fa82c82f4e",
+    "frame_sha256": "5eca1a88a9c06c682d36dbbc385ced60bddbdf964275bfa67d0d0b4e8ebec1ab",
+    "frame": "teddy-striped.jpg"
+  },
+  {
+    "id": "teddy-fat",
+    "target": "teddy-bear",
+    "source": "https://commons.wikimedia.org/wiki/File:Fat_teddy_bear.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/3/30/Fat_teddy_bear.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "440d74a0a01ffd92038eadd52cb3efe9ceedff64cf827f38d960573e3802bf4b",
+    "frame_sha256": "1887bbce1d949713d2e6b3433fb955adfc71275dc1aca831ca1a759ad4df7160",
+    "frame": "teddy-fat.jpg"
+  },
+  {
+    "id": "water-bottle",
+    "target": "bottle",
+    "source": "https://commons.wikimedia.org/wiki/File:Bottle_of_Water.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/a/ad/Bottle_of_Water.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "b4d965947b7ae8ac71276e44737447de0f2573a59271263f655b6f527973d872",
+    "frame_sha256": "a1d1987b35e3e1ca02b287a03d52b2fea13fed92a2dcb704cf5cd08e3ef5cbdc",
+    "frame": "water-bottle.jpg"
+  },
+  {
+    "id": "basketball",
+    "target": "ball",
+    "source": "https://commons.wikimedia.org/wiki/File:Bola_de_basquete_no_ch%C3%A3o_da_quadra.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/9/9f/Bola_de_basquete_no_ch%C3%A3o_da_quadra.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "0af6f5d2bdcfdb1ccf3942ee3fd068b45353626cd2e5b552483c43e47a65e008",
+    "frame_sha256": "c2e1866c7f32752e08b1f933c0325461de6b45a62f7586e662dfc47f6ceb9cd0",
+    "frame": "basketball.jpg"
+  }
+]

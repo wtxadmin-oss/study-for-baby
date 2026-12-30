@@ -54,9 +54,13 @@ def test_route_audit_covers_real_state_machine_without_writing(client, database)
 
 def test_legacy_and_derived_phase_collision(client):
     legacy = preview(client, preview_course(client, "my-toys"))["route_audit"]
-    assert not legacy["issues"] and not legacy["unreachable"] and legacy["unscored_path"] is None
+    assert not legacy["issues"] and not legacy["unreachable"]
+    assert legacy["unscored_path"]==[{"stage":"vision","result":"physical_correct","target":"done"}]
     assert {edge["result"] for edge in legacy["edges"] if edge["stage"] == "vision"} == {
         "physical_correct","other_object","vision_uncertain","camera_unavailable","timeout"}
+    from test_course_order import branch_draft
+    camera_path=audit_routes(Draft.model_validate(branch_draft()))["unscored_path"]
+    assert camera_path==[{"stage":"w-camera","result":"physical_correct","target":"done"}]
     template = preview_course(client, "my-colors")["draft"]
     picture = template["activities"]["picture"]
     template["workflow"] = [

@@ -12,14 +12,14 @@ const stageName={test:'测试',gray:'灰度',formal:'正式'};
 const stageHelp={test:'内部验课',gray:'小范围试用',formal:'用于正式课堂'};
 const decisionName={pending:'待审核',approved:'已批准',rejected:'已驳回'};
 const activities:Record<string,string>={
-  demo:'示范',picture:'看图选择',letter:'字母练习',speaking:'开口练习',vision:'实物识别',
+  demo:'示范',picture:'看图选择',letter:'字母练习',speaking:'开口练习',vision:'镜头找实物',
   listening:'听音',listening_choice:'听音选图',transfer:'换图再认',done:'结课',
 };
 const outcomes:Record<string,string>={
   demo_viewed:'完成示范',picture_correct:'图片选择正确',picture_other:'选择另一张图片',
   transfer_correct:'换图辨认正确',transfer_other:'换图选了另一项',
   audio_played:'播放完成',audio_unavailable:'跳过音频',listening_correct:'听音选图正确',
-  listening_other:'听音选了另一张图',physical_correct:'检测到目标',camera_unavailable:'摄像头不可用',
+  listening_other:'听音选了另一张图',physical_correct:'镜头识别到目标（观察）',camera_unavailable:'摄像头不可用',
   timeout:'检测超时',practice_completed:'完成练习',practice_skipped:'跳过练习',
 };
 async function request<T>(path:string,key:string,reviewer=false,body?:unknown):Promise<T>{
