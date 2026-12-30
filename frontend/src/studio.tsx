@@ -15,6 +15,7 @@ import {isListeningChoice} from './room-view';
 import {LessonAudio} from './room-view';
 import './studio-layout.css';
 import {StudioRouteAudit,routeEdgeKey} from './studio-route-audit';
+import {branchFields,planWorkflowLayout,type LayoutAction,type LayoutProposal} from './studio-workflow-layout';
 
 type PictureStage = 'listening'|'demo'|'picture'|'transfer';
 const pictureStages: PictureStage[]=['listening','demo','picture','transfer'];
@@ -46,7 +47,6 @@ function describeError(error: unknown) {
 
 type ApprovedImage = {id:string;name:string};
 type ApprovedAudio = ApprovedImage & {transcript:string};
-const branchFields = ['on_correct','on_other','on_skip'] as const;
 const branchLabels = {on_correct:'答对或识别到目标实物',on_other:'答错或识别到其他物体',on_skip:'跳过或未能识别'};
 const feedbackFields = ['feedback_correct','feedback_other','feedback_skip','feedback_completed'] as const;
 const feedbackLabels = {feedback_correct:'答对反馈',feedback_other:'答错反馈',feedback_skip:'跳过反馈',feedback_completed:'完成反馈'};
@@ -106,12 +106,13 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
   const [room,setRoom] = useState<Classroom|null>(null);
   const [history,setHistory] = useState<Attempt[]>([]);
   const [coveredRoutes,setCoveredRoutes] = useState<string[]>([]);
+  const [pendingLayout,setPendingLayout] = useState<LayoutProposal|null>(null);
   const [busy,setBusy] = useState(false);
   const [stale,setStale] = useState(false);
   const [status,setStatus] = useState('');
   const [preparationId,setPreparationId] = useState<string|undefined>(undefined);
 
-  function clearPreview() {setPreview(null);setRoom(null);setHistory([]);setCoveredRoutes([]);}
+  function clearPreview() {setPreview(null);setRoom(null);setHistory([]);setCoveredRoutes([]);setPendingLayout(null);}
   function select(next: Template|null) {
     setActiveStep(null);setNewSlug(null);setTemplate(next);setDraft(next?.draft ?? null);clearPreview();setStale(false);
     setPreparationId(undefined);setStatus('');
@@ -155,17 +156,25 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
     edit({...draft,activities,order});
   }
 
-  function updateWorkflow(layout:WorkflowStep[]) {
+  function applyLayout(proposal:LayoutProposal) {
     if(!draft)return;
-    const workflow=layout.map((step,index)=>{
-      const next={...step};
-      const allowed=new Set<string>(['done',...layout.slice(index+1).map(item=>item.id)]);
-      for (const field of branchFields) {
-        if(next[field] && !allowed.has(next[field])) next[field]=null;
-      }
-      return next;
-    });
-    edit({...draft,workflow});
+    edit({...draft,workflow:proposal.workflow});
+    setActiveStep(proposal.selectedId);
+    setStatus(proposal.repairs.length?'已按确认调整顺序和受影响分支，请重新预览演练。':
+      '已调整活动，保留有效分支；默认下一步跟随新顺序，请重新预览演练。');
+  }
+  function requestLayout(id:WorkflowStep['id'],action:LayoutAction) {
+    if(!draft?.workflow||busy)return;
+    const plan=planWorkflowLayout(draft.workflow,id,action);
+    if(plan.kind==='noop')return;
+    if(plan.kind==='blocked'){
+      setPendingLayout(null);
+      setStatus({source_bound:'原书、原素材及其关联检查的顺序由来源固定，请在来源备课入口调整。',
+        last_activity:'课程至少保留一个活动。',last_scored:'至少保留一个可计分的选择、字母、听力或理解活动。'}[plan.reason]);
+      return;
+    }
+    if(plan.kind==='repair'){setPendingLayout(plan.proposal);setStatus('');return;}
+    applyLayout(plan.proposal);
   }
 
   function configureStage(stage: PictureStage, action: 'add'|'remove'|'up'|'down') {
@@ -241,7 +250,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
   }
 
   async function buildPreview() {
-    if (!draft || !template || busy || stale || slugInvalid) return;
+    if (!draft || !template || busy || stale || slugInvalid || pendingLayout) return;
     setBusy(true);clearPreview();setStatus('');
     try {
       const result = await previewCourse(pilot ? '' : key.trim(),newSlug?.trim() ?? template.course_id,newSlug === null ? template.version : 0,draft,preparationId);
@@ -269,7 +278,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
   }
 
   async function publish() {
-    if (!preview || !template || busy || stale) return;
+    if (!preview || !template || busy || stale || pendingLayout) return;
     setBusy(true);setStatus('');
     try {
       const next = await publishCourse(pilot ? '' : key.trim(),preview.preview_token);
@@ -298,7 +307,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
         <div><span className="studio-kicker">课程设计</span><h1>课程编辑器</h1><p>编辑教学活动、演练课堂，并提交审核或发布。</p></div>
         {template && draft && <div className="studio-product-actions"><span className="studio-version">{newSlug!==null?'新课程草稿':template.version?'正式 V'+template.version:'未发布'}</span>
           {!pilot && <LocalDraftControls editorKey={key.trim()} courseId={newSlug?.trim() ?? template.course_id} baseVersion={newSlug===null?template.version:0} draft={draft} onRestore={edit} compact disabled={busy||slugInvalid||stale}/>}
-          <button type="button" onClick={buildPreview} disabled={busy || stale || slugInvalid || !draft.title.trim()}>生成预览</button></div>}
+          <button type="button" onClick={buildPreview} disabled={busy || stale || slugInvalid || !!pendingLayout || !draft.title.trim()}>生成预览</button></div>}
       </header>
       {pilot === null && <p>正在检查教研服务… <button className="secondary" onClick={()=>location.reload()}>重新连接</button></p>}
       {!embedded && pilot !== null && !authenticated && <form className="studio-form" onSubmit={load}>
@@ -427,7 +436,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
             timeout:'识别超时，转入图片',other_object:'识别到其他物品，转入图片'} as Record<string,string>)[room.result] ?? room.result}
         </p>}
         <div className="actions">
-          <ReviewControls editorKey={pilot ? '' : key.trim()} previewToken={preview.preview_token} history={history} done={room.phase==='done'} busy={busy} onPublish={publish}/>
+          <ReviewControls editorKey={pilot ? '' : key.trim()} previewToken={preview.preview_token} history={history} done={room.phase==='done'} busy={busy||!!pendingLayout} onPublish={publish}/>
           <button disabled={busy} className="secondary" onClick={()=>{setRoom(preview.room);setHistory([]);}}>重新演练</button>
           <button disabled={busy} className="secondary" onClick={clearPreview}>取消预览</button>
         </div>
@@ -449,6 +458,21 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
         </article>
         <aside className="studio-panel studio-inspector" aria-label="步骤配置">
           <div className="studio-section-title"><h2>步骤配置</h2><span>{selected?.label}</span></div>
+          {pendingLayout&&<section className="studio-layout-review" aria-label="调整活动前核对分支">
+            <strong>这次{pendingLayout.action==='remove'?'移除':'移动'}会使 {pendingLayout.repairs.length} 条原有分支失效</strong>
+            <p>原草稿和演练尚未改变。确认后，以下分支改为新顺序的下一步；其他显式分支保留。</p>
+            <ul>{pendingLayout.repairs.map(repair=>{
+              const name=(id:string)=>id==='done'?'结束课堂':outline.find(item=>item.id===id)?.activity.prompt??id;
+              return <li key={repair.source+':'+repair.field}>
+                <b>{name(repair.source)} · {branchLabels[repair.field]}</b>
+                <span>{name(repair.oldTarget)} → {name(repair.nextTarget)}（{repair.reason==='removed'?'原目标被移除':'原目标在当前活动之前，不能回跳'}）</span>
+              </li>;
+            })}</ul>
+            <div className="studio-step-toolbar">
+              <button type="button" className="secondary" onClick={()=>setPendingLayout(null)}>取消调整</button>
+              <button type="button" disabled={busy} onClick={()=>applyLayout(pendingLayout)}>确认调整分支</button>
+            </div>
+          </section>}
           <div className="studio-step-toolbar">
             <button className="secondary" type="button" onClick={()=>void refreshImages()}>载入已审核图片与录音</button>
             {draft.workflow && <button type="button" className="secondary" onClick={()=>void refreshCompetencies()}>载入已审核能力目标</button>}
@@ -456,7 +480,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
           {draft.workflow ? <>
               <div>{draft.workflow.map((step,index,list)=>{
                 if(step.id!==selectedId)return null;
-                const revise=(change:Partial<WorkflowStep>)=>updateWorkflow(list.map(item=>item.id===step.id?{...item,...change}:item));
+                const revise=(change:Partial<WorkflowStep>)=>edit({...draft,workflow:list.map(item=>item.id===step.id?{...item,...change}:item)});
                 const scored=step.kind==='picture'||step.kind==='letter'||step.kind==='vision'||step.kind==='listening';
                 const skips=step.kind==='speaking'||step.kind==='vision'||step.kind==='listening';
                 const destinations=list.slice(index+1);
@@ -505,8 +529,12 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
                   {feedbackFields.filter(field=>field==='feedback_completed' || (field==='feedback_skip'?skips:scored)).map(field=>
                     <label key={field}>{feedbackLabels[field]}<input value={step[field]??''} maxLength={160} onChange={ev=>revise({[field]:ev.target.value.trim()?ev.target.value:null})}/></label>)}
                   </details>
-                  <div className="studio-step-toolbar"><button type="button" disabled={index===0} onClick={()=>{const next=[...list];[next[index-1],next[index]]=[next[index],next[index-1]];updateWorkflow(next);}}>上移活动</button>
-                  <button type="button" disabled={list.length===1} onClick={()=>updateWorkflow(list.filter(item=>item.id!==step.id))}>移除活动</button></div>
+                  <div className="studio-step-toolbar">
+                    <button type="button" disabled={index===0} onClick={()=>requestLayout(step.id,'up')}>上移活动</button>
+                    <button type="button" disabled={index===list.length-1} onClick={()=>requestLayout(step.id,'down')}>下移活动</button>
+                    <button type="button" disabled={list.length===1} onClick={()=>requestLayout(step.id,'remove')}>移除活动</button>
+                  </div>
+                  <small>默认下一步跟随活动顺序；无效的显式分支需要单独确认。</small>
                 </fieldset>;
               })}</div>
           </> : <>
