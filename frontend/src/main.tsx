@@ -13,7 +13,7 @@ import {ReviewDesk,TeacherReviewList} from './review';
 import {Materials} from './materials';
 import {TeacherShell} from './teacher-shell';
 import {SourceCoach,SpeechPanel,VisionAssist} from './media-runtime';
-import {classifyVisionFrame, isVisionTarget, visionTargets} from './vision-targets';
+import {holdVisionFrame,observeVisionFrame,stableVisionHold,visionFreshMs,isVisionTarget,visionTargets,type VisionHold} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia, ReviewedScene} from './room-view';
 import {isListeningChoice} from './room-view';
@@ -137,6 +137,8 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [cameraGuide,setCameraGuide]=useState('');
+  const [otherReady,setOtherReady]=useState(false);
   const [openSourceReview,setOpenSourceReview]=useState<string|null>(null);
   const [openTimedReview,setOpenTimedReview]=useState<string|null>(null);
   const [courses, setCourses] = useState<CourseSummary[]|null>(null);
@@ -152,12 +154,14 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const timer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const generation = useRef(0);
   const cameraRequested = useRef(false);
+  const cameraAlternative=useRef<{generation:number;confidence:number;observedAt:number}|null>(null);
   const sending = useRef(false);
   const pending = useRef<Attempt|null>(null);
   const stopCamera = () => {
     generation.current++;
     cameraRequested.current = false;
     setCameraReady(false);
+    setCameraGuide('');setOtherReady(false);cameraAlternative.current=null;
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
     stream.current?.getTracks().forEach(track => track.stop());
@@ -465,7 +469,10 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       // The child's answer window begins only after the detector is ready.
       setStatus('把'+visionTargets[target].label+'举到镜头前。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以随时切到图片。'));
       const deadline = performance.now() + 1000 * room.course.timeout_seconds;
-      let streak = 0, lastFrame = -1, priorChoice = '', weakTarget = 0;
+      let hold:VisionHold|null=null,lastFrame=-1,lastPresented=-1,lastFreshAt=performance.now(),weakTarget=0;
+      const label=visionTargets[target].label;
+      const resetAlternative=()=>{cameraAlternative.current=null;setOtherReady(false);};
+      const guides={search:'把'+label+'放进镜头中央的框里。',move:'把物品移到框中央，靠近一些，别挡住它。',one:'一次只举一个物品，让 Momo 看清楚。',clear:'Momo 还没看清，稳稳举住试试。'};
       const sample = () => {
         if (token !== generation.current) return;
         if (performance.now() >= deadline) {
@@ -474,14 +481,26 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           return;
         }
         try {
-          if (v.readyState >= 2 && v.currentTime !== lastFrame) {
-            lastFrame = v.currentTime;
-            const categories = model.detectForVideo(v, performance.now()).detections.flatMap(x=>x.categories);
-            const {choice,confidence,weak}=classifyVisionFrame(categories,target,Boolean(room.course.customized));
-            weakTarget = Math.max(weakTarget,weak);
-            streak = !choice ? 0 : choice === priorChoice ? streak + 1 : 1;
-            priorChoice = choice ?? '';
-            if (streak >= 3 && choice) {void record('vision',choice,confidence,'local');return;}
+          const now=performance.now();
+          const presented=v.getVideoPlaybackQuality?.().totalVideoFrames;
+          if(v.readyState>=2&&v.currentTime>lastFrame&&(presented===undefined||presented>lastPresented)){
+            lastFrame=v.currentTime;lastPresented=presented??lastPresented;lastFreshAt=now;
+            const frame=observeVisionFrame(model.detectForVideo(v,now).detections,target,Boolean(room.course.customized),v.videoWidth,v.videoHeight);
+            hold=holdVisionFrame(hold,frame,now);
+            if(frame.kind==='guide'){
+              weakTarget=Math.max(weakTarget,frame.weak);
+              resetAlternative();setCameraGuide(guides[frame.reason]);
+            }else if(stableVisionHold(hold)){
+              if(hold.candidate.choice===target){void record('vision',target,hold.confidence,'local');return;}
+              // Another object may be background scenery rather than the child's
+              // answer. A fresh, explicit confirmation is needed for that branch.
+              cameraAlternative.current={generation:token,confidence:hold.confidence,observedAt:hold.lastAt};
+              setOtherReady(true);setCameraGuide('Momo 看到了别的物品。再找找'+label+'吧！');
+            }else{
+              resetAlternative();setCameraGuide('稳稳举住，Momo 正在看…');
+            }
+          }else if(now-lastFreshAt>visionFreshMs){
+            hold=null;resetAlternative();setCameraGuide('镜头画面暂时没有更新，请重新举起物品。');
           }
           timer.current = setTimeout(sample,180);
         } catch {void record('camera_unavailable');}
@@ -522,7 +541,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         <div className="actions"><button className="secondary" onClick={()=>readPractice(room.caption_review!.text)}>听 Momo 读这一段</button>
           <button onClick={()=>{stopPlayback();setOpenTimedReview(null);}}>返回课堂（不计分）</button></div>
         </section>:<>
-        <div className="class-instruction"><TeacherAvatar action={room.caption_source_missing?"show":room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={workbookAudioPlaying||micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy||workbookAudioPlaying?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy||workbookAudioPlaying?'idle':cue,workbookAudioPlaying?'正在播放教材原音':micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':room.caption_source_missing?((room.timed_source_kind==='scene'||room.timed_source_kind==='image')?'本次画面未验证':room.timed_source_kind==='transcript'?'本次转写未验证':'本次字幕未验证'):isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
+        <div className="class-instruction"><TeacherAvatar action={room.caption_source_missing?"show":room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={cameraReady||workbookAudioPlaying||micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy||workbookAudioPlaying?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy||workbookAudioPlaying?'idle':cue,workbookAudioPlaying?'正在播放教材原音':micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':room.caption_source_missing?((room.timed_source_kind==='scene'||room.timed_source_kind==='image')?'本次画面未验证':room.timed_source_kind==='transcript'?'本次转写未验证':'本次字幕未验证'):isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && !room.caption_source_missing && room.activity?.kind!=='media' && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
           <button className="secondary" disabled={workbookAudioPlaying||micBusy||busy} onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
@@ -600,7 +619,18 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         {room.phase === 'demo' && !pending.current && <div className="actions">
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}
-        <video ref={video} className={camera?'camera':'hidden'} muted autoPlay playsInline />
+        <div className={camera?'camera-frame':'hidden'}>
+          <video ref={video} className="camera" muted autoPlay playsInline />
+          {cameraReady&&<div className={'camera-guide'+(otherReady?' is-retry':'')} aria-hidden="true"/>}
+        </div>
+        {cameraReady&&cameraGuide&&<p className="camera-tip" role="status">{cameraGuide}</p>}
+        {cameraReady&&otherReady&&<button type="button" className="secondary" onClick={()=>{
+          const seen=cameraAlternative.current;
+          if(!seen||seen.generation!==generation.current||performance.now()-seen.observedAt>visionFreshMs){
+            cameraAlternative.current=null;setOtherReady(false);setCameraGuide('Momo 暂时没看清，请把物品重新举到框里。');return;
+          }
+          void record('vision','other',seen.confidence,'local');
+        }}>确认这是我找到的其他物品</button>}
         {(room.phase==='vision'||(room.activity?.kind==='vision'&&room.activity.target==='ball')) && cameraReady &&
           <VisionAssist key={room.session_id+':'+room.phase} sessionId={room.session_id} video={video}
             onObservation={(label,confidence)=>record('vision',label==='ball'?'ball':'other',confidence,'cloud')}/>}

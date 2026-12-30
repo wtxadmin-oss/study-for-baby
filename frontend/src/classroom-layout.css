@@ -26,7 +26,11 @@
 .classroom-page .class-body .toy-choice:hover,.classroom-page .class-course:hover{outline:2px solid var(--teal);outline-offset:2px}
 .classroom-page .class-body .toy-choice svg,.classroom-page .class-body .toy-choice img{max-width:100%;width:min(100%,180px);height:auto;max-height:145px;object-fit:contain}
 .classroom-page .class-body > .stage-asset{display:grid;place-items:center;margin:0 auto 18px;min-height:130px;max-width:340px;border-radius:20px;background:#fff6e4}
-.classroom-page .camera{width:100%;max-width:530px;aspect-ratio:4/3;object-fit:cover;background:#172b2b;border-radius:20px}
+.classroom-page .camera-frame{position:relative;width:100%;max-width:530px;margin:12px auto;border-radius:20px;overflow:hidden;background:#172b2b}
+.classroom-page .camera-frame .camera{width:100%;max-width:none;aspect-ratio:auto 4/3;object-fit:contain;background:#172b2b;border-radius:0;margin:0;display:block}
+.classroom-page .camera-guide{position:absolute;inset:20%;pointer-events:none;border:3px dashed #fff;border-radius:18px;box-shadow:0 0 0 150px #172b2b30}
+.classroom-page .camera-guide.is-retry{border-color:#ffe5a3}
+.classroom-page .camera-tip{margin:0 0 12px;padding:12px 14px;background:#fff4da;color:#604728;font-weight:700;border-radius:14px;text-align:center}
 .classroom-page .class-body button:not(.secondary,.toy-choice,.class-course){background:var(--teal);color:white}
 .classroom-page .class-body footer{border-top:1px solid #e5ece6;margin-top:24px;padding-top:12px;font-size:.76rem;color:#425c55}
 @media(max-width:520px){.classroom-page{padding-top:14px}.classroom-page>header{padding-bottom:15px}.classroom-page .class-banner{padding:23px 18px}.classroom-page .class-surface{border-radius:20px}.classroom-page .class-instruction{gap:8px;padding:12px}}

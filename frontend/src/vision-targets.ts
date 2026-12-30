@@ -25,3 +25,62 @@ export function classifyVisionFrame(categories: readonly Category[], target:Visi
   return {choice,confidence:choice===target ? targetScore : choice==='other' ? otherScore : 0,
     weak:targetScore>0 && targetScore<.65 ? targetScore : 0};
 }
+
+
+// The media dimensions and bounding boxes are detector coordinates, not CSS
+// pixels. Only one complete, sufficiently large central object is a candidate.
+type Box={originX:number;originY:number;width:number;height:number};
+type Detection={categories:readonly Category[];boundingBox?:Box};
+type Rect={left:number;top:number;right:number;bottom:number};
+type Candidate={kind:'candidate';choice:VisionTarget|'other';category:string;confidence:number;box:Rect};
+export type VisionFrame=Candidate|{kind:'guide';reason:'search'|'move'|'one'|'clear';weak:number};
+export type VisionHold={candidate:Candidate;firstAt:number;lastAt:number;frames:number;confidence:number};
+
+function framedBox(box:Box|undefined,width:number,height:number):Rect|null{
+  if(!box||!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)return null;
+  const left=box.originX/width,top=box.originY/height,right=(box.originX+box.width)/width,bottom=(box.originY+box.height)/height;
+  if(![left,top,right,bottom].every(Number.isFinite)||right<=left||bottom<=top)return null;
+  const cx=(left+right)/2,cy=(top+bottom)/2;
+  if(left<.02||top<.02||right>.98||bottom>.98||cx<.2||cx>.8||cy<.2||cy>.8||(right-left)*(bottom-top)<.045)return null;
+  return {left,top,right,bottom};
+}
+
+export function observeVisionFrame(detections:readonly Detection[],target:VisionTarget,allowOther:boolean,width:number,height:number):VisionFrame{
+  const approved=visionTargets[target].category;
+  const summary=classifyVisionFrame(detections.flatMap(d=>d.categories),target,allowOther);
+  if(summary.weak>0)return {kind:'guide',reason:'clear',weak:summary.weak};
+  if(!summary.choice)return {kind:'guide',reason:'search',weak:0};
+  const known=new Set(Object.values(visionTargets).map(x=>x.category));
+  const candidates:Candidate[]=[];
+  for(const detection of detections){
+    const box=framedBox(detection.boundingBox,width,height);
+    if(!box)continue;
+    const labels=detection.categories.filter(c=>known.has(c.categoryName)&&Number.isFinite(c.score)&&c.score<=1&&
+      (c.categoryName===approved?c.score>=.65:allowOther&&c.score>=.8));
+    if(labels.length>1)return {kind:'guide',reason:'one',weak:0};
+    const label=labels[0];
+    if(label)candidates.push({kind:'candidate',choice:label.categoryName===approved?target:'other',category:label.categoryName,confidence:label.score,box});
+  }
+  if(candidates.length>1)return {kind:'guide',reason:'one',weak:0};
+  const candidate=candidates[0];
+  return candidate&&candidate.choice===summary.choice?candidate:{kind:'guide',reason:'move',weak:0};
+}
+
+function overlap(a:Rect,b:Rect){
+  const shared=Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))*Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
+  const area=(r:Rect)=>(r.right-r.left)*(r.bottom-r.top);
+  return shared/(area(a)+area(b)-shared);
+}
+
+export const visionFreshMs=550;
+export function holdVisionFrame(previous:VisionHold|null,frame:VisionFrame,now:number):VisionHold|null{
+  if(frame.kind!=='candidate'||!Number.isFinite(now))return null;
+  if(previous&&now>previous.lastAt&&now-previous.lastAt<=visionFreshMs&&
+      frame.category===previous.candidate.category&&overlap(frame.box,previous.candidate.box)>=.45){
+    return {candidate:frame,firstAt:previous.firstAt,lastAt:now,frames:previous.frames+1,confidence:Math.min(previous.confidence,frame.confidence)};
+  }
+  return {candidate:frame,firstAt:now,lastAt:now,frames:1,confidence:frame.confidence};
+}
+export function stableVisionHold(hold:VisionHold|null):hold is VisionHold{
+  return hold!==null&&hold.frames>=3&&hold.lastAt-hold.firstAt>=500;
+}
