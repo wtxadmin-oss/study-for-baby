@@ -1,5 +1,6 @@
 """390px integrated private whole-unit browser acceptance, using synthetic original pages only."""
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -141,7 +142,7 @@ try:
             original_file=files[0];held_file=original_file.with_suffix('.held')
             original_file.rename(held_file)
             # Track a genuine same-document family handoff rather than navigation.
-            page.evaluate('window.__privateReaderMarker = 12345');click('开始上课')
+            page.evaluate("window.__privateReaderMarker=12345;privateSpeechTest.voices=[{localService:true,lang:'en-US'}]");click('开始上课')
             expect(page.get_by_role('heading',name='My classroom reader')).to_be_visible()
             def original(number):
                 image=page.get_by_role('img',name=f'原书第 {number} 页',exact=True)
@@ -150,6 +151,11 @@ try:
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
             expect(page.get_by_role('alert').filter(has_text='原书页面暂不可用')).to_be_visible()
             expect(page.get_by_role('button',name='读完这一页，继续')).to_be_disabled()
+            expect(page.get_by_role('button',name='播放英语',exact=True)).to_be_disabled()
+            # Let the actual generic greeting finish or become unavailable even
+            # though the original page failed. An eligible local voice is present.
+            expect(page.locator('.class-instruction .teacher-avatar')).not_to_have_class(re.compile(r'teacher-(speak|ready)'),timeout=10000)
+            assert page.evaluate('privateSpeechTest.spoken.length')==0
             assert page.evaluate('window.__privateReaderMarker')==12345
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             assert sid
@@ -157,7 +163,8 @@ try:
             # Recover the same bytes and same room; no substitute or new evidence.
             held_file.rename(original_file);click('重试加载原书页');original(1)
             expect(page.get_by_role('button',name='读完这一页，继续')).to_be_enabled()
-            expect(page.get_by_role('status').filter(has_text='声音未准备好，仍可看文字')).to_be_visible()
+            expect(page.get_by_role('button',name='播放英语',exact=True)).to_be_enabled()
+            page.wait_for_timeout(150)
             assert page.evaluate('privateSpeechTest.spoken.length')==0
             # A remote English voice and local non-English voice are ineligible.
             page.evaluate("""privateSpeechTest.voices=[
@@ -202,7 +209,10 @@ try:
             click('听 Momo 读这一页')
             assert page.evaluate('privateSpeechTest.spoken.at(-1).text')=='The book is on the table.'
             assert ctx.request.get(origin+'/api/classrooms/'+sid).json()==committed
+            spoken_review=page.evaluate('privateSpeechTest.spoken')
             click('返回课堂（不计分）');original(3)
+            page.wait_for_timeout(150)
+            assert page.evaluate('privateSpeechTest.spoken')==spoken_review
             click('读完这一页，继续')
             expect(page.get_by_role('button',name='和 Momo 回看原书第 2 页')).to_have_count(0)
             click('选择Blue')

@@ -15,7 +15,7 @@ import {TeacherShell} from './teacher-shell';
 import {SourceCoach,SpeechPanel,VisionAssist} from './media-runtime';
 import {holdVisionFrame,observeVisionFrame,stableVisionHold,visionFreshMs,visionTiming,isVisionTarget,visionTargets,type VisionHold} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
-import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia, ReviewedScene} from './room-view';
+import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia, ReviewedScene, type ReaderPageStatus} from './room-view';
 import {isListeningChoice} from './room-view';
 import {classroomAudioUrl} from './room-view';
 import './style.css';
@@ -128,9 +128,11 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
 }) {
   const [initialInvitation]=useState(()=>initialRoom?{pending:null,invalid:false}:readInvitation(entry,allowLegacy));
   const [room, setRoom] = useState<Classroom|null>(initialRoom);
-  const [readyReaderPage,setReadyReaderPage]=useState<string|null>(null);
+  const [readerPageStatus,setReaderPageStatus]=useState<ReaderPageStatus|null>(null);
   const currentReaderPage=room?readerPageIdentity(room):null;
-  const originalPageReady=currentReaderPage!==null&&currentReaderPage===readyReaderPage;
+  const activeReaderPage=useRef(currentReaderPage);
+  activeReaderPage.current=currentReaderPage;
+  const originalPageReady=currentReaderPage!==null&&readerPageStatus?.identity===currentReaderPage&&readerPageStatus.state==='ready';
   const [status, setStatus] = useState(!initialRoom&&initialInvitation.invalid ? '邀请链接不完整，请向老师索取新的链接。' : '');
   const [invitation,setInvitation] = useState(initialRoom?null:initialInvitation.pending);
   const [pilot,setPilot] = useState<boolean|null>(null);
@@ -301,6 +303,15 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
 
   const cue=useSyncExternalStore(teacherAudio.subscribe,teacherAudio.snapshot);
   const audioOperation=useRef(0);
+  const autoNarration=useRef<{sessionId:string;phase:string;readerPage:string|null;operation:number;greetingReady:boolean}|null>(null);
+  const [greetingRevision,setGreetingRevision]=useState(0);
+  const [narratedSource,setNarratedSource]=useState<string|null>(null);
+  function readerPageChanged(status:ReaderPageStatus){
+    if(status.identity!==activeReaderPage.current)return;
+    // A retry is a new image request, not new permission to speak.
+    if(status.state!=='ready'&&autoNarration.current?.readerPage===status.identity)autoNarration.current=null;
+    setReaderPageStatus(status);
+  }
   const practiceOperation=useRef<number|null>(null);
   const micActive=useRef(false);
   const [micBusy,setMicBusy]=useState(false);
@@ -322,6 +333,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const [initialGreeting]=useState(()=>initialRoom?takeFamilyGreeting():null);
   const greeting=useRef(initialGreeting);
   function stopPlayback(next:AudioCue='idle') {
+    autoNarration.current=null;
     audioOperation.current++;
     practiceOperation.current=null;
     setWorkbookAudioPlaying(false);
@@ -374,7 +386,9 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   }
 
   function speak(){
-    if(!room||!displayedPrompt||room.caption_source_missing||room.activity?.kind==='media'||micActive.current||document.hidden||sending.current)return;
+    if(!room||!displayedPrompt||room.caption_source_missing||room.activity?.kind==='media'||micActive.current||document.hidden||sending.current||
+      (currentReaderPage!==null&&!originalPageReady))return;
+    if(currentReaderPage)setNarratedSource(currentReaderPage);
     stopPlayback();const operation=audioOperation.current;
     const asset=room.activity?.audio_asset_id;
     const familyCourse=room.course.course_id.startsWith('family-');
@@ -395,22 +409,35 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     });
   }
   useEffect(()=>{
-    let live=true;
-    const pending=greeting.current;greeting.current=null;
-    const operation=audioOperation.current;
-    const auto=()=>{
-      if(live&&operation===audioOperation.current&&room&&(pending||room.course.course_id.startsWith('family-'))&&
-        room.phase!=='done'&&displayedPrompt&&!document.hidden&&!reviewing&&!reviewingTimed)speak();
-    };
-    if(room?.activity?.kind==='media'){stopPlayback();return;}
-    if(pending){
-      // While the parent-created room arrives, Momo finishes the same
-      // element's short greeting. If the next clip is refused, show replay.
-      if(room?.phase==='done'||!room){stopPlayback();return;}
-      void pending.then(auto);
-    }else auto();
-    return()=>{live=false;};
+    const pendingGreeting=greeting.current;greeting.current=null;
+    if(room?.activity?.kind==='media'||pendingGreeting&&(!room||room.phase==='done')){stopPlayback();return;}
+    // A phase gets one automatic attempt. The welcome may already be playing;
+    // source narration waits for BOTH its completion and the exact decoded page.
+    if(!room||(!pendingGreeting&&!room.course.course_id.startsWith('family-'))||
+      room.phase==='done'||!displayedPrompt||document.hidden)return;
+    const ticket={sessionId:room.session_id,phase:room.phase,readerPage:currentReaderPage,
+      operation:audioOperation.current,greetingReady:!pendingGreeting};
+    autoNarration.current=ticket;
+    if(pendingGreeting)void pendingGreeting.then(()=>{
+      if(autoNarration.current!==ticket)return;
+      ticket.greetingReady=true;setGreetingRevision(n=>n+1);
+    });
+    return()=>{if(autoNarration.current===ticket)autoNarration.current=null;};
   },[room?.session_id,room?.phase]);
+
+  useEffect(()=>{
+    const ticket=autoNarration.current;
+    if(!ticket||ticket.sessionId!==room?.session_id||ticket.phase!==room?.phase||ticket.readerPage!==currentReaderPage)return;
+    if(ticket.operation!==audioOperation.current||document.hidden||reviewing||reviewingTimed||
+      (readerPageStatus?.identity===ticket.readerPage&&readerPageStatus?.state==='failed')){
+      autoNarration.current=null;return;
+    }
+    if(!ticket.greetingReady||(ticket.readerPage!==null&&!originalPageReady))return;
+    // Consume before attempting playback: a blocked/failed/late voice needs a
+    // deliberate replay, not a retry driven by a later render or voice event.
+    autoNarration.current=null;
+    speak();
+  },[room?.session_id,room?.phase,currentReaderPage,readerPageStatus,originalPageReady,greetingRevision,reviewing,reviewingTimed]);
 
   async function enableCamera() {
     if (!room || cameraRequested.current || pending.current) return;
@@ -553,7 +580,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         {reviewing&&sourceReview?<><div className="class-instruction"><TeacherAvatar action="show" cue={cue}/><p role="status">{cueLabel(cue,'一起找答案，不计分。',false)}</p></div>
           <ReaderSourceReview key={reviewIdentity} room={room} source={sourceReview}
             onSpeak={()=>{stopPlayback();void teacherAudio.local(sourceReview.reader_text);}}
-            onClose={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(null);}}/></>:reviewingTimed&&room.caption_review?<section className="studio-current" aria-label="Momo 错题陪讲">
+            onClose={()=>{stopPlayback();setReaderPageStatus(null);setOpenSourceReview(null);}}/></>:reviewingTimed&&room.caption_review?<section className="studio-current" aria-label="Momo 错题陪讲">
         <TeacherAvatar action="show" cue={cue}/>
         <h2>和 Momo 回顾刚才的题</h2>
         <p>再读一遍刚才题目的审核依据，找一找线索。这次回顾不计分。</p>
@@ -567,18 +594,19 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         <div className="class-instruction"><TeacherAvatar action={room.caption_source_missing?"show":room.result?.endsWith("_correct") ? "celebrate" : room.activity?.teacher_action} waiting={cameraReady||workbookAudioPlaying||micBusy||room.activity?.kind==='speaking'||isListeningChoice(room)} cue={micBusy||workbookAudioPlaying?'idle':cue} scored={isListening(room)}/><div className="class-question"><span className="class-lesson-label" role="status">{cueLabel(micBusy||workbookAudioPlaying?'idle':cue,workbookAudioPlaying?'正在播放教材原音':micBusy?'Momo 在等你说':room.phase==='done'?'我们做完啦':room.caption_source_missing?((room.timed_source_kind==='scene'||room.timed_source_kind==='image')?'本次画面未验证':room.timed_source_kind==='transcript'?'本次转写未验证':'本次字幕未验证'):isListening(room)&&!isListeningChoice(room)?'先听 Momo 读':room.activity?.kind==='reading'?'读完这页，继续':'轮到你啦',isListening(room))}</span>
         {displayedPrompt && !room.caption_source_missing && room.activity?.kind!=='media' && (room.phase !== 'done' || !full) && <>
           <p className="prompt" lang="en">{room.activity?.kind==='reading'?'Read along with Momo.':displayedPrompt}</p>
-          <button className="secondary" disabled={workbookAudioPlaying||micBusy||busy} onClick={speak}>{cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
+          <button className="secondary" disabled={workbookAudioPlaying||micBusy||busy||(currentReaderPage!==null&&!originalPageReady)} onClick={speak}>{currentReaderPage!==null&&narratedSource!==currentReaderPage?'播放英语':cue==='blocked'?'听 Momo 说':activeCue(cue)?'重新播放':cue==='finished'||cue==='paused'?'再听一次':'播放英语'}</button>
+          {currentReaderPage!==null&&!originalPageReady&&<small>原页显示后才带读。</small>}
         </>}
         {!displayedPrompt && !room.caption_source_missing && room.phase !== 'done' && <p className="class-question-copy">{isListening(room) ? (isListeningChoice(room) ? '你听到了哪一个？' : '先听 Momo 老师说一句。') : '准备好就开始吧！'}</p>}
         </div></div>
         {sourceReview&&reviewIdentity&&!pending.current&&<div className="class-feedback">
           <p>{room.feedback||'我们一起看看刚才的原书依据。'}</p>
           {coaching?.kind==='reader'&&<p role="status">Momo：刚才这道题仍需练习。我们回到原书找线索吧，不再计分。</p>}
-          <button disabled={busy} className="secondary" onClick={()=>{stopPlayback();setReadyReaderPage(null);setOpenSourceReview(reviewIdentity);}}>和 Momo 回看原书第 {sourceReview.page} 页</button>
+          <button disabled={busy} className="secondary" onClick={()=>{stopPlayback();setReaderPageStatus(null);setOpenSourceReview(reviewIdentity);}}>和 Momo 回看原书第 {sourceReview.page} 页</button>
         </div>}
         {room.activity?.kind==='media'&&!pending.current?<OriginalMedia key={room.session_id+':'+room.phase}
           room={room} busy={busy} onStopPlayback={()=>stopPlayback()} onReadCaption={text=>{stopPlayback();void teacherAudio.local(text);}} onContinue={()=>record('continue')} onSkip={()=>record('media_skip')}/>:
-          <StageVisual room={room} onReaderReady={setReadyReaderPage}/>}
+          <StageVisual room={room} onReaderStatus={readerPageChanged}/>}
         {!room.caption_source_missing && caption && <p className={'class-feedback'+(/uncertain|timeout|unavailable|other/.test(room.result ?? '') ? ' is-uncertain' : '')} role="status">{caption}</p>}
         {isListening(room) && !pending.current && <>
           <p>{!isListeningChoice(room) ? '先听完，再选图。' : '请选一张图。也可以再听一次。'}</p>

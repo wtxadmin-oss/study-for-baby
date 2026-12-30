@@ -92,6 +92,16 @@ try:
             ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
             ctx.add_init_script("""(() => {
               window.workbookSpeech=[];
+              window.greetingPlays=[];
+              window.Audio=class extends EventTarget{
+                constructor(){super();this.paused=true;this.ended=false;}
+                play(){this.paused=false;this.ended=false;this.dispatchEvent(new Event('playing'));
+                  if(this.src.includes('momo-greeting-v1.mp3')){window.greetingPlays.push(this.src);window.heldGreeting=this;}
+                  else setTimeout(()=>{this.ended=true;this.dispatchEvent(new Event('ended'));},25);
+                  return Promise.resolve();}
+                pause(){this.paused=true;this.dispatchEvent(new Event('pause'));}
+              };
+              window.finishGreeting=()=>{const audio=window.heldGreeting;audio.ended=true;audio.dispatchEvent(new Event('ended'));};
               window.confirm=()=>true;
               window.openMicStreams=[];
               const getUserMedia=navigator.mediaDevices?.getUserMedia.bind(navigator.mediaDevices);
@@ -188,8 +198,35 @@ try:
             learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic multi-check learner","consent":True}).json()["id"]
             assert ctx.request.put(origin+"/api/family/learners/"+learner+"/local-speech-consent",data={"consent":True}).ok
             page.reload()
+            order=os.getenv("SFB_NARRATION_ORDER","greeting-first")
+            assert order in ("greeting-first","image-first","manual-first")
+            delayed=[]
+            page.route("**/api/classrooms/*/reader-page/1",lambda route:delayed.append(route))
             page.get_by_role("button",name="开始上课",exact=True).click()
-            expect(page.get_by_role("img",name="原书第 1 页",exact=True)).to_be_visible()
+            expect(page.get_by_text("正在加载原书页面…",exact=True)).to_be_visible()
+            assert len(delayed)==1
+            page.wait_for_function("greetingPlays.length===1")
+            assert page.evaluate("workbookSpeech") == []
+            if order=="greeting-first":
+                page.evaluate("finishGreeting()")
+                page.wait_for_timeout(150)
+                assert page.evaluate("workbookSpeech")==[], "source spoken before exact image"
+            expect(page.get_by_role("button",name=re.compile("播放英语|重新播放|再听一次"))).to_be_disabled()
+            expect(page.get_by_role("button",name="读完这一页，继续")).to_be_disabled()
+            delayed.pop().continue_()
+            page.unroute("**/api/classrooms/*/reader-page/1")
+            first_image=page.get_by_role("img",name="原书第 1 页",exact=True)
+            expect(first_image).to_have_js_property("complete",True)
+            assert first_image.evaluate("el=>el.naturalWidth>0")
+            if order!="greeting-first":
+                assert page.evaluate("workbookSpeech")==[], "source spoken before greeting completion"
+                if order=="manual-first":
+                    page.get_by_role("button",name="播放英语",exact=True).click()
+                    page.wait_for_function("workbookSpeech.length===1")
+                page.evaluate("finishGreeting()")
+            page.wait_for_function("workbookSpeech.includes('Unit 1 Our new school')")
+            page.wait_for_timeout(150)
+            assert page.evaluate("workbookSpeech")==["Unit 1 Our new school"], "duplicate or stale first narration"
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             room_url=origin+"/api/classrooms/"+sid
             original=ctx.request.get(room_url).json()
@@ -224,8 +261,22 @@ try:
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             room_url=origin+"/api/classrooms/"+sid
             assert ctx.request.get(room_url+"/reader-page/2").status==404
+            delayed=[]
+            page.route("**/api/classrooms/*/reader-page/2",lambda route:delayed.append(route))
             page.get_by_role("button",name="选择School",exact=True).click()
-            expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+            expect(page.get_by_text("正在加载原书页面…",exact=True)).to_be_visible()
+            assert len(delayed)==1
+            assert "A blue door. A green chair." not in page.evaluate("workbookSpeech")
+            # Invalidate this phase's deferred auto attempt even if its image arrives later.
+            page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+            delayed.pop().continue_()
+            page.unroute("**/api/classrooms/*/reader-page/2")
+            second_image=page.get_by_role("img",name="原书第 2 页",exact=True)
+            expect(second_image).to_have_js_property("complete",True)
+            assert second_image.evaluate("el=>el.naturalWidth>0")
+            page.wait_for_timeout(150)
+            assert "A blue door. A green chair." not in page.evaluate("workbookSpeech")
+            expect(page.get_by_role("button",name="播放英语",exact=True)).to_be_enabled()
             pupil_page=ctx.request.get(room_url+"/reader-page/2").body()
             original=ctx.request.get(room_url).json()
             page.evaluate("window.holdGuideSpeech=true")
@@ -384,7 +435,7 @@ try:
             pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")
             assert [s["id"] for s in pending["result"]["draft"]["workflow"]]==[
                 "w-read-1","w-understanding-1","w-read-2","w-understanding-2","w-homework"]
-            print("PASS 390px original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice))
+            print("PASS 390px original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice)+"; narration order="+order)
             browser.close()
 finally:
     if server:

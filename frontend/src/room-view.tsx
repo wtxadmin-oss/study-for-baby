@@ -58,11 +58,18 @@ export function readerPageIdentity(room:Classroom) {
   return src?src+'#'+room.phase:null;
 }
 
-function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onReaderReady?:(identity:string|null)=>void}) {
-  const [state,setState]=useState<'loading'|'ready'|'failed'>('loading');
+export type ReaderPageStatus={identity:string;state:'loading'|'ready'|'failed'};
+
+function OriginalPage({room,src,onReaderStatus}: {room:Classroom;src:string;onReaderStatus?:(status:ReaderPageStatus)=>void}) {
+  const [state,setState]=useState<ReaderPageStatus['state']>('loading');
   const [attempt,setAttempt]=useState(0);
-  const fail=()=>{setState('failed');onReaderReady?.(null);};
-  const retry=()=>{onReaderReady?.(null);setState('loading');setAttempt(n=>n+1);};
+  const report=(next:ReaderPageStatus['state'])=>{
+    setState(next);
+    const identity=readerPageIdentity(room);
+    if(identity)onReaderStatus?.({identity,state:next});
+  };
+  const fail=()=>report('failed');
+  const retry=()=>{report('loading');setAttempt(n=>n+1);};
   const page=room.activity!.reader_page;
   const workbook=room.activity?.kind==="workbook",label=workbook?"原练习册":"原书";
   const region=workbook?room.activity?.workbook_region:undefined;
@@ -70,7 +77,7 @@ function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onRea
     <div style={{position:'relative',display:region?'inline-block':'block',maxWidth:'100%',lineHeight:0}}>
     <img key={attempt} style={{display:'block',width:region?'auto':'100%',maxWidth:'100%',height:'auto',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
       src={attempt?src+'?retry='+attempt:src} alt={label+'第 '+page+' 页'}
-      onLoad={e=>{if(e.currentTarget.naturalWidth>0){setState('ready');onReaderReady?.(readerPageIdentity(room));}else fail();}}
+      onLoad={e=>{if(e.currentTarget.naturalWidth>0)report('ready');else fail();}}
       onError={fail}/>
     {region&&state==='ready'&&<span aria-label="家长核对的原题范围" style={{position:'absolute',pointerEvents:'none',boxSizing:'border-box',
       border:'3px solid #e89b15',background:'#f5b83b22',left:region.left/10+'%',top:region.top/10+'%',
@@ -81,7 +88,7 @@ function OriginalPage({room,src,onReaderReady}: {room:Classroom;src:string;onRea
     {state==='loading'&&<p role="status">正在加载{label}页面…</p>}
     {state==='failed'&&<div role="alert"><p>{label}页面暂不可用。请重试，或返回家长端恢复原文件；{workbook?"不会记录为已尝试。":"不会记录为已阅读。"}</p>
       <button className="secondary" onClick={retry}>重试加载{label}页</button></div>}
-    {room.activity?.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}
+    {state==='ready'&&room.activity?.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}
   </figure>;
 }
 
@@ -252,9 +259,9 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
   </section>;
 }
 
-export function StageVisual({room,editorKey,onReaderReady}: {room: Classroom;editorKey?:string;onReaderReady?:(url:string|null)=>void}) {
+export function StageVisual({room,editorKey,onReaderStatus}: {room: Classroom;editorKey?:string;onReaderStatus?:(status:ReaderPageStatus)=>void}) {
   const src=readerPageUrl(room);
-  if(src)return <OriginalPage key={readerPageIdentity(room)} room={room} src={src} onReaderReady={onReaderReady}/>;
+  if(src)return <OriginalPage key={readerPageIdentity(room)} room={room} src={src} onReaderStatus={onReaderStatus}/>;
   const asset = isListening(room) ? null : room.activity ? room.activity.asset_id : room.phase === 'demo' ? 'soccer-ball' : null;
   return asset ? <div className="stage-asset"><LessonImage room={room} id={asset} editorKey={editorKey}/></div> : null;
 }
