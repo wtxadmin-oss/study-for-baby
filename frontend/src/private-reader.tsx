@@ -1,7 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitSources} from './unit-sources';
-import {readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
+import {readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,sameDraftRange,type DraftRange,type PrepareOperation} from './paired-prepare';
+import {readerDraftPacket,readerDraftSignature,readerDraftReceiptMatches,restoreReaderDraft,readerRangeKey,inReaderRange,type ReaderDraftReceipt,type ReaderDraftList,type ReaderDraftSummary,type ReaderDraftSnapshot} from './reader-draft';
 import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck as Question,type ReadingCheckDraft} from './reader-checks';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
@@ -39,7 +40,23 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [pendingPrepareId,setPendingPrepareId]=useState<string|null>(null);
   const [prepareNotice,setPrepareNotice]=useState('');
   const [preparing,setPreparing]=useState(false);
-  const busy=working||preparing;
+  const [draftBusy,setDraftBusy]=useState(false);
+  const [draftList,setDraftList]=useState<ReaderDraftSummary[]>([]);
+  const [draftSnapshot,setDraftSnapshot]=useState<ReaderDraftSnapshot|null>(null);
+  const [draftNotice,setDraftNotice]=useState('');
+  const [conflictRange,setConflictRange]=useState<string|null>(null);
+  const range={first,last};
+  const rangeKey=readerRangeKey(range);
+  const draftPacket=readerDraftPacket(unit,objective,checks,homework);
+  const draftSignature=JSON.stringify(draftPacket);
+  const draftMatches=sameDraftRange(draftSnapshot?.range,range);
+  const draftDirty=!draftMatches||draftSnapshot?.signature!==draftSignature;
+  const draftRevision=draftMatches?draftSnapshot?.revision??0:0;
+  const draftConflict=conflictRange===rangeKey;
+  const draftKnownElsewhere=!draftMatches&&draftList.some(item=>item.first_page===first&&item.last_page===last);
+  const draftRangeValid=!!reader&&inReaderRange(range,reader.page_count);
+  const draftPagesValid=draftRangeValid&&[...checks,homework].every(q=>inReaderRange({first:q.page,last:q.page},last)&&q.page>=first);
+  const busy=working||preparing||draftBusy;
   const active=(scope:PreparationScope)=>preparation.current===scope;
   function clearOperation(scope:PreparationScope,op:PrepareOperation){
     if(!active(scope)||scope.operation!==op)return;
@@ -81,7 +98,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
 
   async function prepareReader(){
     const scope=preparation.current;
-    if(busy||!reader||!scope||scope.key!==prepareKey||scope.inFlight||!reviewed||!checksOrdered)return;
+    if(busy||!reader||!scope||scope.key!==prepareKey||scope.inFlight||!reviewed||!checksOrdered||draftConflict)return;
     const packet={reader_id:reader.id,title:unit,objective,first_page:first,last_page:last,
       ...readingCheckPayload(checks),homework,confirm_reviewed:true};
     const signature=JSON.stringify(packet);
@@ -92,13 +109,15 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
       if(op){
         const state=await reconcile(scope,op);
         if(state!=='missing'||!active(scope))return;
-        if(!sameReviewedBrief(op,signature,null,true)&&!window.confirm(
+        if(!sameReviewedBrief(op,signature,sameDraftRange(op.draftRange,range)?draftRevision:null,draftDirty)&&!window.confirm(
           '无法确认当前内容与上次完全一致。仅用原编号提交已重新核对的内容；已有任务不会被覆盖。确定继续？'
         ))return;
         op.signature=signature;
       }else{
         op={id:crypto.randomUUID(),savedRevision:null,signature};scope.operation=op;setPendingPrepareId(op.id);
       }
+      op.savedRevision=!draftDirty&&draftRevision>0?draftRevision:null;
+      op.draftRange=op.savedRevision!==null?{...range}:undefined;
       writePrepareLocator(scope.key,op);
       try{
         const job=await familyRequest<PreparationReceipt>('family/reader-authoring-jobs','POST',{request_id:op.id,...packet});
@@ -122,10 +141,88 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
       .then(r=>{setSuggestionScope(r.available?r.scope:null);setDailySuggestions(r.daily_limit);}).catch(()=>setSuggestionScope(null));
     void familyRequest<{available:boolean}>(root+'/ocr-capability').then(r=>setOcrAvailable(r.available)).catch(()=>setOcrAvailable(false));
   },[]);
-  useEffect(()=>{if(reader){
+  function applySavedDraft(source:Reader,selectedRange:DraftRange,receipt:ReaderDraftReceipt){
+    if(!readerDraftReceiptMatches(receipt,source,selectedRange))throw new Error('409');
+    if(!receipt.draft){
+      setDraftNotice('此范围尚无已保存草稿，当前输入保留。');
+      setDraftSnapshot({range:selectedRange,revision:0,signature:''});setConflictRange(null);setReviewed(false);setSharing(false);return;
+    }
+    const restored=restoreReaderDraft(receipt.draft);
+    setFirst(selectedRange.first);setLast(selectedRange.last);setPreview(selectedRange.first);
+    setUnit(restored.title);setObjective(restored.objective);setChecks(restored.checks);setHomework(restored.homework);
+    setReviewed(false);setSharing(false);setConflictRange(null);
+    setDraftSnapshot({range:selectedRange,revision:receipt.revision,signature:readerDraftSignature(receipt.draft)});
+    const summary={first_page:selectedRange.first,last_page:selectedRange.last,revision:receipt.revision,
+      title:restored.title,updated_at:receipt.updated_at??''};
+    setDraftList(old=>old.some(item=>item.first_page===selectedRange.first&&item.last_page===selectedRange.last)
+      ?old.map(item=>item.first_page===selectedRange.first&&item.last_page===selectedRange.last?summary:item):[summary,...old]);
+    setDraftNotice('已读取备课草稿，请重新核对原页与题目；尚未准备或发布课程。');
+  }
+  function draftPath(source:Reader,selectedRange:DraftRange){
+    return root+'/'+source.id+'/drafts/'+selectedRange.first+'/'+selectedRange.last;
+  }
+  useEffect(()=>{
+    setDraftList([]);setDraftSnapshot(null);setConflictRange(null);setDraftNotice('');setDraftBusy(false);
+    if(!reader)return;
+    const initialChecks=[newReadingCheck(1)],initialHomework=emptyQuestion(reader.page_count);
     setFirst(1);setLast(reader.page_count);setPreview(1);setUnit(reader.title);setReviewed(false);
-    setChecks([newReadingCheck(1)]);setHomework(emptyQuestion(reader.page_count));setObjective('');setSharing(false);setSuggestionCount(1);setSuggestionNotice('');
-  }},[reader?.id]);
+    setChecks(initialChecks);setHomework(initialHomework);setObjective('');setSharing(false);setSuggestionCount(1);setSuggestionNotice('');
+    setDraftSnapshot({range:{first:1,last:reader.page_count},revision:0,
+      signature:JSON.stringify(readerDraftPacket(reader.title,'',initialChecks,initialHomework))});
+    if(!prepareKey)return;
+    const pending=readPrepareLocator(prepareKey);
+    let live=true;setDraftBusy(true);
+    void (async()=>{
+      try{
+        const list=await familyRequest<ReaderDraftList>(root+'/'+reader.id+'/drafts');
+        if(list.reader_id!==reader.id||list.source_sha256!==reader.sha256||!Array.isArray(list.items)||
+          list.items.some(x=>!inReaderRange({first:x.first_page,last:x.last_page},reader.page_count)||!Number.isSafeInteger(x.revision)||x.revision<1))
+          throw new Error('409');
+        if(!live)return;
+        setDraftList(list.items);
+        const saved=list.items.find(x=>sameDraftRange(pending?.draftRange,{first:x.first_page,last:x.last_page}))??list.items[0];
+        if(saved){
+          const selectedRange={first:saved.first_page,last:saved.last_page};
+          const receipt=await familyRequest<ReaderDraftReceipt>(draftPath(reader,selectedRange));
+          if(live)applySavedDraft(reader,selectedRange,receipt);
+        }
+      }catch{if(live)setDraftNotice('暂时无法读取原书草稿，可继续手动填写后重试；不会覆盖已有草稿。');}
+      finally{if(live)setDraftBusy(false);}
+    })();
+    return()=>{live=false;};
+  },[prepareKey]);
+  async function saveReaderDraft(){
+    const scope=preparation.current;
+    if(busy||!reader||!scope||scope.key!==prepareKey||!draftDirty||!draftPagesValid||draftConflict||draftKnownElsewhere)return;
+    setDraftBusy(true);setDraftNotice('');
+    try{
+      const receipt=await familyRequest<ReaderDraftReceipt>(draftPath(reader,range),'PUT',{
+        source_sha256:reader.sha256,expected_revision:draftRevision,draft:draftPacket});
+      if(!readerDraftReceiptMatches(receipt,reader,range)||!receipt.draft||receipt.revision<Math.max(1,draftRevision)||receipt.revision>draftRevision+1||readerDraftSignature(receipt.draft)!==draftSignature)throw new Error('409');
+      if(!active(scope))return;
+      setDraftSnapshot({range:{...range},revision:receipt.revision,signature:readerDraftSignature(receipt.draft)});
+      setDraftList(old=>[{first_page:first,last_page:last,revision:receipt.revision,title:receipt.draft?.title??unit,updated_at:receipt.updated_at??''},
+        ...old.filter(item=>item.first_page!==first||item.last_page!==last)]);
+      setConflictRange(null);setDraftNotice('备课草稿已保存，可在另一设备继续；没有准备或发布课程。');
+    }catch(e){
+      if(!active(scope))return;
+      const code=e instanceof Error?e.message:'';
+      if(code==='409')setConflictRange(rangeKey);
+      setDraftNotice(code==='409'?'保存冲突：另一设备已有新草稿。保留本次输入，请核对后读取服务器版本。':
+        code==='422'?'草稿题目页码必须在当前单元范围内。':'暂未确认保存，当前输入保留，可重试。');
+    }finally{if(active(scope))setDraftBusy(false);}
+  }
+  async function readReaderDraft(selectedRange:DraftRange){
+    const scope=preparation.current;
+    if(busy||!reader||!scope||scope.key!==prepareKey||!inReaderRange(selectedRange,reader.page_count)||
+      (draftDirty&&!window.confirm('读取服务器草稿会替换当前未保存的输入。确定继续？')))return;
+    setDraftBusy(true);setDraftNotice('');
+    try{
+      const receipt=await familyRequest<ReaderDraftReceipt>(draftPath(reader,selectedRange));
+      if(active(scope))applySavedDraft(reader,selectedRange,receipt);
+    }catch{if(active(scope))setDraftNotice('读取草稿失败，保留当前输入。');}
+    finally{if(active(scope))setDraftBusy(false);}
+  }
   useEffect(()=>{setSharing(false);setReviewed(false);setSuggestionNotice('');},[first,last]);
   useEffect(()=>{setExcerpt('');setTextOrigin(null);setScanDraft('');setScanReviewed(false);if(!reader)return;let live=true;
     void familyRequest<{text:string;origin?:'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'}>(root+'/'+reader.id+'/text/'+preview).then(r=>{if(live){
@@ -156,7 +253,9 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
       <label className="sfb-check"><input type="checkbox" checked={rights} required onChange={e=>setRights(e.target.checked)}/>我有权为本家庭使用此文件。</label>
       <button disabled={busy||!file||!rights}>上传授权原书</button>
     </form>
-    {!!readers.length&&<label>选择已上传原书<select disabled={busy} value={selected} onChange={e=>setSelected(e.target.value)}>{readers.map(x=><option key={x.id} value={x.id}>{x.title} · {x.page_count} 页</option>)}</select></label>}
+    {!!readers.length&&<label>选择已上传原书<select disabled={busy} value={selected} onChange={e=>{
+      if(!draftDirty||window.confirm('切换原书会离开当前未保存的备课内容。确定继续？'))setSelected(e.target.value);
+    }}>{readers.map(x=><option key={x.id} value={x.id}>{x.title} · {x.page_count} 页</option>)}</select></label>}
     {!!readers.length&&<UnitSources readers={readers} onQueued={onQueued} manifestSelection={manifestSelection}/>}
     {reader&&<>
       <details><summary>核对原页与提取文字</summary>
@@ -184,6 +283,23 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
       </details>
       <form className="sfb-form" onSubmit={e=>{e.preventDefault();void prepareReader();}}>
         <span className="sfb-kicker">02 · 定义单元</span>
+        <section className="sfb-result" aria-label="普通原书备课草稿">
+          <strong>原书草稿 {draftRevision>0?'V'+draftRevision:''}</strong>
+          <p>{draftBusy?'正在读取或保存草稿。':draftConflict?'当前范围的草稿有版本冲突。':draftKnownElsewhere?'该范围已有另一份草稿，请先读取。':
+            draftDirty?'本次输入尚未保存。':draftRevision>0?'当前输入与已保存草稿一致。':'尚未保存，可填写后保存。'}</p>
+          <small>按原书 PDF 实际首页、末页独立保存；可以暂存未完成的题目。再次打开时必须重新核对，不保留审核或模型发送许可。</small>
+          <div className="actions">
+            <button type="button" disabled={busy||!draftDirty||!draftPagesValid||draftConflict||draftKnownElsewhere} onClick={()=>void saveReaderDraft()}>保存原书草稿</button>
+            <button type="button" className="secondary" disabled={busy||!draftRangeValid} onClick={()=>void readReaderDraft(range)}>读取当前范围草稿</button>
+          </div>
+          {!!draftList.length&&<label>打开其他原书草稿<select aria-label="打开其他原书草稿" value="" disabled={busy} onChange={e=>{
+            const item=draftList.find(x=>readerRangeKey({first:x.first_page,last:x.last_page})===e.target.value);
+            if(item)void readReaderDraft({first:item.first_page,last:item.last_page});
+          }}><option value="">选择已保存单元</option>{draftList.map(item=><option key={item.first_page+':'+item.last_page} value={item.first_page+':'+item.last_page}>
+            {item.title||'未命名单元'} · 第 {item.first_page}–{item.last_page} 页 · V{item.revision}
+          </option>)}</select></label>}
+          {draftNotice&&<p role="status">{draftNotice}</p>}
+        </section>
         <label>完整单元名称<input required maxLength={100} value={unit} disabled={busy} onChange={e=>{setUnit(e.target.value);setReviewed(false);}}/></label>
         <label>本单元学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
         <label>完整单元首页（PDF 实际页码）<input type="number" required min={1} max={reader.page_count} value={first} disabled={busy} onChange={e=>setFirst(Number(e.target.value))}/></label>
@@ -228,7 +344,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
         <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
         <ReviewQuestion label="整单元读完后的练习" value={homework} change={value=>{setHomework(value);setReviewed(false);}} min={first} max={last} disabled={busy}/>
         <label className="sfb-check"><input type="checkbox" required disabled={busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>我已核对完整单元、页码及题目答案。</label>
-        <button disabled={busy||!reviewed||!checksOrdered}>{pendingPrepareId?'重试本次原书准备':'准备完整原书课堂'}</button>
+        <button disabled={busy||!reviewed||!checksOrdered||draftConflict}>{pendingPrepareId?'重试本次原书准备':'准备完整原书课堂'}</button>
         {pendingPrepareId&&<button type="button" className="secondary" disabled={busy} onClick={()=>{const scope=preparation.current;if(scope&&scope.key===prepareKey)void checkPreparation(scope);}}>查询上次原书准备任务</button>}
         {prepareNotice&&<p role="status">{prepareNotice}</p>}
       </form>

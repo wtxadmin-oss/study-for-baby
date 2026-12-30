@@ -509,7 +509,7 @@ try:
             section=page.get_by_role("region",name="私有原书完整单元")
             section.get_by_label("选择已上传原书").select_option(pupil["id"])
             expect(section.get_by_label("完整单元名称")).to_have_value("Synthetic multi pupil")
-            section.get_by_label("本单元学习目标",exact=True).fill("Read and understand the whole unit.")
+            section.get_by_role("textbox",name="本单元学习目标",exact=True).fill("Read and understand the whole unit.")
             def fill_plain(group,n,prompt,correct,alternate,evidence):
                 for label,value in [("依据原书页",str(n)),("英语问题",prompt),("正确选项",correct),("其他选项",alternate),
                                      ("原书证据（复制该页的短语，最多 160 字符）",evidence)]:
@@ -545,10 +545,83 @@ try:
             expect(review).not_to_be_checked()
             plain_second.get_by_label("英语问题").fill("Which color is the chair?")
             assert not any(j["result"]["draft"]["title"]=="Synthetic multi pupil" for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded")
+            # Incomplete normal-reader drafts are independent of the
+            # paired manifest. Recover a committed save with the response lost.
+            plain_draft_url=base+"/readers/"+pupil["id"]+"/drafts/1/2"
+            partial_url=base+"/readers/"+pupil["id"]+"/drafts/2/2"
+            plain_second.get_by_label("其他选项").fill("")
+            save_plain=section.get_by_role("button",name="保存原书草稿",exact=True)
+            save_requests=[]
+            def lose_draft_receipt(route):
+                if route.request.method!="PUT":
+                    route.continue_();return
+                save_requests.append(route.request.post_data_json)
+                result=route.fetch()
+                assert result.status==200
+                if len(save_requests)==1:route.abort()
+                else:route.fulfill(response=result)
+            page.route(plain_draft_url,lose_draft_receipt)
+            save_plain.click()
+            expect(section.get_by_text("暂未确认保存",exact=False)).to_be_visible()
+            assert ctx.request.get(plain_draft_url).json()["revision"]==1
+            save_plain.click()
+            expect(section.get_by_text("原书草稿 V1",exact=True)).to_be_visible()
+            expect(save_plain).to_be_disabled()
+            assert len(save_requests)==2 and save_requests[0]==save_requests[1]
+            page.unroute(plain_draft_url)
+            peer_plain=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            peer_plain.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+            peer_plain.add_init_script("window.confirm=()=>true")
+            peer_page=peer_plain.new_page();peer_page.goto(origin+"/?mode=family")
+            peer_page.get_by_label("家长凭证").fill(key)
+            peer_page.get_by_role("button",name="家长登录",exact=True).click()
+            peer_page.get_by_label("课程来源").select_option("reader")
+            peer_section=peer_page.get_by_role("region",name="私有原书完整单元")
+            peer_section.get_by_label("选择已上传原书").select_option(pupil["id"])
+            expect(peer_section.get_by_text("原书草稿 V1",exact=True)).to_be_visible()
+            peer_second=peer_section.get_by_role("group",name="共读中的理解检查 2（家长审核的补充题）",exact=True)
+            expect(peer_second.get_by_label("其他选项")).to_have_value("")
+            expect(peer_second.get_by_label("英语问题")).to_have_value("Which color is the chair?")
+            expect(peer_section.get_by_label("我已核对完整单元、页码及题目答案。")).not_to_be_checked()
+            expect(peer_section.get_by_label("我有权发送这次所选原页的教育文字给",exact=False)).not_to_be_checked()
+            peer_section.get_by_role("textbox",name="本单元学习目标",exact=True).fill("Read the full unit, restored on second device.")
+            peer_second.get_by_label("其他选项").fill("Yellow")
+            peer_section.get_by_role("button",name="保存原书草稿",exact=True).click()
+            expect(peer_section.get_by_text("原书草稿 V2",exact=True)).to_be_visible()
+            section.get_by_role("textbox",name="本单元学习目标",exact=True).fill("Unsaved on first device.")
+            save_plain.click()
+            expect(section.get_by_text("保存冲突：另一设备已有新草稿",exact=False)).to_be_visible()
+            expect(section.get_by_role("textbox",name="本单元学习目标",exact=True)).to_have_value("Unsaved on first device.")
+            expect(save_plain).to_be_disabled()
+            section.get_by_role("button",name="读取当前范围草稿",exact=True).click()
+            expect(section.get_by_text("原书草稿 V2",exact=True)).to_be_visible()
+            expect(section.get_by_role("textbox",name="本单元学习目标",exact=True)).to_have_value("Read the full unit, restored on second device.")
+            expect(plain_second.get_by_label("其他选项")).to_have_value("Yellow")
+            expect(review).not_to_be_checked()
+            # A different range has its own draft and cannot overwrite V2.
+            peer_section.get_by_label("完整单元首页（PDF 实际页码）").fill("2")
+            peer_section.get_by_role("button",name="移除理解题 1",exact=True).click()
+            peer_section.get_by_label("完整单元名称").fill("Second page only")
+            peer_section.get_by_role("button",name="保存原书草稿",exact=True).click()
+            expect(peer_section.get_by_text("原书草稿 V1",exact=True)).to_be_visible()
+            assert ctx.request.get(partial_url).json()["draft"]["title"]=="Second page only"
+            assert ctx.request.get(plain_draft_url).json()["revision"]==2
+            peer_plain.close()
+            page.reload();page.get_by_label("课程来源").select_option("reader")
+            page.get_by_label("选择已上传原书").select_option(pupil["id"])
+            expect(section.get_by_label("完整单元名称")).to_have_value("Second page only")
+            section.get_by_label("打开其他原书草稿").select_option("1:2")
+            expect(section.get_by_label("完整单元名称")).to_have_value("Synthetic multi pupil")
+            expect(section.get_by_text("原书草稿 V2",exact=True)).to_be_visible()
+            expect(review).not_to_be_checked()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            if os.getenv("SFB_READER_DRAFT_SCREENSHOT"):
+                section.get_by_role("region",name="普通原书备课草稿").screenshot(path=os.environ["SFB_READER_DRAFT_SCREENSHOT"])
+            assert len(ctx.request.get(jobs_path).json()["jobs"])==1
             review.check()
             # Lose the first POST before it reaches the API, then lose a
-            # successful response and list refresh. Reload can recover only
-            # the original opaque request ID, not reviewed private text.
+            # successful response and list refresh. Reload restores exact
+            # stored draft range/revision, never approval or private text from storage.
             plain_path=origin+"/api/family/reader-authoring-jobs"
             plain_submitted=[]
             block_plain_list=[False]
@@ -576,12 +649,23 @@ try:
             section.get_by_role("button",name="准备完整原书课堂",exact=True).click()
             expect(section.get_by_text("本次原书准备尚未确认",exact=False)).to_be_visible()
             plain_locators=page.evaluate("()=>Object.entries(sessionStorage).filter(([k])=>k.startsWith('sfb-reader-prepare:')).map(([k,v])=>JSON.parse(v))")
-            assert plain_locators==[{"id":plain_submitted[0]["request_id"],"savedRevision":None}]
+            assert plain_locators==[{"id":plain_submitted[0]["request_id"],"savedRevision":2,"draftRange":{"first":1,"last":2}}]
             assert len(plain_submitted)==1
             assert not any(j["id"]==plain_submitted[0]["request_id"] for j in ctx.request.get(jobs_path).json()["jobs"])
             expect(review).not_to_be_checked()
+            # Pending operation points to full range V2 even though range 2:2
+            # was updated most recently. It must recover that exact draft.
+            page.reload();page.get_by_label("课程来源").select_option("reader")
+            page.get_by_label("选择已上传原书").select_option(pupil["id"])
+            expect(section.get_by_text("原书草稿 V2",exact=True)).to_be_visible()
+            expect(section.get_by_text("本次原书准备尚未确认",exact=False)).to_be_visible()
+            expect(review).not_to_be_checked()
+            expect(section.get_by_label("完整单元首页（PDF 实际页码）")).to_have_value("1")
+            expect(section.get_by_role("textbox",name="本单元学习目标",exact=True)).to_have_value("Read the full unit, restored on second device.")
             retry=section.get_by_role("button",name="重试本次原书准备",exact=True)
             expect(retry).to_be_disabled()
+            # No second confirmation dialog for identical persisted draft.
+            page.evaluate("window.confirm=()=>false")
             review.check();retry.click()
             expect(section.get_by_text("暂时无法查询",exact=False)).to_be_visible()
             # An unavailable exact lookup never allows a new POST, even
@@ -607,7 +691,7 @@ try:
             pending=next(j for j in ctx.request.get(origin+"/api/family/authoring-jobs").json()["jobs"] if j["status"]=="succeeded" and j["result"]["draft"]["title"]=="Synthetic multi pupil")
             assert [s["id"] for s in pending["result"]["draft"]["workflow"]]==[
                 "w-read-1","w-understanding-1","w-read-2","w-understanding-2","w-homework"]
-            print("PASS 390px cross-browser paired draft/reload/conflict and review reset, original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice)+"; narration order="+order)
+            print("PASS 390px plain and paired draft/reload/conflict and review reset, original-unit authoring, guided passage/voice requests, talking/waiting avatar states, no extra evidence, exact checks, reload, workbook, family record; actual offline ASR="+str(source_voice)+"; narration order="+order)
             browser.close()
 finally:
     if server:

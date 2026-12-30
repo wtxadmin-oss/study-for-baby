@@ -249,6 +249,13 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     scan_page_url=family+"/library/readers/"+scan["id"]+"/page/1"
     scan_png=owner.get(scan_page_url).content
     assert scan_png.startswith(b"\x89PNG")
+    reader_draft_url=family+"/library/readers/"+scan["id"]+"/drafts/1/1"
+    blank={"page":1,"question":"Unfinished scan question","correct":"","alternate":"","evidence":""}
+    reader_draft=owner.put(reader_draft_url,json={"source_sha256":scan["sha256"],"expected_revision":0,
+        "draft":{"title":"Incomplete scan draft","objective":"","checks":[blank],"homework":blank}})
+    assert reader_draft.status_code==200,reader_draft.text
+    saved_reader_draft=reader_draft.json()
+    assert saved_reader_draft["revision"]==1
     private_job_id = str(uuid4())
     brief = {"request_id": private_job_id, "reader_id": private["id"], "title": "Private full unit", "objective": "Location words",
              "first_page": 1, "last_page": 2, "confirm_reviewed": True,
@@ -651,6 +658,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.post(paired_url+"/events",json=first_attempt).json()==paired_room
         assert recovered.get(pair_url).json()==pair
         assert recovered.get(draft_url).json()==saved_draft
+        assert recovered.get(reader_draft_url).json()==saved_reader_draft
         assert (dest / "objects" / object_digest[:2] / object_digest).read_bytes() == object_bytes
         same = recovered.post(class_url + "/events", json=event)
         assert same.status_code == 200 and same.json() == next_room
@@ -660,6 +668,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
         assert recovered.get(draft_url).status_code==404
+        assert recovered.get(reader_draft_url).status_code==404
         assert recovered.get(voice_url).status_code==404
         assert recovered.get(scan_text_url).status_code==recovered.get(scan_page_url).status_code==404
         assert recovered.get(scan_workbook_url).status_code==404

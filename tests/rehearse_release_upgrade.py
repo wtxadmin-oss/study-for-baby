@@ -169,7 +169,7 @@ def seed(code,name,assets,state_path,bundle):
         files={**fingerprints(retake),**fingerprints(interrupted),media_url:digest(wav)}
         state={"key":key,"other_key":other_key,"learner":learner,"review_id":due,
                "retake":retake,"retake_event":retake_event,"interrupted":interrupted,
-               "interrupted_event":interrupted_event,"page_hashes":files,"reader_sha":reader["sha256"],
+               "interrupted_event":interrupted_event,"page_hashes":files,"reader_sha":reader["sha256"],"reader_id":reader["id"],
                "original_completed":done,"ledger":old_ledger,"durable":durable(db)}
     manifest=snapshot(assets,bundle,Postgres(PG_BIN,PORT,name,USER),OLD_REVISION,quiesced=True)
     assert {path.split("/")[0] for path in manifest["files"]}==set(ROOTS.values())
@@ -242,7 +242,8 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
     db=PostgreSQL(dsn(name))
     assert ledger(db)==state["ledger"] and durable(db)==state["durable"]
     db.migrate()
-    expected=state["ledger"]+(["023_family_unit_sources.sql","024_review_focus_plan.sql","025_reader_scan_texts.sql","026_local_speech_consent.sql"] if upgrade else [])
+    expected=(sorted(path.name for path in (ROOT/"backend/migrations").glob("*.sql")) if upgrade else state["ledger"])
+    assert expected[:len(state["ledger"])]==state["ledger"]
     actual=ledger(db)
     # File name, not number alone, verifies exact additive ledger.
     assert actual==expected,(actual,expected)
@@ -252,6 +253,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
         with db.transaction() as conn:
             assert conn.execute("SELECT count(*) AS n FROM family_unit_sources").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM family_reader_scan_texts").fetchone()["n"]==0
+            assert conn.execute("SELECT count(*) AS n FROM family_reader_drafts").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learner_reviews WHERE focus_plan IS NOT NULL").fetchone()["n"]==0
             assert conn.execute("SELECT count(*) AS n FROM learners WHERE local_speech_consent").fetchone()["n"]==0
     with TestClient(create_app(db)) as client, TestClient(create_app(db)) as other:
@@ -276,6 +278,16 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
             r=client.get(url);assert r.status_code==200 and digest(r.content)==sha
             assert other.get(url).status_code==404
         if upgrade:
+            # A source uploaded before migration 030 can now save a private
+            # incomplete draft, without changing the old publication/evidence.
+            draft_url=FAMILY+"/library/readers/"+state["reader_id"]+"/drafts/1/3"
+            assert json_ok(client.get(draft_url))["revision"]==0
+            blank={"page":1,"question":"New draft of migrated original","correct":"","alternate":"","evidence":""}
+            saved=json_ok(client.put(draft_url,json={"source_sha256":state["reader_sha"],"expected_revision":0,
+                "draft":{"title":"New draft","objective":"","checks":[blank],"homework":blank}}))
+            assert saved["revision"]==1 and json_ok(client.get(draft_url))==saved
+            assert other.get(draft_url).status_code==404
+            assert durable(db)==state["durable"]
             browser_resume(db,state)
             assert durable(db)==state["durable"]
             # Browser resume rotated the same session token. Return to the
@@ -303,7 +315,7 @@ def verify_target(code,name,assets,state_path,bundle,upgrade):
             room,_=event(client,room,"workbook_attempt")
             assert room["phase"]=="done" and room["workbook_progress"]["attempted"]==1
     assert verify(bundle)==manifest
-    print(("Upgrade ledger 026, re-run, new paired workbook" if upgrade else "Old rollback ledger 022")+
+    print((f"Upgrade ledger {actual[-1][:3]}, re-run, new private draft and paired workbook" if upgrade else "Old rollback ledger 022")+
           ": pinned bytes, guardian resume, idempotent events, prior counts and ordinary completion verified.",flush=True)
 
 

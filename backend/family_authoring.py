@@ -195,6 +195,8 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
     install_unit_sources(router,database,guardian)
     from paired_drafts import install_paired_drafts
     install_paired_drafts(router,database,guardian)
+    from reader_drafts import install_reader_drafts
+    install_reader_drafts(router,database,guardian)
     from family_caption import install_family_captions
     install_family_captions(router,database,guardian)
     from family_transcript import install_family_transcripts
