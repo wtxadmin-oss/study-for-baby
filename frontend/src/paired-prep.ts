@@ -27,7 +27,10 @@ export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,w
     issues.reading.push('填写已选择的学生用书印刷音轨标识。');
   const media=packet.unit_media??[];
   if(media.length>4||!ordered(media)||new Set(media.map(m=>m.page)).size!==media.length||
-    media.some(m=>!inRange(m.page,pupil)||!text(m.label)||!/^[a-f0-9]{64}$/.test(m.sha256)))
+    media.some(m=>!inRange(m.page,pupil)||!text(m.label)||!/^[a-f0-9]{64}$/.test(m.sha256)||
+      (m.scenes??[]).length>3||(m.scenes??[]).some((s,i,all)=>!Number.isInteger(s.at_ms)||s.at_ms<0||s.at_ms>=3600000||
+        !text(s.description)||/[<>\u0000-\u001f]|:\/\//.test(s.description)||!/^[a-f0-9]{64}$/.test(s.frame_sha)||i>0&&all[i-1].at_ms>=s.at_ms)||
+      new Set((m.scenes??[]).map(s=>s.frame_sha)).size!==(m.scenes??[]).length))
     issues.reading.push('重新核对补充素材的位置、提示和固定版本。');
   if(exercises.length<1||exercises.length>12||!ordered(exercises)||exercises.some(e=>!inRange(e.page,workbook)||
     e.printed_page!==null&&(!Number.isInteger(e.printed_page)||e.printed_page<1||e.printed_page>9999)))

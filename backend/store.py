@@ -239,6 +239,9 @@ class PostgreSQL:
 
         if activity.get("kind")=="media" and any(step.reader_id=="family-pdf" for step in draft.workflow or []):
             activity["unit_companion"]=True
+            pin=(source or {}).get("unit_media_pins",{}).get(activity["id"],{})
+            if pin.get("scenes"):
+                activity["unit_scenes"]=pin["scenes"]
         if activity.get("kind")=="reading" and source and source.get("pupil_audio"):
             from private_reading import pupil_audio_binding,checked_pupil_audio
             audio=pupil_audio_binding(source,activity["id"])
@@ -483,7 +486,11 @@ class PostgreSQL:
                 from unit_media import checked_companion
                 try:
                     checked_companion(db,source or {},step.id,step.media_sha,step.media_kind,step.prompt)
-                except (HTTPException,KeyError,ValueError,TypeError):
+                except HTTPException as exc:
+                    if exc.status_code==429:
+                        raise
+                    result="media_unavailable"
+                except (KeyError,ValueError,TypeError):
                     # Optional companion does not invalidate original reading or workbook.
                     result="media_unavailable"
             if caption_media_required and result=="media_viewed":

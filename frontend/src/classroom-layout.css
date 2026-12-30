@@ -94,3 +94,11 @@
 .source-coach-actions:has(>button:only-child){grid-template-columns:1fr}
 .guided-reading p{margin:0;text-align:left;font-size:clamp(1.2rem,4.8vw,1.6rem);line-height:1.45;font-weight:650;color:#294740;overflow-wrap:anywhere}
 .guided-reading small{color:#52645c;line-height:1.4}
+
+/* The active cue and Momo share one card without drawing over the original. */
+.classroom-page .unit-scene-coach{display:grid;grid-template-columns:minmax(65px,28%) minmax(0,1fr);align-items:center;gap:10px;margin:.55rem 0;padding:.5rem;background:#fff8e7;border-radius:12px}
+.classroom-page .unit-scene-coach .teacher-owl{min-width:0;width:100%;margin:0}
+.classroom-page .unit-scene-coach .teacher-owl svg{max-width:100px}
+.classroom-page .unit-scene-coach .teacher-owl figcaption{margin:0;font-size:.65rem;line-height:1.15}
+.classroom-page .unit-scene-coach .teacher-owl figcaption b{font-size:.7rem}
+.classroom-page .unit-scene-coach p{font-size:clamp(1rem,4vw,1.2rem);line-height:1.25;overflow-wrap:anywhere;margin:0}

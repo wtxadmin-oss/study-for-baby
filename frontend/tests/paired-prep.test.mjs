@@ -24,3 +24,13 @@ test('invalid hidden stage values, duplicates and audio locators remain incomple
 test('not-provided original audio is legitimate with a reviewed track locator',()=>{
   assert.equal(prepComplete(issues('Learn',[check],[{...exercise,audio:{track_label:'Track 1.01',media_id:null}}],{4:{track_label:'P. 2',media_id:null}})),true);
 });
+
+test('reviewed companion frames use ordered distinct real locators; invalid input blocks prepare',()=>{
+  const frame={at_ms:200,frame_sha:'1'.repeat(64),description:'Look at the red screen.'};
+  const next={at_ms:1200,frame_sha:'2'.repeat(64),description:'Look at the green screen.'};
+  const pin={page:4,media_id:'test',sha256:'a'.repeat(64),label:'Watch the colors.'};
+  assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[{...pin,scenes:[frame,next]}])),true);
+  assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[pin])),true);
+  for(const scenes of [[next,frame],[frame,{...next,frame_sha:frame.frame_sha}],[{...frame,description:''}],[{...frame,at_ms:-2}],[{...frame,frame_sha:'bad'}]])
+    assert.ok(issues('Learn',[check],[exercise],{},[{...pin,scenes}]).reading.length);
+});

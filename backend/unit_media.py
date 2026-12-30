@@ -3,13 +3,28 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 
 from family_media import MAX_BYTES, checked_media
 from reader_storage import MAX_PAGES
+from family_media_analysis import MAX_SECONDS
 
 from curriculum import MAX_UNIT_MEDIA_STEPS as MAX_COMPANIONS
 MIMES = {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"}
+
+
+class UnitScene(BaseModel):
+    """A guardian-reviewed description bound to one locally decoded frame."""
+    model_config = ConfigDict(extra="forbid")
+    at_ms: int = Field(ge=0, lt=MAX_SECONDS * 1000, strict=True)
+    frame_sha: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+    @model_validator(mode="after")
+    def plain_description(self):
+        if any(ord(c)<32 or c in "<>" for c in self.description) or "://" in self.description:
+            raise ValueError("Use a plain reviewed teaching description.")
+        return self
 
 
 class UnitMedia(BaseModel):
@@ -18,6 +33,28 @@ class UnitMedia(BaseModel):
     media_id: UUID
     sha256: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+
+    scenes: list[UnitScene] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def ordered_frames(self):
+        times = [scene.at_ms for scene in self.scenes]
+        if times != sorted(set(times)) or len({s.frame_sha for s in self.scenes}) != len(times):
+            raise ValueError("Choose distinct frames in chronological order.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def legacy_shape(self, handler):
+        data = handler(self)
+        if not self.scenes:
+            data.pop("scenes", None)
+        return data
+
+
+def verify_frames(path, mime: str, scenes: list[UnitScene]):
+    from family_scenes import decode_frame
+    for scene in scenes:
+        decode_frame(path, mime, scene.at_ms, scene.frame_sha)
 
 
 def validate_selection(items, first, last):
@@ -37,7 +74,10 @@ def pin_selection(db, owner, items, first, last):
             raise HTTPException(404, "Family companion not found.")
         if row["mime"] not in MIMES:
             raise HTTPException(422, "Choose a family image or video for this companion.")
-        checked_media(owner, row, item.sha256)
+        path, _ = checked_media(owner, row, item.sha256)
+        if item.scenes:
+            verify_frames(path, row["mime"], item.scenes)
+            checked_media(owner, row, item.sha256)
         pins[f"w-unit-media-{item.page}"] = {
             **item.model_dump(mode="json"), "mime": row["mime"], "size": row["size"]}
     return pins
@@ -49,10 +89,12 @@ def bindings(source, items=None):
         raise HTTPException(422, "Invalid unit companion bindings.")
     validated = []
     for step, pin in pins.items():
-        if not isinstance(pin, dict) or set(pin) != {"page", "media_id", "sha256", "label", "mime", "size"}:
+        required = {"page", "media_id", "sha256", "label", "mime", "size"}
+        if not isinstance(pin, dict) or not required <= set(pin) <= required|{"scenes"}:
             raise HTTPException(422, "Invalid unit companion binding.")
         item = UnitMedia.model_validate({k: v for k, v in pin.items() if k not in {"mime", "size"}})
         if (step != f"w-unit-media-{item.page}" or pin["mime"] not in MIMES
+                or ("scenes" in pin and (not item.scenes or not pin["mime"].startswith("video/")))
                 or type(pin["size"]) is not int or not 0 < pin["size"] <= MAX_BYTES):
             raise HTTPException(422, "Invalid unit companion metadata.")
         validated.append(item)
@@ -63,7 +105,7 @@ def bindings(source, items=None):
     return pins
 
 
-def checked_companion(db, source, step_id, sha256, kind, prompt):
+def checked_companion(db, source, step_id, sha256, kind, prompt, *, verify_scenes=True):
     if source.get("source_kind")!="private-reader" or not source.get("workbook"):
         raise HTTPException(409, "Paired unit companion source unavailable.")
     pin = bindings(source).get(step_id)
@@ -76,4 +118,7 @@ def checked_companion(db, source, step_id, sha256, kind, prompt):
     if not row or row["mime"] != pin["mime"] or row["size"] != pin["size"]:
         raise HTTPException(409, "Pinned unit companion unavailable.")
     path, _ = checked_media(owner, row, pin["sha256"])
+    if verify_scenes and pin.get("scenes"):
+        verify_frames(path, row["mime"], [UnitScene.model_validate(scene) for scene in pin["scenes"]])
+        checked_media(owner, row, pin["sha256"])
     return path, row["mime"]

@@ -6,7 +6,8 @@ export type Exercise={key:string;page:number;printed_page:number|null;label:stri
 export const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,printed_page:null,label:'',hint:'',confirm_reviewed:false});
 
 type SavedExercise={page:number;printed_page:number|null;label:string;hint:string;scan_region:WorkbookRegion|null;audio:AudioRequirement|null};
-export type UnitMedia={page:number;media_id:string;sha256:string;label:string};
+export type UnitScene={at_ms:number;frame_sha:string;description:string};
+export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[]};
 export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_audio:(AudioRequirement&{page:number})[];unit_media?:UnitMedia[]};
 export type DraftReceipt={manifest_id:string;manifest_digest:string;revision:number;draft:PairedDraft|null;updated_at:string|null};
 

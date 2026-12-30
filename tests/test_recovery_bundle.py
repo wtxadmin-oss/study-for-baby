@@ -302,12 +302,27 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     paired_brief.update(manifest_id=pair["id"],workbook_exercises=[
         first,{**first,"label":"3 Count the pencils.","hint":"Point to each pencil."}])
     # Two separate source pins: one published, one only in an unfinished draft.
-    companion=owner.post(family+"/library/media",files={"file":("unit-companion.png",image_bytes,"image/png")})
+    import shutil
+    companion_bytes,companion_mime,companion_name=image_bytes,"image/png","unit-companion.png"
+    companion_scenes=[]
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        from test_family_scenes import scene_fixture
+        companion_file=scene_fixture(tmp_path)
+        companion_bytes,companion_mime,companion_name=companion_file.read_bytes(),"video/webm",companion_file.name
+    companion=owner.post(family+"/library/media",files={"file":(companion_name,companion_bytes,companion_mime)})
+    if companion_mime=="video/webm":
+        for at,color in [(200,"red"),(2200,"blue")]:
+            preview=owner.post(family+"/library/media/"+companion.json()["id"]+"/scene-preview",json={"confirm":True,"at_ms":at})
+            assert preview.status_code==200,preview.text
+            companion_scenes.append({"at_ms":at,"frame_sha":preview.json()["frame_sha"],"description":"Look at the "+color+" screen."})
     draft_only=owner.post(family+"/library/media",files={"file":("unit-draft.png",image_bytes,"image/png")})
     assert companion.status_code==draft_only.status_code==201
     def unit_pin(media,page):
         return {"page":page,"media_id":media.json()["id"],"sha256":hashlib.sha256(image_bytes).hexdigest(),"label":"Look at the blue card."}
-    paired_brief["unit_media"]=[unit_pin(companion,1)]
+    companion_pin={**unit_pin(companion,1),"sha256":hashlib.sha256(companion_bytes).hexdigest()}
+    if companion_scenes:
+        companion_pin["scenes"]=companion_scenes
+    paired_brief["unit_media"]=[companion_pin]
     companion_path=source/"family-media"/owner_id.hex/companion.json()["id"].replace("-","")
     draft_companion_path=source/"family-media"/owner_id.hex/draft_only.json()["id"].replace("-","")
     draft_url=family+"/library/unit-sources/"+pair["id"]+"/draft"
@@ -348,8 +363,12 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     companion_url="/api/classrooms/"+companion_room["session_id"]
     companion_room=owner.post(companion_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()
     companion_replay=companion_url+"/source-media?step_id=w-unit-media-1"
-    assert companion_room["phase"]=="w-unit-media-1" and owner.get(companion_replay).content==image_bytes
+    assert companion_room["phase"]=="w-unit-media-1" and owner.get(companion_replay).content==companion_bytes
     assert other.get(companion_replay).status_code==404
+    companion_frames=companion_url+"/source-unit-scene/w-unit-media-1/"
+    for i,scene in enumerate(companion_scenes):
+        assert hashlib.sha256(owner.get(companion_frames+str(i)).content).hexdigest()==scene["frame_sha"]
+        assert other.get(companion_frames+str(i)).status_code==404
     # Restore the exact scanned workbook locator and reviewed transcript,
     # independently of the current editable scan review.
     from test_scan_workbook import mixed_pdf,REGION
@@ -623,10 +642,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with db.transaction() as connection:
         connection.execute("INSERT INTO family_readers(id,family_id,title,sha256,size,page_count,created_at) VALUES (%(id)s,%(family_id)s,%(title)s,%(sha256)s,%(size)s,%(page_count)s,%(created_at)s)",deleted)
     # Same-size tampering is not detected by library size alone.
-    companion_path.write_bytes(image_bytes[:-1]+bytes([image_bytes[-1]^1]))
+    companion_path.write_bytes(companion_bytes[:-1]+bytes([companion_bytes[-1]^1]))
     with pytest.raises(RecoveryError,match="pinned family media revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
-    companion_path.write_bytes(image_bytes)
+    companion_path.write_bytes(companion_bytes)
     draft_companion_path.write_bytes(image_bytes[:-1]+bytes([image_bytes[-1]^1]))
     with pytest.raises(RecoveryError,match="private unit media draft revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
@@ -693,6 +712,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(private_room_page).status_code == 409
         assert negative.get(workbook_url).status_code==409
         assert negative.get(companion_replay).status_code==409
+        if companion_scenes:
+            assert negative.get(companion_frames+"0").status_code==409
         assert negative.get(voice_audio_url).status_code==409
         assert not negative.get(voice_url).json()["activity"]["workbook_audio"]["played"]
         assert negative.get(pupil_audio_url).status_code==409
@@ -744,10 +765,15 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
         assert recovered.get(companion_url).json()==companion_room
-        assert recovered.get(companion_replay).content==image_bytes
+        assert recovered.get(companion_replay).content==companion_bytes
+        for i,scene in enumerate(companion_scenes):
+            response=recovered.get(companion_frames+str(i))
+            assert response.status_code==200 and hashlib.sha256(response.content).hexdigest()==scene["frame_sha"]
         resumed=recovered.post(companion_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-unit-media-1","kind":"continue"}).json()
         assert resumed["phase"]=="w-read-2" and resumed["result"]=="media_viewed"
         assert recovered.get(companion_replay).status_code==404
+        if companion_scenes:
+            assert recovered.get(companion_frames+"0").status_code==404
         assert recovered.get(pupil_url).json()==pupil_room
         assert recovered.get(pupil_audio_url).content==pupil_bytes
         pupil_continue=recovered.post(pupil_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()

@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from hashlib import sha256
 from urllib.request import urlopen
 from uuid import uuid4
 import psycopg
@@ -50,7 +51,11 @@ try:
             ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
             ctx.add_init_script("""(()=>{window.workbookSpeech=[];window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
-                Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(line){workbookSpeech.push(line.text);line.onstart?.();setTimeout(()=>line.onend?.(),10);}}});})()""")
+                Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(line){
+                workbookSpeech.push(line.text);
+                if(window.failSceneSpeech&&line.text.includes('screen.')){window.failSceneSpeech=false;line.onerror?.({error:'not-allowed'});return;}
+                line.onstart?.();if(line.text.includes('screen.'))window.finishSceneSpeech=()=>line.onend?.();
+                else setTimeout(()=>line.onend?.(),10);}}});})()""")
             page=ctx.new_page();page.set_default_timeout(15000)
             base=origin+"/api/family/library"
             def click(name):page.get_by_role("button",name=name,exact=True).click()
@@ -115,6 +120,25 @@ try:
                 expect(form.get_by_text(f"PDF 第 {n} 页之后 · {label}",exact=True)).to_be_visible()
             expect(form.get_by_role("img",name="已选补充图片")).to_be_visible()
             expect(form.get_by_label("已选补充视频")).to_be_visible()
+            form.get_by_text("Momo 关键画面陪学",exact=False).click()
+            for at,desc in [(".2","Look at the red screen."),("1.2","Look at the green screen."),("2.2","Look at the blue screen.")]:
+                if at==".2":
+                    video_player=form.get_by_label("已选补充视频")
+                    video_player.evaluate("(el)=>el.currentTime=.2")
+                    page.wait_for_function("document.querySelector('video[aria-label=\"已选补充视频\"]')?.currentTime>=.19")
+                    form.get_by_role("button",name="使用视频当前位置").click()
+                    expect(form.get_by_label("关键画面位置（秒）")).to_have_value("0.200")
+                else:
+                    form.get_by_label("关键画面位置（秒）").fill(at)
+                form.get_by_role("button",name="提取关键画面").click()
+                expect(form.get_by_role("img",name="核对原视频关键画面")).to_be_visible()
+                field=form.get_by_label("家长核对的画面英文描述")
+                expect(field).to_be_enabled()
+                field.fill(desc)
+                form.get_by_role("button",name="确认加入审核画面").click()
+                expect(form.get_by_text(desc,exact=True)).to_be_visible()
+            expect(form.get_by_text("Momo 关键画面陪学（可选 · 3/3）")).to_be_visible()
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-scenes-parent.png"))
             form.get_by_role("button",name="下一步：原练习册").click()
             group=form.get_by_role("group",name="原练习册第 1 题",exact=True)
             group.get_by_label("练习册 PDF 页码").fill("2")
@@ -136,6 +160,9 @@ try:
             expect(form.get_by_text("备课草稿已保存",exact=False)).to_be_visible()
             draft=ctx.request.get(base+"/unit-sources/"+pair["id"]+"/draft").json()["draft"]
             assert [x["media_id"] for x in draft["unit_media"]]==[image_id,video_id]
+            assert "scenes" not in draft["unit_media"][0]
+            scenes=draft["unit_media"][1]["scenes"]
+            assert [x["at_ms"] for x in scenes]==[200,1200,2200] and len({x["frame_sha"] for x in scenes})==3
             form=open_form()
             expect(form.get_by_label("本次原页学习目标")).to_have_value("Learn a classroom object.")
             go("核对并准备")
@@ -145,6 +172,10 @@ try:
             form.get_by_text("加入家庭补充图片 / 视频",exact=False).click()
             expect(form.get_by_text("PDF 第 1 页之后 · Look at these shapes.",exact=True)).to_be_visible()
             expect(form.get_by_text("PDF 第 2 页之后 · Watch the colors.",exact=True)).to_be_visible()
+            form.get_by_text("Momo 关键画面陪学",exact=False).click()
+            expect(form.get_by_text("Look at the blue screen.",exact=True)).to_be_visible()
+            form.get_by_role("button",name="核对画面 2").click()
+            expect(form.get_by_role("img",name="核对原视频关键画面")).to_be_visible()
             go("原练习册")
             expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
             form.get_by_label("我核对了练习册实际题号、原文与提示。").check()
@@ -190,13 +221,67 @@ try:
             expect(player).to_be_visible()
             page.wait_for_function("document.querySelector('video')?.readyState>=2")
             expect(page.get_by_text("Watch the colors.",exact=True)).to_be_visible()
-            page.wait_for_function("window.workbookSpeech.includes('Watch the colors.')")
+            expect(page.get_by_text("Look at the red screen.",exact=True)).to_be_visible()
+            page.wait_for_function("window.workbookSpeech.includes('Look at the red screen.')")
+            scene_card=page.get_by_role("region",name="Momo 审核画面带学").locator("article")
+            scene_card.evaluate("(el)=>el.scrollIntoView({block:'start'})")
+            expect(scene_card.locator(".teacher-speak")).to_be_visible()
+            assert page.locator(".teacher-owl").count()==1
+            # Actual viewport geometry: preserved frame, inline coach and next
+            # action share one focused scene with no covering of source pixels.
+            assert scene_card.evaluate("""el=>{
+              const frame=el.querySelector('.reviewed-scene img').getBoundingClientRect(),
+                owl=el.querySelector('.teacher-owl').getBoundingClientRect(),
+                next=Array.from(el.querySelectorAll('button')).find(b=>b.textContent==='下一张画面').getBoundingClientRect();
+              return [frame,owl,next].every(r=>r.width>0&&r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=0&&r.right<=innerWidth+1)
+                &&frame.bottom<=owl.top&&owl.bottom<=next.top;
+            }""")
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-scenes-speaking.png"))
+            page.evaluate("window.finishSceneSpeech()")
+            expect(scene_card.locator(".teacher-listen")).to_be_visible()
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-scenes-waiting.png"))
+            page.set_viewport_size({"width":320,"height":844})
+            assert scene_card.evaluate("""el=>{
+              return el.scrollWidth<=el.clientWidth+1 &&
+                Array.from(el.querySelectorAll('button')).every(b=>{
+                  const r=b.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth+1;
+                });
+            }""")
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-scenes-320.png"))
+            page.set_viewport_size({"width":390,"height":844})
+            page.emulate_media(reduced_motion="reduce")
+            assert scene_card.locator(".owl-hover").evaluate("(el)=>getComputedStyle(el).animationName")=="none"
+            page.emulate_media(reduced_motion="no-preference")
+            page.evaluate("window.failSceneSpeech=true")
+            scene_card.get_by_role("button",name="听 Momo 描述画面").click()
+            expect(scene_card.get_by_text("声音未准备好，仍可看文字")).to_be_visible()
+            scene_card.get_by_role("button",name="听 Momo 描述画面").click()
+            expect(scene_card.locator(".teacher-speak")).to_be_visible()
+            scene_url=url+"/source-unit-scene/w-unit-media-2/"
+            for i,scene in enumerate(scenes):
+                response=ctx.request.get(scene_url+str(i))
+                assert response.status==200 and sha256(response.body()).hexdigest()==scene["frame_sha"]
+            assert ctx.request.get(url+"/source-unit-scene/w-unit-media-1/0").status==404
             assert ctx.request.get(url+"/source-media?step_id=w-unit-media-2").body()==video.read_bytes()
             assert ctx.request.get(url+"/source-media?step_id=w-unit-media-1").status==404
             player.evaluate("(el)=>el.play()")
+            expect(scene_card.locator(".teacher-listen")).to_be_visible()
+            page.evaluate("window.finishSceneSpeech()")  # A cancelled old callback cannot revive speaking.
+            expect(scene_card.locator(".teacher-listen")).to_be_visible()
+            page.wait_for_function("document.querySelector('video')?.ended")
+            expect(next_media).to_be_disabled()
+            for desc in ["Look at the green screen.","Look at the blue screen."]:
+                page.get_by_role("button",name="下一张画面").click()
+                expect(page.get_by_text(desc,exact=True)).to_be_visible()
+                page.wait_for_function("(desc)=>window.workbookSpeech.includes(desc)",arg=desc)
+                expect(scene_card.locator(".teacher-speak")).to_be_visible()
+                page.evaluate("window.finishSceneSpeech()")
+                expect(scene_card.locator(".teacher-listen")).to_be_visible()
+            page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-scenes-child.png"))
             expect(next_media).to_be_enabled(timeout=15000)
             next_media.click()
             expect(page.get_by_role("img",name="原练习册第 2 页")).to_be_visible()
+            assert ctx.request.get(scene_url+"0").status==404
             click("我尝试了（未评分）")
             expect(page.get_by_text("已尝试 1 / 1 道原题",exact=False)).to_be_visible()
             room=ctx.request.get(url).json()
@@ -206,7 +291,7 @@ try:
             assert history["unit_progress"]["media"]=={"total":2,"viewed":2,"unverified":0}
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
             browser.close()
-            print("PASS 390px four-step paired authoring, incomplete review gate, saved draft reload, edit invalidates review, real image/video playback and independent original evidence.")
+            print("PASS 390px four-step paired authoring, incomplete review gate, saved draft reload, edit invalidates review, reviewed local video frames, actual video playback, independent original evidence.")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

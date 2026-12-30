@@ -1,10 +1,10 @@
 import {useId} from 'react';
 import {type AudioCue,cueLabel} from './teacher-audio';
 
-export function TeacherAvatar({action,waiting=false,cue='idle',scored=false}:{action?:string|null;waiting?:boolean;cue?:AudioCue;scored?:boolean}){
+export function TeacherAvatar({action,waiting=false,cue='idle',scored=false,waitingLabel='老师在等你回答'}:{action?:string|null;waiting?:boolean;cue?:AudioCue;scored?:boolean;waitingLabel?:string}){
  const id=useId();
  const mode=cue==='speaking'?'speak':cue==='preparing'||cue==='buffering'?'ready':waiting?'listen':action==='wave'||action==='show'||action==='celebrate'||action==='listen'?action:'show';
- const title=cueLabel(cue,mode==='listen'?'老师在等你回答':mode==='wave'?'老师在打招呼':mode==='celebrate'?'老师在为你鼓掌':'老师正在展示',scored);
+ const title=cueLabel(cue,mode==='listen'?waitingLabel:mode==='wave'?'老师在打招呼':mode==='celebrate'?'老师在为你鼓掌':'老师正在展示',scored);
  return <figure className={'teacher-avatar teacher-owl teacher-'+mode} aria-label={title}>
   <svg viewBox="0 0 220 200" role="img" aria-label="米粒老师，一只戴珊瑚色眼镜的小猫头鹰">
    <defs><linearGradient id={id} x2="1" y2="1"><stop stopColor="#61c9b0"/><stop offset="1" stopColor="#248e80"/></linearGradient></defs>
