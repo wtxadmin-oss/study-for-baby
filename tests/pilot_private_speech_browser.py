@@ -15,7 +15,10 @@ work=Path(os.environ["SFB_PILOT_WORK"]).resolve(strict=True)
 cert=work/"tls-cert.pem";keyfile=work/"tls-key.pem"
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
 schema="private_voice_"+uuid4().hex
-host="sfb-asr.test:18443";origin="https://"+host
+variant=os.getenv("SFB_PILOT_RECORDER_TEST","webm")
+assert variant in {"webm","mp4","webkit"}
+webkit=variant=="webkit"
+host=("127.0.0.1" if webkit else "sfb-asr.test")+":18443";origin="https://"+host
 edge=secrets.token_urlsafe(32)
 storage=work/schema;storage.mkdir()
 # Keep only the explicit native model paths/digests from the isolated runner.
@@ -110,8 +113,18 @@ INIT="""
   Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{
     getVoices:()=>[{localService:true,lang:'en-US'}],speak(line){t.playing=true;t.lines.push(line.text);line.onstart?.()},cancel(){t.playing=false}
   }});
-  const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-  navigator.mediaDevices.getUserMedia=async opts=>{if(t.playing||t.audio.some(a=>!a.paused))throw Error('overlapping teacher');const s=await gum(opts);t.streams.push(s);return s};
+  if(navigator.mediaDevices?.getUserMedia){
+    const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia=async opts=>{if(t.playing||t.audio.some(a=>!a.paused))throw Error('overlapping teacher');const s=await gum(opts);t.streams.push(s);return s};
+  }
+  if(typeof MediaRecorder!=='undefined'){
+    t.formatSupported=MediaRecorder.isTypeSupported.bind(MediaRecorder);
+    t.requested=[];
+    const RealRecorder=MediaRecorder;
+    window.MediaRecorder=class extends RealRecorder{
+      constructor(stream,options){super(stream,options);t.requested.push(options?.mimeType)}
+    };
+  }
   const send=WebSocket.prototype.send;WebSocket.prototype.send=function(value){t.sent.push(JSON.parse(value));return send.call(this,value)};
   const Native=window.WebSocket;window.WebSocket=class extends Native{
     constructor(url){super(url);this.addEventListener('message',e=>t.receipts.push(JSON.parse(e.data).status))}
@@ -134,17 +147,22 @@ try:
         server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18090,access_log=False,log_level="warning"))
         thread=threading.Thread(target=server.run,daemon=True);thread.start();ready()
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=[
+            # WebKit on Windows does not necessarily expose MediaRecorder.
+            # Keep that engine's compatibility/fallback lane separate from actual
+            # Chromium recording. The test cert is independently verified by ready().
+            browser=pw.webkit.launch(headless=True) if webkit else pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=[
                 "--no-sandbox","--no-proxy-server","--ignore-certificate-errors-spki-list="+pin,
                 "--host-resolver-rules=MAP sfb-asr.test 127.0.0.1, MAP * ~NOTFOUND",
                 "--disable-background-networking","--use-fake-ui-for-media-stream","--use-fake-device-for-media-stream",
                 "--use-file-for-fake-audio-capture="+os.environ["SFB_MOMO_REQUEST_WAV"]])
-            editor=browser.new_context().new_page();editor.goto(origin+"/?mode=studio")
+            context_options={"ignore_https_errors":True} if webkit else {}
+            editor=browser.new_context(**context_options).new_page();editor.goto(origin+"/?mode=studio")
             assert editor.evaluate("isSecureContext")
             ok(editor,"/api/studio/login","POST",{"key":os.environ["STUDY_EDITOR_KEY"]})
             key=ok(editor,"/api/studio/families","POST")["key"]
             outsider_key=ok(editor,"/api/studio/families","POST")["key"]
-            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,permissions=["microphone"])
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,
+                **(context_options if webkit else {"permissions":["microphone"]}))
             ctx.add_init_script(INIT)
             ctx.route("**/*",lambda r:r.continue_() if r.request.url.startswith(origin+"/") else r.abort())
             page=ctx.new_page();page.set_default_timeout(20000)
@@ -217,7 +235,7 @@ try:
                 assert fake.headers["Permissions-Policy"]=="camera=(self), microphone=()"
                 raw=direct.get("http://127.0.0.1:18090"+media,headers={"Host":host,"X-SFB-Private-ASR-Edge":edge},cookies={cookie["name"]:cookie["value"]})
                 assert not raw.json()["local_speech"]
-            stranger=browser.new_context().new_page();stranger.goto(origin+"/?mode=family")
+            stranger=browser.new_context(**context_options).new_page();stranger.goto(origin+"/?mode=family")
             ok(stranger,"/api/family/login","POST",{"key":outsider_key})
             assert request(stranger,media)["status"]==404
             assert request(stranger,ticket_path,"POST",{"activity_id":activity})["status"]==403
@@ -232,6 +250,37 @@ try:
             assert page.evaluate("isSecureContext")
             click(page,"请 Momo 帮忙")
             expect(page.get_by_text("私有试点服务器离线英文求助",exact=False)).to_be_visible()
+            unsupported="当前浏览器不支持兼容的离线录音格式，可使用文字或求助按钮。"
+            # Unsupported clients must not prompt, obtain a ticket or start the mic.
+            # WebKit on this host is a real browser with no MediaRecorder; never
+            # pretend that this means Safari on an iPhone lacks the feature.
+            ticket_attempts=[]
+            def record_ticket(route):
+                ticket_attempts.append(route.request.url);route.continue_()
+            page.route("**/private-speech-ticket",record_ticket)
+            if webkit:
+                assert not page.evaluate("""()=>typeof MediaRecorder!=='undefined'&&
+                    ['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4;codecs=mp4a.40.2'].some(x=>MediaRecorder.isTypeSupported(x))""")
+            else:
+                page.evaluate("MediaRecorder.isTypeSupported=()=>false")
+            click(page,"向 Momo 语音求助")
+            expect(page.get_by_text(unsupported,exact=True)).to_be_visible()
+            assert not ticket_attempts and page.evaluate("voiceTest.streams.length===0 && voiceTest.sent.length===0 && voiceTest.consents.length===0")
+            assert ok(page,path)==room and not calls
+            page.unroute("**/private-speech-ticket",record_ticket)
+            if webkit:
+                # The quick controls still work when recording is not available.
+                click(page,"等一下")
+                expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_be_visible()
+                assert ok(page,path)==room and not calls
+                print("PASS actual Windows WebKit unsupported recorder, no prompt/ticket/mic/upload, typed quick controls and pinned source unchanged.",flush=True)
+                browser.close()
+                raise SystemExit(0)
+            selected="audio/mp4;codecs=mp4a.40.2" if variant=="mp4" else "audio/webm;codecs=opus"
+            assert page.evaluate("x=>voiceTest.formatSupported(x)",selected)
+            # Only allow the intended actual native format; true MediaRecorder
+            # constructor/start/data are unmodified (no generated codec payloads).
+            page.evaluate("x=>MediaRecorder.isTypeSupported=y=>y===x&&voiceTest.formatSupported(y)",selected)
             pending=[]
             def hold_ticket(route):
                 pending.append(route)
@@ -245,11 +294,48 @@ try:
                 except Exception:pass  # Browser might already abort its fetch.
             page.unroute("**/private-speech-ticket",hold_ticket)
             assert page.evaluate("voiceTest.streams.length===0 && voiceTest.sent.length===0")
+            if variant=="mp4":
+                # Browser advertised a valid option but constructor failed:
+                # no default MediaRecorder attempt, no leaked microphone or bytes.
+                page.evaluate("""()=>{
+                  voiceTest.realRecorder=MediaRecorder;
+                  window.MediaRecorder=class extends voiceTest.realRecorder{
+                    constructor(){throw new Error('Synthetic encoder unavailable')}
+                  };
+                }""")
+                click(page,"向 Momo 语音求助")
+                expect(page.get_by_text(unsupported,exact=True)).to_be_visible()
+                assert page.evaluate("voiceTest.streams.length===1 && voiceTest.streams[0].getTracks().every(t=>t.readyState==='ended') && voiceTest.sent.length===0")
+                # Adversarial capability mismatch: actually record MP4/Opus,
+                # although the app asked for AAC. Do not relabel/send those bytes.
+                assert page.evaluate("voiceTest.formatSupported('audio/mp4;codecs=opus')")
+                page.evaluate("""()=>{
+                  window.MediaRecorder=class extends voiceTest.realRecorder{
+                    constructor(stream){super(stream,{mimeType:'audio/mp4;codecs=opus'})}
+                  };
+                }""")
+                click(page,"向 Momo 语音求助")
+                expect(page.get_by_role("button",name="结束求助录音")).to_be_visible()
+                page.wait_for_timeout(1500)
+                click(page,"结束求助录音")
+                expect(page.get_by_text(unsupported,exact=True)).to_be_visible()
+                assert page.evaluate("voiceTest.requested.at(-1)==='audio/mp4;codecs=opus' && voiceTest.streams.length===2 && voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended')) && voiceTest.sent.length===0")
+                assert ok(page,path)==room and not calls
+                page.evaluate("window.MediaRecorder=voiceTest.realRecorder;voiceTest.requested=[]")
             click(page,"向 Momo 语音求助")
             expect(page.get_by_role("button",name="结束求助录音")).to_be_visible()
             expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_be_visible(timeout=35000)
             assert len(calls)==1 and ok(page,path)==room
             assert page.evaluate("voiceTest.sent.length===1 && /^[A-Za-z0-9_-]{43}$/.test(voiceTest.sent[0].private_ticket)")
+            assert page.evaluate("voiceTest.requested")==[selected]
+            sent=page.evaluate("voiceTest.sent[0]")
+            assert sent["mime"]==selected.split(";")[0]
+            encoded=base64.b64decode(sent["payload"],validate=True)
+            if variant=="mp4":
+                assert encoded[4:8]==b"ftyp" and b"moof" in encoded
+            else:
+                assert encoded[:4]==b"\x1aE\xdf\xa3"
+            print("ACTUAL browser-produced",selected,"bytes",len(encoded),flush=True)
             assert page.evaluate("voiceTest.consents.some(x=>x.includes('私有试点服务器')&&x.includes('HTTPS'))")
             assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
             assert ws_replay(page,media+"/local-speech")=="unverified" and len(calls)==1

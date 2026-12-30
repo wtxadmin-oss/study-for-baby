@@ -55,7 +55,7 @@ INIT="""
   };
   const Recorder=MediaRecorder;
   window.MediaRecorder=class extends Recorder {
-    constructor(stream){super(stream);this.addEventListener('stop',()=>t.stopTimes.push(performance.now()));}
+    constructor(stream,options){super(stream,options);this.addEventListener('stop',()=>t.stopTimes.push(performance.now()));}
   };
   const send=WebSocket.prototype.send;
   WebSocket.prototype.send=function(value){t.sends++;return send.call(this,value);};
