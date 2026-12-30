@@ -107,6 +107,25 @@ try:
         room=created.value.json();sid=room["session_id"]
         if room["phase"]=="demo":
             page.get_by_role("button",name="继续",exact=True).click()
+        # Bench-only instrumentation wraps the *real* pinned detector;
+        # record durations, capture gaps and category confidence buckets for
+        # this CC0 fixture, never camera pixels or account data.
+        module="/assets/"+next((root/"frontend/dist/assets").glob("vision_bundle-*.js")).name
+        page.evaluate("""async path=>{
+          const {ObjectDetector}=await import(path);
+          const original=ObjectDetector.prototype.detectForVideo;
+          const state=visionFixture;state.samples=[];
+          ObjectDetector.prototype.detectForVideo=function(video,at){
+            const start=performance.now(), result=original.call(this,video,at), end=performance.now();
+            const score=Math.max(0,...result.detections.flatMap(d=>d.categories).filter(c=>c.categoryName==='sports ball').map(c=>c.score));
+            if(state.samples.length<96){
+              const last=state.samples.at(-1);
+              state.samples.push({scene:state.scene,duration:end-start,gap:last?at-last.at:null,at,
+                label:score>=.65?'strong':score>0?'weak':'no-target'});
+            }
+            return result;
+          };
+        }""",module)
         page.get_by_role("button",name="打开摄像头",exact=True).click()
         expect(page.locator(".camera-guide")).to_be_visible()
         assert page.evaluate("visionFixture.requested.audio") is False
@@ -139,12 +158,23 @@ try:
         assert all(e["kind"]!="vision" for e in events),events
         assert all(set(e)<={"event_id","step_id","activity_id","kind","choice","confidence","source"} for e in events),events
         assert not external,external
+        samples=page.evaluate("visionFixture.samples")
+        center=[v for v in samples if v["scene"]=="center"]
+        assert len(samples)>=3 and center and all(v["duration"]>=0 for v in samples),samples
+        durations=sorted(v["duration"] for v in samples)
+        summary={"frames":len(samples),"center_frames":len(center),
+                 "center_target_buckets":{label:sum(v["label"]==label for v in center) for label in ("no-target","weak","strong")},
+                 "inference_ms_min_median_max":[round(durations[0],1),round(durations[len(durations)//2],1),round(durations[-1],1)],
+                 "max_start_gap_ms":round(max(v["gap"] for v in samples if v["gap"] is not None),1)}
         page.reload()
         assert len(evidence())==before+2
         with database.transaction() as db:
             persisted=db.execute("SELECT count(*) AS n FROM classroom_events WHERE session_id=%s",(sid,)).fetchone()
             assert persisted["n"]==before+2,persisted
+        # The samples are taken before reload because the bench data lives
+        # only in the current page. Never extrapolate to a real handset.
         print("PASS real pinned WASM model, small edge and actual uncertain CC0 ball, no false physical score, picture fallback, no frame or external request, refresh retained in PostgreSQL")
+        print("Windows controlled-object bench only:",json.dumps(summary,ensure_ascii=False))
         browser.close()
 finally:
     if server is not None:

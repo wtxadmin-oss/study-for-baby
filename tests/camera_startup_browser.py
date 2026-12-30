@@ -21,7 +21,15 @@ sdk = """
 export const FilesetResolver = {forVisionTasks: async () => ({})};
 export const ObjectDetector = {createFromOptions: () => new Promise(resolve => {
   window.cameraTest.finishModel = () => resolve({
-    detectForVideo: () => ({detections: window.cameraTest.detections || []}),
+    detectForVideo: (_video,at) => {
+      const state=window.cameraTest;
+      if(state.timing){
+        state.startTimes.push(at);
+        state.inferenceOffset+=state.inferenceCost;
+        state.finishTimes.push(performance.now());
+      }
+      return {detections:state.detections || []};
+    },
     close: () => window.cameraTest.closedModels++
   });
 })};
@@ -61,7 +69,7 @@ try:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("SFB_CHROME","/usr/bin/chromium"),
                                      headless=True,args=["--no-sandbox"])
-        def scenario(custom=False):
+        def scenario(custom=False,timeout=12):
             ctx = browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             ctx.add_init_script(init)
             if custom:
@@ -70,10 +78,10 @@ Object.defineProperty(HTMLVideoElement.prototype,'readyState',{get:()=>2});
 Object.defineProperty(HTMLVideoElement.prototype,'currentTime',{get:()=>window.cameraTest?.frameTime??performance.now()/1000});
 Object.defineProperty(HTMLVideoElement.prototype,'videoWidth',{get:()=>640});
 Object.defineProperty(HTMLVideoElement.prototype,'videoHeight',{get:()=>480});
-Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{value:()=>({totalVideoFrames:Math.floor((window.cameraTest?.frameTime??performance.now()/1000)*30)})});
+Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{value:()=>({totalVideoFrames:window.cameraTest?.frozenFrames??Math.floor((window.cameraTest?.frameTime??performance.now()/1000)*30)})});
 """)
             events=[]
-            room=({**vision,'course':{**course,'customized':True,'timeout_seconds':12},'phase':'w-camera','activity':{'id':'w-camera','kind':'vision','target':'ball','prompt':'Show me a ball.','options':[]}} if custom else vision)
+            room=({**vision,'course':{**course,'customized':True,'timeout_seconds':timeout},'phase':'w-camera','activity':{'id':'w-camera','kind':'vision','target':'ball','prompt':'Show me a ball.','options':[]}} if custom else vision)
             def api(route):
                 url=route.request.url.split(origin,1)[1]
                 if url=="/api/studio/session": value={"pilot":False,"authenticated":False}
@@ -209,6 +217,16 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         page.evaluate("delete cameraTest.frameTime")
         page.clock.run_for(1200)
         expect(confirm).to_be_visible()
+        # Media time can advance despite a stuck decoder. Do not reuse the
+        # previous object's confirmation when presented frames are frozen.
+        page.evaluate("cameraTest.frozenFrames=document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames")
+        page.clock.run_for(1200)
+        expect(confirm).to_have_count(0)
+        expect(page.get_by_text("镜头画面暂时没有更新，请重新举起物品。",exact=True)).to_be_visible()
+        assert events==[]
+        page.evaluate("delete cameraTest.frozenFrames")
+        page.clock.run_for(1200)
+        expect(confirm).to_be_visible()
         confirm.click()
         page.wait_for_function("cameraTest.stream.getTracks().every(t=>t.readyState==='ended')")
         assert len(events)==1 and events[0]["choice"]=="other" and events[0]["source"]=="local",events
@@ -231,8 +249,79 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         page.wait_for_function("cameraTest.stream.getTracks().every(t=>t.readyState==='ended')")
         assert len(events)==1 and events[0]["choice"]=="ball" and events[0]["confidence"]<.65,events
         ctx.close()
+        # The fake detector advances a separate monotonic inference clock.
+        # Browser timers still use Playwright's controlled wall clock.
+        def add_inference_cost(page,cost):
+            page.evaluate('''(cost)=>{
+                const state=cameraTest,native=performance.now.bind(performance);
+                state.timing=true;state.inferenceOffset=0;state.inferenceCost=cost;
+                state.startTimes=[];state.finishTimes=[];
+                Object.defineProperty(performance,'now',{value:()=>native()+state.inferenceOffset,configurable:true});
+            }''',cost)
+
+        ctx,page,events=scenario(custom=True)
+        grant(page)
+        detections(page,"sports ball",score=.99)
+        add_inference_cost(page,400)
+        page.evaluate("cameraTest.finishModel()")
+        page.clock.run_for(1800)
+        assert len(events)==1 and events[0]["kind"]=="vision" and events[0]["choice"]=="ball", (
+            "Continuous valid frames at simulated 400ms inference should be accepted once",
+            events,page.evaluate("cameraTest.startTimes"))
+        starts=page.evaluate("cameraTest.startTimes")
+        assert len(starts)==3 and all(400<=b-a<550 for a,b in zip(starts,starts[1:])),starts
+        released(page)
+        page.clock.run_for(2000)
+        assert len(events)==1
+        ctx.close()
+
+        # A 600ms result is already stale when the detector returns. Even a
+        # perfect detection cannot accumulate a hold or answer.
+        ctx,page,events=scenario(custom=True,timeout=3)
+        grant(page);detections(page,"sports ball",score=.99)
+        add_inference_cost(page,600)
+        page.evaluate("cameraTest.finishModel()")
+        page.clock.run_for(80)
+        expect(page.get_by_text("设备识别较慢，Momo 暂时没看清。也可以跳过识别。",exact=True)).to_be_visible()
+        assert events==[]
+        page.clock.run_for(1000)
+        assert len(events)==1 and events[0]["kind"]=="timeout",events
+        released(page);ctx.close()
+
+        # The third good capture starts inside the answer window, but its
+        # processing runs past the deadline. It must not create a score.
+        ctx,page,events=scenario(custom=True,timeout=1)
+        grant(page);detections(page,"sports ball",score=.99)
+        add_inference_cost(page,400)
+        page.evaluate("cameraTest.finishModel()")
+        page.clock.run_for(1000)
+        starts,finishes=page.evaluate("[cameraTest.startTimes,cameraTest.finishTimes]")
+        assert len(starts)==3 and starts[2]-starts[0]<1000<=finishes[2]-starts[0],(starts,finishes)
+        assert len(events)==1 and events[0]["kind"]=="timeout",events
+        released(page);ctx.close()
+
+        # An explicitly selected alternative is also bound to the activity
+        # clock, even when its last capture is still within 550ms.
+        ctx,page,events=scenario(custom=True,timeout=1)
+        grant(page);detections(page,"book",score=.99)
+        add_inference_cost(page,100)
+        page.evaluate("cameraTest.finishModel()")
+        page.clock.run_for(330)
+        confirm=page.get_by_role("button",name="确认这是我找到的其他物品",exact=True)
+        expect(confirm).to_be_visible()
+        timing=confirm.evaluate('''button=>{
+            const state=cameraTest,deadline=state.startTimes[0]+1000;
+            state.inferenceOffset+=Math.max(0,deadline-performance.now()+2);
+            const age=performance.now()-state.startTimes.at(-1);
+            button.click();return {age,remaining:deadline-performance.now()};
+        }''')
+        assert 0<=timing["age"]<550 and timing["remaining"]<=0,timing
+        assert events==[],events
+        page.clock.run_for(1000)
+        assert len(events)==1 and events[0]["kind"]=="timeout",events
+        released(page);ctx.close()
         browser.close()
-    print("PASS camera startup, small/edge/other guidance, fresh explicit alternative, stale/alternating/weak detections, no duplicate events")
+    print("PASS camera startup, framing, fresh/stale alternatives, frozen decoder, simulated 400ms acceptance, 600ms stale, late deadline and expired confirmation, no duplicate events")
 finally:
     http.shutdown()
     thread.join(5)

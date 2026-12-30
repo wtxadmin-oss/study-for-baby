@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {classifyVisionFrame, holdVisionFrame, observeVisionFrame, stableVisionHold, isVisionTarget, visionTargets} from '../src/vision-targets.ts';
+import {classifyVisionFrame, holdVisionFrame, observeVisionFrame, stableVisionHold, visionTiming, isVisionTarget, visionTargets} from '../src/vision-targets.ts';
 const cat=(categoryName, score)=>({categoryName,score});
 
 test('approved label mapping never substitutes category names or invented targets',()=>{
@@ -60,4 +60,14 @@ test('Recognition requires sufficiently long consecutive fresh frames of one obj
   hold=holdVisionFrame(hold,book,360);
   hold=holdVisionFrame(hold,cup,540);
   assert.equal(stableVisionHold(hold),false,'different object labels must not accumulate as one other hold');
+});
+
+
+test('Schedule by start-to-start budget; stale/deadline results never qualify',()=>{
+  assert.deepEqual(visionTiming(0,100,12000),{kind:'fresh',delayMs:80});
+  assert.deepEqual(visionTiming(0,400,12000),{kind:'fresh',delayMs:40});
+  assert.deepEqual(visionTiming(0,550,12000),{kind:'stale',delayMs:40});
+  assert.deepEqual(visionTiming(0,700,12000),{kind:'stale',delayMs:40});
+  assert.deepEqual(visionTiming(11900,12000,12000),{kind:'deadline'});
+  assert.deepEqual(visionTiming(11900,12050,12000),{kind:'deadline'});
 });

@@ -13,7 +13,7 @@ import {ReviewDesk,TeacherReviewList} from './review';
 import {Materials} from './materials';
 import {TeacherShell} from './teacher-shell';
 import {SourceCoach,SpeechPanel,VisionAssist} from './media-runtime';
-import {holdVisionFrame,observeVisionFrame,stableVisionHold,visionFreshMs,isVisionTarget,visionTargets,type VisionHold} from './vision-targets';
+import {holdVisionFrame,observeVisionFrame,stableVisionHold,visionFreshMs,visionTiming,isVisionTarget,visionTargets,type VisionHold} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia, ReviewedScene} from './room-view';
 import {isListeningChoice} from './room-view';
@@ -154,7 +154,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const timer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const generation = useRef(0);
   const cameraRequested = useRef(false);
-  const cameraAlternative=useRef<{generation:number;confidence:number;observedAt:number}|null>(null);
+  const cameraAlternative=useRef<{generation:number;confidence:number;observedAt:number;deadline:number}|null>(null);
   const sending = useRef(false);
   const pending = useRef<Attempt|null>(null);
   const stopCamera = () => {
@@ -473,19 +473,34 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       const label=visionTargets[target].label;
       const resetAlternative=()=>{cameraAlternative.current=null;setOtherReady(false);};
       const guides={search:'把'+label+'放进镜头中央的框里。',move:'把物品移到框中央，靠近一些，别挡住它。',one:'一次只举一个物品，让 Momo 看清楚。',clear:'Momo 还没看清，稳稳举住试试。'};
-      const sample = () => {
-        if (token !== generation.current) return;
-        if (performance.now() >= deadline) {
-          if (room.course.customized && weakTarget > 0) void record('vision',target,weakTarget,'local');
-          else void record('timeout');
-          return;
-        }
+      const finishUnverified=()=>{
+        if(room.course.customized&&weakTarget>0)void record('vision',target,weakTarget,'local');
+        else void record('timeout');
+      };
+      const slowGuide='设备识别较慢，Momo 暂时没看清。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以用图片继续。');
+      const sample=()=>{
+        if(token!==generation.current)return;
+        const now=performance.now();
+        if(now>=deadline){finishUnverified();return;}
         try {
-          const now=performance.now();
           const presented=v.getVideoPlaybackQuality?.().totalVideoFrames;
           if(v.readyState>=2&&v.currentTime>lastFrame&&(presented===undefined||presented>lastPresented)){
+            const gap=now-lastFreshAt;
             lastFrame=v.currentTime;lastPresented=presented??lastPresented;lastFreshAt=now;
-            const frame=observeVisionFrame(model.detectForVideo(v,now).detections,target,Boolean(room.course.customized),v.videoWidth,v.videoHeight);
+            const detections=model.detectForVideo(v,now).detections;
+            const timing=visionTiming(now,performance.now(),deadline);
+            if(timing.kind==='deadline'){finishUnverified();return;}
+            if(timing.kind==='stale'){
+              hold=null;resetAlternative();setCameraGuide(slowGuide);
+              timer.current=setTimeout(sample,timing.delayMs);return;
+            }
+            const frame=observeVisionFrame(detections,target,Boolean(room.course.customized),v.videoWidth,v.videoHeight);
+            const classified=visionTiming(now,performance.now(),deadline);
+            if(classified.kind==='deadline'){finishUnverified();return;}
+            if(classified.kind==='stale'){
+              hold=null;resetAlternative();setCameraGuide(slowGuide);
+              timer.current=setTimeout(sample,classified.delayMs);return;
+            }
             hold=holdVisionFrame(hold,frame,now);
             if(frame.kind==='guide'){
               weakTarget=Math.max(weakTarget,frame.weak);
@@ -494,15 +509,17 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
               if(hold.candidate.choice===target){void record('vision',target,hold.confidence,'local');return;}
               // Another object may be background scenery rather than the child's
               // answer. A fresh, explicit confirmation is needed for that branch.
-              cameraAlternative.current={generation:token,confidence:hold.confidence,observedAt:hold.lastAt};
+              cameraAlternative.current={generation:token,confidence:hold.confidence,observedAt:hold.lastAt,deadline};
               setOtherReady(true);setCameraGuide('Momo 看到了别的物品。再找找'+label+'吧！');
             }else{
-              resetAlternative();setCameraGuide('稳稳举住，Momo 正在看…');
+              resetAlternative();setCameraGuide(gap>visionFreshMs?slowGuide:'稳稳举住，Momo 正在看…');
             }
           }else if(now-lastFreshAt>visionFreshMs){
             hold=null;resetAlternative();setCameraGuide('镜头画面暂时没有更新，请重新举起物品。');
           }
-          timer.current = setTimeout(sample,180);
+          const timing=visionTiming(now,performance.now(),deadline);
+          if(timing.kind==='deadline'){finishUnverified();return;}
+          timer.current=setTimeout(sample,timing.delayMs);
         } catch {void record('camera_unavailable');}
       };
       sample();
@@ -626,7 +643,8 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         {cameraReady&&cameraGuide&&<p className="camera-tip" role="status">{cameraGuide}</p>}
         {cameraReady&&otherReady&&<button type="button" className="secondary" onClick={()=>{
           const seen=cameraAlternative.current;
-          if(!seen||seen.generation!==generation.current||performance.now()-seen.observedAt>visionFreshMs){
+          const now=performance.now();
+          if(!seen||seen.generation!==generation.current||now>=seen.deadline||now-seen.observedAt>=visionFreshMs){
             cameraAlternative.current=null;setOtherReady(false);setCameraGuide('Momo 暂时没看清，请把物品重新举到框里。');return;
           }
           void record('vision','other',seen.confidence,'local');

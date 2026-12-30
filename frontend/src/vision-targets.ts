@@ -73,6 +73,18 @@ function overlap(a:Rect,b:Rect){
 }
 
 export const visionFreshMs=550;
+const targetSampleMs=180;
+const minimumYieldMs=40;
+export type VisionTiming={kind:'fresh'|'stale';delayMs:number}|{kind:'deadline'};
+
+// The freshness budget applies to a captured frame, not just the time before
+// the synchronous model ran. Avoid adding a full 180ms to every inference.
+export function visionTiming(started:number,finished:number,deadline:number):VisionTiming{
+  if(finished>=deadline)return {kind:'deadline'};
+  const duration=finished-started;
+  const delayMs=Math.max(minimumYieldMs,targetSampleMs-duration);
+  return {kind:duration>=0&&duration<visionFreshMs?'fresh':'stale',delayMs};
+}
 export function holdVisionFrame(previous:VisionHold|null,frame:VisionFrame,now:number):VisionHold|null{
   if(frame.kind!=='candidate'||!Number.isFinite(now))return null;
   if(previous&&now>previous.lastAt&&now-previous.lastAt<=visionFreshMs&&
