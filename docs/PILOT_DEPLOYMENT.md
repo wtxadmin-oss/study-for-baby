@@ -27,3 +27,20 @@
 ### 语音练习的上线前检查
 
 默认独立试点仍不配置 ASR；已有 TTS 不代表 ASR 已接通。可选语音练习只在获得当前家庭服务端授权、并经过本次确认后录制最多 5 秒。授权等待、录制、Blob 转换和连接尚未发送时，切换到后台、离开页面或取消录音都会作废这次操作并释放麦克风；返回后须再次主动开始。已发送的音频无法由客户端撤回，迟到转写不会覆盖新操作。转写结果可编辑，点击确认仅记录未验证的表达练习，不证明发音正确。真实手机及正式 ASR 服务需另行验收，当前不是实时双工对话。用 `tests/speech_capture_browser.py` 运行无真实麦克风及外部服务的生产前端浏览器回归。
+
+
+## 专用 HTTPS 代理与真实视频验收
+
+对于单独的试点主机，可使用仓库附带的 Caddy 配置（已验 Caddy 2.11.9）。不要替换其他产品的代理配置，亦不要把数据库端口、内部应用端口或 E 盘暴露到公网。
+
+- `deploy/Caddyfile.pilot` 为专用进程入口，默认绑定 loopback，后台管理端口关闭，不自动监听 HTTP 跳转端口。实际已获授权的试点由运维配置独立域名、可信证书、入口绑定、访问控制及限速，再明确开放相应 HTTPS 端口。`STUDY_PUBLIC_ORIGIN` 与应用完全一致；上游 `SFB_HTTP_PORT` 默认为 8000 且仅监听 127.0.0.1。
+- `deploy/Caddyfile.pilot-routes` 为可复用的请求路由；精确匹配家庭媒体（32 MiB）、原书 PDF（10 MiB）、教研知识文档（14 MiB）、教研素材（7 MiB）的整包上限，其他请求 2 MiB。预留 multipart 元数据空间；原有应用文件上限分别仍为 30/8/12/5 MiB。未配置其他缓存插件，不对私有 API 媒体做共享缓存，也不取消原文件校验。
+- 使用专属 Caddy 进程时，请先执行 `caddy validate --config deploy/Caddyfile.pilot --adapter caddyfile`，再通过该配置启动 `caddy run`；系统服务、域名证书与入口的生产配置另行审批。HTTP/1.1 客户端如果收到提前拒绝仍持续发送超大请求，可能遇到连接重置；先检查内容大小，不无限重试。
+
+### 隔离回归（不面向公网）
+
+`tests/pilot_https_media_browser.py` 使用真实 Chromium、Caddy、PostgreSQL 和 ffmpeg。先构建前端；只在独立临时目录启动专用 PostgreSQL `127.0.0.1:25592/sfb_native_test`，其 `pgdata` 必须在 `SFB_PILOT_WORK` 目录下。回归自己启动/重启 loopback API 18090 和 HTTPS 18443；重启该数据库前核对实际数据目录与端口。运行前确保这两个应用端口未使用。
+
+环境变量：`SFB_DISPOSABLE_PILOT=1`、`SFB_PILOT_WORK`、`STUDY_TEST_DATABASE_URL`、`SFB_PILOT_PGDATA`、`SFB_PILOT_PGCTL`、`SFB_PILOT_CADDY`、`SFB_PILOT_OPENSSL`、`SFB_CHROME`，以及 PATH 中的 ffmpeg。测试目录须有新生成的 `tls-cert.pem`、`tls-key.pem`（短期自签名，仅包含 IP SAN 127.0.0.1）。可使用 OpenSSL 生成；不用安装全局 CA。Python 使用该测试证书验证 TLS，Chromium 仅为该证书的公钥 SPKI 设置测试例外，不使用全局忽略证书错误。外部提供方、实时联网和实际家庭数据均未参与。执行 `python tests/pilot_https_media_browser.py`。
+
+验收覆盖大于 1 MiB 的合成 WebM 浏览器上传、应用 30 MiB 限制与代理整包限制、拒绝后不留孤立文件或重复记录、真实视频解码和拖动、授权 206 原始字节匹配及 no-store、陌生家庭/无 Cookie 拒绝、新浏览器家庭登录恢复原课堂、独立 PostgreSQL 和 API 重启、刷新后只保留一次观看观察。关闭的语音/视觉能力不可借 WebSocket 启用。此演练不是真机手机、真实教材授权、真实公网证书/流量或完整语音可用性验收。原始文件每次范围读取均重新校验；局域本机响应耗时不代表外部手机拖动体验。

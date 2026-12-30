@@ -1,0 +1,341 @@
+"""Real Caddy TLS, Chromium and PostgreSQL pilot acceptance; synthetic media only.
+Requires explicitly disposable loopback instance; see docs/PILOT_DEPLOYMENT.md.
+"""
+import base64
+import hashlib
+import faulthandler
+import os
+import secrets
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.request import urlopen
+from uuid import uuid4
+
+import http.client
+import httpx
+import psycopg
+from psycopg import sql
+from playwright.sync_api import expect, sync_playwright
+import uvicorn
+
+faulthandler.dump_traceback_later(45, repeat=True)
+
+if os.getenv("SFB_DISPOSABLE_PILOT") != "1":
+    raise SystemExit("Explicit disposable pilot required.")
+repo = Path(__file__).resolve().parents[1]
+work = Path(os.environ["SFB_PILOT_WORK"]).resolve(strict=True)
+cert = work / "tls-cert.pem"
+keyfile = work / "tls-key.pem"
+dsn = os.environ["STUDY_TEST_DATABASE_URL"]
+schema = "https_media_" + uuid4().hex
+origin = "https://127.0.0.1:18443"
+for name in list(os.environ):
+    if name.startswith("STUDY_"):
+        del os.environ[name]
+storage = work / schema
+storage.mkdir()
+for setting, folder in (
+    ("KNOWLEDGE_STORAGE", "objects"), ("MATERIAL_STORAGE", "materials"),
+    ("FAMILY_MEDIA_STORAGE", "family-media"), ("READING_STORAGE", "open-readers"),
+    ("TTS_STORAGE", "narration"),
+):
+    directory = storage / folder
+    directory.mkdir()
+    os.environ["STUDY_" + setting] = str(directory)
+os.environ.update(
+    STUDY_PILOT_MODE="1", STUDY_SECURE_COOKIE="1", STUDY_REQUIRE_REVIEW="1",
+    STUDY_EDITOR_KEY=secrets.token_urlsafe(32), STUDY_REVIEWER_KEY=secrets.token_urlsafe(32),
+    STUDY_PUBLIC_ORIGIN=origin, STUDY_WEB_ROOT=str(repo/"frontend"/"dist"),
+    STUDY_OPEN_LIBRARY_SEARCH="0", STUDY_DATABASE_URL=dsn, SFB_HTTP_PORT="18090",
+    XDG_DATA_HOME=str(storage/"edge-data"), XDG_CONFIG_HOME=str(storage/"edge-config"),
+    APPDATA=str(storage/"edge-appdata"), LOCALAPPDATA=str(storage/"edge-localappdata"),
+)
+sys.path.insert(0, str(repo/"backend"))
+from main import create_app
+from store import PostgreSQL
+
+
+def checked(command, **kwargs):
+    return subprocess.run(command, check=True, timeout=120, **kwargs)
+
+
+def wait_ready():
+    context = ssl.create_default_context(cafile=str(cert))
+    for _ in range(150):
+        try:
+            with urlopen(origin+"/api/health", context=context, timeout=1) as response:
+                assert response.status == 200
+                assert response.headers["Cache-Control"] == "no-store"
+                return
+        except OSError:
+            time.sleep(.1)
+    raise AssertionError("Verified TLS API health did not recover.")
+
+
+def start():
+    server = uvicorn.Server(uvicorn.Config(create_app(database), host="127.0.0.1",
+                            port=18090, access_log=False, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def stop(server, thread):
+    server.should_exit = True
+    thread.join(10)
+    assert not thread.is_alive(), "API did not stop"
+
+
+def request(page, path, method="GET", body=None):
+    # Browser fetch, not Playwright's independent HTTP client: real pinned TLS and cookies.
+    return page.evaluate("""async ({path,method,body})=>{
+      const r=await fetch(path,{method,signal:AbortSignal.timeout(30000),...(body===null?{}:{
+        headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+      const text=await r.text();let data=null;try{data=JSON.parse(text)}catch{}
+      return {status:r.status,data};
+    }""", dict(path=path, method=method, body=body))
+
+
+def ok(page, path, method="GET", data=None, status=200):
+    result = request(page,path,method,data)
+    assert result["status"]==status, (path,result["status"])
+    return result["data"]
+
+
+def ranges(page,path,data):
+    timings=[]
+    for a,b in [(0,1),(len(data)//2,len(data)//2+63),(len(data)-32,len(data)-1)]:
+        result=page.evaluate("""async ({path,a,b})=>{
+          const t=performance.now();const r=await fetch(path,{signal:AbortSignal.timeout(30000),headers:{Range:"bytes="+a+"-"+b}});
+          return {status:r.status,range:r.headers.get("content-range"),cache:r.headers.get("cache-control"),
+            mime:r.headers.get("content-type"),bytes:Array.from(new Uint8Array(await r.arrayBuffer())),ms:performance.now()-t};
+        }""",dict(path=path,a=a,b=b))
+        assert result["status"]==206,result["status"]
+        assert result["range"]==f"bytes {a}-{b}/{len(data)}"
+        assert result["cache"]=="no-store" and result["mime"]=="video/webm"
+        assert bytes(result["bytes"])==data[a:b+1]
+        timings.append(round(result["ms"],1))
+    return timings
+
+
+def deny(page,path):
+    result=page.evaluate("""async path=>{
+      const r=await fetch(path,{signal:AbortSignal.timeout(30000),headers:{Range:"bytes=0-1"}});
+      return {status:r.status,range:r.headers.get("content-range"),mime:r.headers.get("content-type")};
+    }""",path)
+    assert result["status"] in (401,403,404) and result["range"] is None
+    assert not (result["mime"] or "").startswith("video/")
+
+
+def click(page,name):
+    page.get_by_role("button",name=name,exact=True).click()
+
+
+def signin(page,guardian_key):
+    page.goto(origin+"/?mode=family")
+    page.get_by_label("家长凭证").fill(guardian_key)
+    click(page,"家长登录")
+    expect(page.get_by_role("button",name="我的素材",exact=True)).to_be_visible()
+
+
+def assert_cookie(context,name):
+    cookie=next((c for c in context.cookies() if c["name"]==name),None)
+    assert cookie and cookie["secure"] and cookie["httpOnly"],name
+
+
+def media_files():
+    return sorted(str(p.relative_to(storage)) for p in (storage/"family-media").rglob("*") if p.is_file())
+
+
+def upload_limits(context,page):
+    # Exercise actual TLS with the browser's synthetic guardian session, avoiding
+    # Playwright interception copying each 30+ MiB upload over its control channel.
+    guardian=next(c["value"] for c in context.cookies() if c["name"]=="sfb_guardian")
+    with httpx.Client(verify=ssl.create_default_context(cafile=str(cert)),timeout=30,
+                      trust_env=False,headers={"Origin":origin},cookies={"sfb_guardian":guardian}) as client:
+        app=client.post(origin+"/api/family/library/media",
+                        files={"file":("oversize.webm",bytes(30*1024*1024+1),"video/webm")})
+        assert app.status_code==413 and app.json()["detail"]=="Family media is limited to 30 MiB."
+        csrf=client.post(origin+"/api/family/learners",
+                         json={"label":"Forbidden synthetic learner","consent":True},
+                         headers={"Origin":"https://other.invalid"})
+        assert csrf.status_code==403
+    # The edge can reject HTTP/1.1 Content-Length before body upload. A
+    # non-cooperating client still transmitting after rejection can see TCP reset.
+    for route,size in (("/api/family/library/media",33*1024*1024),
+                       ("/api/family/library/readers",11*1024*1024),
+                       ("/api/studio/knowledge/documents",15*1024*1024),
+                       ("/api/studio/materials",8*1024*1024),
+                       ("/api/family/login",3*1024*1024)):
+        conn=http.client.HTTPSConnection("127.0.0.1",18443,timeout=10,
+                                        context=ssl.create_default_context(cafile=str(cert)))
+        try:
+            conn.putrequest("POST",route)
+            conn.putheader("Origin",origin)
+            conn.putheader("Cookie","sfb_guardian="+guardian)
+            conn.putheader("Content-Length",str(size))
+            conn.putheader("Expect","100-continue")
+            conn.endheaders()
+            assert conn.getresponse().status==413
+        finally:
+            conn.close()
+    # Actual Chromium HTTP/2 multipart attempt, not merely declared length.
+    status=page.evaluate("""async ()=>{
+      const data=new FormData();
+      data.append("file",new Blob([new Uint8Array(33*1024*1024)],{type:"video/webm"}),"oversize.webm");
+      const r=await fetch("/api/family/library/media",{method:"POST",body:data,signal:AbortSignal.timeout(30000)});
+      return r.status;
+    }""")
+    assert status==413,status
+
+
+def restart_database():
+    directory=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
+    with database.transaction() as db:
+        row=db.execute("SELECT current_setting('data_directory') AS data, inet_server_port() AS port").fetchone()
+    assert work in directory.parents and directory==Path(row["data"]).resolve()
+    assert row["port"]==25592 and directory.name=="pgdata"
+    checked([os.environ["SFB_PILOT_PGCTL"],"-D",str(directory),"restart","-m","fast","-w","-l",
+             str(work/"postgres.log")], stdout=subprocess.DEVNULL)
+
+
+server=thread=proxy=None
+with psycopg.connect(dsn) as db:
+    data_dir, port, name = db.execute("SELECT current_setting('data_directory'),inet_server_port(),current_database()").fetchone()
+    candidate=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
+    assert work in candidate.parents and candidate==Path(data_dir).resolve()
+    assert port==25592 and name=="sfb_native_test" and candidate.name=="pgdata"
+    db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+database=PostgreSQL(dsn,schema)
+try:
+    database.migrate()
+    clip=storage/"source.webm"
+    checked(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=24",
+             "-vf","noise=alls=25:allf=t+u","-t","6","-c:v","libvpx-vp9","-crf","27","-b:v","0",
+             "-deadline","realtime","-cpu-used","6","-threads","4",str(clip)])
+    data=clip.read_bytes()
+    print(f"Generated {len(data)} byte synthetic fixture",flush=True)
+    assert 1024*1024<len(data)<30*1024*1024,len(data)
+    openssl=os.environ["SFB_PILOT_OPENSSL"]
+    pub=checked([openssl,"x509","-in",str(cert),"-pubkey","-noout"],capture_output=True).stdout
+    der=checked([openssl,"pkey","-pubin","-outform","DER"],input=pub,capture_output=True).stdout
+    pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
+    cfg=storage/"Caddyfile"
+    cfg.write_text("{\n admin off\n auto_https off\n}\n"+origin+" {\n bind 127.0.0.1\n tls \""+
+        cert.as_posix()+"\" \""+keyfile.as_posix()+"\"\n import \""+
+        (repo/"deploy/Caddyfile.pilot-routes").as_posix()+"\"\n}\n",encoding="utf-8")
+    caddy=os.environ["SFB_PILOT_CADDY"]
+    checked([caddy,"validate","--config",str(cfg),"--adapter","caddyfile"],capture_output=True)
+    with (storage/"edge.log").open("w",encoding="utf-8") as log:
+        proxy=subprocess.Popen([caddy,"run","--config",str(cfg),"--adapter","caddyfile"],stdout=log,stderr=log)
+        server,thread=start()
+        wait_ready()
+        print("TLS health verified",flush=True)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,
+                args=["--no-sandbox","--ignore-certificate-errors-spki-list="+pin,
+                      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--disable-background-networking"])
+            def mobile():
+                context=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+                return context
+            studio=mobile();editor=studio.new_page();editor.goto(origin+"/?mode=studio")
+            assert editor.evaluate("isSecureContext")
+            assert request(editor,"/api/studio/families","POST")["status"]==401
+            ok(editor,"/api/studio/login","POST",{"key":os.environ["STUDY_EDITOR_KEY"]})
+            assert_cookie(studio,"__Secure-sfb-studio")
+            guardian_key=ok(editor,"/api/studio/families","POST")["key"]
+            other_key=ok(editor,"/api/studio/families","POST")["key"]
+            ctx=mobile();page=ctx.new_page();page.set_default_timeout(20000)
+            signin(page,guardian_key);assert_cookie(ctx,"sfb_guardian")
+            click(page,"我的素材")
+            page.get_by_label("选择视频、音频或图片").set_input_files(str(clip))
+            with page.expect_response(lambda r:r.url.endswith("/api/family/library/media") and r.request.method=="POST") as accepted:
+                click(page,"上传私有媒体")
+            assert accepted.value.status==201,accepted.value.status
+            print("Browser upload responded 201",flush=True)
+            expect(page.get_by_role("heading",name="source.webm",exact=True)).to_be_visible()
+            asset=ok(page,"/api/family/library/media")["items"][0];assert asset["size"]==len(data)
+            before=media_files();assert len(before)==1
+            print(f"Uploaded {len(data)} valid video bytes",flush=True)
+            upload_limits(ctx,page)
+            print("App and edge limits rejected oversized bodies",flush=True)
+            assert media_files()==before and len(ok(page,"/api/family/library/media")["items"])==1
+            click(page,"我的教材");page.get_by_label("课程来源").select_option("media")
+            page.get_by_label("我有权在家庭课堂使用这份原素材，先播放或查看，再做补充练习").check()
+            click(page,"使用原素材课堂模板");expect(page.get_by_role("button",name="确认课程")).to_be_visible()
+            click(page,"确认课程");click(page,"创建孩子的学习档案")
+            page.get_by_label("儿童昵称（无需真实姓名）").fill("Synthetic HTTPS learner")
+            page.get_by_role("checkbox").first.check();click(page,"保存新档案");click(page,"我的教材")
+            learner=ok(page,"/api/family/learners")["learners"][0]["id"]
+            click(page,"开始上课")
+            expect(page.get_by_role("heading",name="和 Momo 看原素材")).to_be_visible()
+            sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+            path="/api/classrooms/"+sid;media=path+"/source-media"
+            assert_cookie(ctx,"sfb_classroom_"+sid.replace("-",""))
+            room=ok(page,path);assert room["evidence"]==[]
+            first_timings=ranges(page,media,data)
+            print("Initial authorized 206 ranges matched",flush=True)
+            other=mobile();outsider=other.new_page();signin(outsider,other_key)
+            deny(outsider,media);deny(outsider,"/api/family/library/media/"+asset["id"]+"/content")
+            assert request(outsider,"/api/family/learners/"+learner+"/classrooms/"+sid+"/resume","POST")["status"]==404
+            anonymous=mobile().new_page();anonymous.goto(origin+"/?mode=family");deny(anonymous,media)
+            video=page.locator("video[aria-label='家庭原素材']")
+            page.wait_for_function("document.querySelector('video[aria-label=家庭原素材]').readyState>=1")
+            assert video.evaluate("el=>el.duration")>=5
+            video.evaluate("el=>{el.currentTime=3;}")
+            page.wait_for_function("(()=>{let v=document.querySelector('video[aria-label=家庭原素材]');return !v.seeking&&v.currentTime>=2.9&&v.readyState>=2})()")
+            second=mobile();second_page=second.new_page();signin(second_page,guardian_key)
+            click(second_page,"学习记录")
+            click(second_page,"查看学习记录")
+            click(second_page,"继续学习")
+            expect(second_page.get_by_role("heading",name="和 Momo 看原素材")).to_be_visible()
+            assert second_page.evaluate("sessionStorage.getItem('study-for-baby-s04')")==sid
+            assert ok(second_page,path)["course"]==room["course"]
+            deny(page,media)
+            assert not any(ok(second_page,path+"/media").values())
+            # Provider-disabled WebSocket must fail through HTTPS.
+            outcome=second_page.evaluate("""async path=>await new Promise(resolve=>{
+              const socket=new WebSocket(location.origin.replace("https:","wss:")+path+"/media/live");
+              const timer=setTimeout(()=>{socket.close();resolve("timeout")},5000);
+              socket.onopen=()=>{clearTimeout(timer);socket.close();resolve("opened")};
+              socket.onerror=()=>{clearTimeout(timer);resolve("denied")};
+              socket.onclose=()=>{clearTimeout(timer);resolve("denied")};
+            })""",path)
+            assert outcome=="denied"
+            print("Cross-context continuation and native video seek passed",flush=True)
+            stop(server,thread);server=thread=None
+            restart_database();server,thread=start();wait_ready()
+            second_page.reload()
+            expect(second_page.get_by_role("heading",name="和 Momo 看原素材")).to_be_visible()
+            second_timings=ranges(second_page,media,data)
+            deny(outsider,media);deny(anonymous,media);assert ok(second_page,path)["evidence"]==[]
+            v=second_page.locator("video[aria-label='家庭原素材']")
+            second_page.wait_for_function("document.querySelector('video[aria-label=家庭原素材]').readyState>=1")
+            v.evaluate("el=>el.play()")
+            expect(second_page.get_by_role("button",name="看完了，继续练习")).to_be_enabled(timeout=20000)
+            assert v.evaluate("el=>el.ended")
+            click(second_page,"看完了，继续练习")
+            expect(second_page.get_by_role("button",name="继续",exact=True)).to_be_visible()
+            evidence=ok(second_page,path)["evidence"]
+            assert evidence==[{"stage":"w-original-media","result":"media_viewed"}]
+            second_page.reload();expect(second_page.get_by_role("button",name="继续",exact=True)).to_be_visible()
+            assert ok(second_page,path)["evidence"]==evidence
+            assert media_files()==before
+            assert hashlib.sha256((storage/before[0]).read_bytes()).digest()==hashlib.sha256(data).digest()
+            with database.transaction() as db:
+                for table in ("family_media","classrooms","classroom_events"):
+                    assert db.execute(sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(table))).fetchone()["n"]==1
+            print(f"PASS HTTPS: {len(data)} byte WebM, exact range round-trip ms={first_timings}/{second_timings}; "
+                  "app/edge cap, no orphans, secure cookies, outsider denied, native seek/play, "
+                  "cross-context resume, PostgreSQL/API restart, one unscored view.")
+            browser.close()
+finally:
+    if server:stop(server,thread)
+    if proxy:proxy.terminate();proxy.wait(timeout=10)
+    with psycopg.connect(dsn) as db:
+        db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+    faulthandler.cancel_dump_traceback_later()

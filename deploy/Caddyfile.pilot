@@ -1,0 +1,10 @@
+# Dedicated Caddy process/configuration only. Do not overwrite an existing
+# shared reverse proxy. For public access configure a real host and trusted TLS.
+{
+	admin off
+	auto_https disable_redirects
+}
+{$STUDY_PUBLIC_ORIGIN} {
+	bind {$SFB_EDGE_BIND:127.0.0.1}
+	import Caddyfile.pilot-routes
+}
