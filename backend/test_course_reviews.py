@@ -60,4 +60,5 @@ def test_review_gate_staged_versions_and_private_invitation(database,monkeypatch
     assert c.get("/api/classrooms/"+room["session_id"]).json()["course"]["version"]==1
     assert c.post(pause,headers=HEADERS,json={"expected_version":3,"paused":False}).status_code==200
     assert not c.get("/api/studio/reviews",headers=HEADERS).json()["reviews"][0]["course_paused"]
+    assert c.post("/api/classrooms",json={"course_id":slug,"invitation":old_code}).status_code==403
     assert c.post("/api/studio/reviews/"+rid+"/invite",headers=HEADERS,json={"channel":"test"}).status_code==200

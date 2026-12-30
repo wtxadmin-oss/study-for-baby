@@ -52,7 +52,7 @@ export const publishCourse = (key: string, preview_token: string) =>
   request<Course>('/api/studio/publish', post({preview_token},key));
 
 export type StudioSession = {pilot: boolean; authenticated: boolean};
-export type Invitation = {token: string; expires_at: string};
+export type Invitation = {token: string; expires_at: string; version:number};
 export type ClassroomReport = {
   id: string; course_id: string; course_version: number; stage: Phase;
   created_at: string; updated_at: string; evidence: Evidence[];
@@ -67,8 +67,8 @@ export async function getStudioSession(): Promise<StudioSession> {
 }
 export const signInStudio = (key: string) => request<unknown>('/api/studio/login', post({key}));
 export const signOutStudio = () => request<unknown>('/api/studio/login', {method:'DELETE'});
-export const issueInvitation = (course_id: string) =>
-  request<Invitation>('/api/studio/invitations', post({course_id}));
+export const issueInvitation = (course_id: string,expected_version:number) =>
+  request<Invitation>('/api/studio/invitations', post({course_id,expected_version}));
 export const loadReports = () => request<{sessions: ClassroomReport[]}>('/api/studio/reports');
 
 export type SavedDraft = {draft: Draft; base_version: number; revision: number};

@@ -247,10 +247,10 @@ export function ReviewDesk({embedded=false}:{embedded?:boolean}={}){
     });
   }
   function release(row:Review,channel:Stage){
-    if(!window.confirm('确认发布为'+stageName[channel]+'版本？'))return;
+    if(!window.confirm('确认发布为'+stageName[channel]+'版本？'+(channel==='formal'?' 发布不会解除已暂停的开课状态。':'')))return;
     void run(async()=>{
       await request(reviewPath('/api/reviewer/reviews',row.id,'release'),key.trim(),true,{channel});
-      await load();setStatus(stageName[channel]+'版本已发布。');
+      await load();setStatus(stageName[channel]+'版本已发布。'+(channel==='formal'?' 原暂停状态保持不变。':''));
     });
   }
   const content=<section className="desk-panel" aria-label="独立审核发布台">

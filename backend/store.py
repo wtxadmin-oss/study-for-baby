@@ -128,7 +128,7 @@ class PostgreSQL:
                           Jsonb(draft.model_dump(mode="json")) if draft else None,channel)).fetchone()
         if channel=="formal":
             db.execute("""INSERT INTO active_courses (course_id,version) VALUES (%s,%s) ON CONFLICT (course_id)
-                   DO UPDATE SET version=EXCLUDED.version,paused=false""", (course_id, version))
+                   DO UPDATE SET version=EXCLUDED.version""", (course_id, version))
         return public_course(row, definition(row))
 
     def publish(self, expected_version, prompt, flow=None):
@@ -392,6 +392,10 @@ class PostgreSQL:
                             return self._snapshot(db,existing["session_id"],token,require_browser_token=True)
                     raise HTTPException(403, "Invitation expired, already used, or for another course.")
                 selected_version=used["release_version"]
+                if selected_version is None:
+                    # Pre-upgrade formal links have no trustworthy issue-time
+                    # version; never silently substitute the current course.
+                    raise HTTPException(403,"Invitation has no fixed release. Request a new invitation.")
             if review_id is not None:
                 pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s",
                     (course_id,selected_version)).fetchone()
@@ -400,7 +404,7 @@ class PostgreSQL:
                     "SELECT 1 FROM active_courses WHERE course_id=%s AND paused", (course_id,)
                 ).fetchone():
                     raise HTTPException(403, "Course is paused.")
-                pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
+                pick=db.execute("SELECT * FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray','formal')",
                     (course_id,selected_version)).fetchone()
             else:
                 pick = db.execute("""SELECT v.* FROM active_courses a JOIN course_versions v
@@ -539,13 +543,17 @@ class PostgreSQL:
             with self.transaction() as db:
                 db.execute("DELETE FROM studio_sessions WHERE token_hash=%s", (_token_hash(token),))
 
-    def create_invitation(self, course_id, token, release_version=None):
+    def create_invitation(self, course_id, token, release_version=None, *, expected_version=None):
         with self.transaction() as db:
             self._lock_course(db, course_id)
             active = db.execute("SELECT version,paused FROM active_courses WHERE course_id=%s", (course_id,)).fetchone()
             if (active and active["paused"]) or (release_version is None and not active):
                 raise HTTPException(404, "Course is not open for new classrooms.")
-            if release_version is not None:
+            if release_version is None:
+                if expected_version is not None:
+                    self._check_revision(active,expected_version)
+                release_version=active["version"]
+            else:
                 found=db.execute("SELECT 1 FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
                     (course_id,release_version)).fetchone()
                 if not found: raise HTTPException(404,"Preview release not found.")
@@ -554,7 +562,7 @@ class PostgreSQL:
             row = db.execute("""INSERT INTO classroom_invitations (token_hash,course_id,expires_at,release_version)
                 VALUES (%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s) RETURNING expires_at""",
                 (_token_hash(token), course_id,release_version)).fetchone()
-            return {"token": token, "expires_at": row["expires_at"]}
+            return {"token":token,"expires_at":row["expires_at"],"version":release_version}
 
     def reports(self):
         with self.transaction() as db:
@@ -592,12 +600,15 @@ class PostgreSQL:
     def set_paused(self, course_id, expected_version, paused):
         with self.transaction() as db:
             self._lock_course(db, course_id)
-            self._check_revision(self._active(db, course_id), expected_version)
+            current=db.execute("SELECT version,paused FROM active_courses WHERE course_id=%s",(course_id,)).fetchone()
+            self._check_revision(current,expected_version)
             row = db.execute("""UPDATE active_courses SET paused=%s WHERE course_id=%s RETURNING version,paused""",
                 (paused,course_id)).fetchone()
             if not row:
                 raise HTTPException(404, "Course is not published.")
-            if paused:
+            if paused or current["paused"]:
+                # Clear any legacy invitation minted during a pause before
+                # reopening. Repeated resume on an already-open course is safe.
                 db.execute("DELETE FROM classroom_invitations WHERE course_id=%s AND redeemed_at IS NULL",
                            (course_id,))
             return row

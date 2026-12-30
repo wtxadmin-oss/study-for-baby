@@ -39,7 +39,7 @@ export function PilotTools({template,draft,newSlug,disabled,onRestoreDraft,onCou
   },[]);
   const [busy,setBusy] = useState(false);
   const [notice,setNotice] = useState('');
-  const [link,setLink] = useState<{url:string; expiresAt:string}|null>(null);
+  const [link,setLink] = useState<{url:string; expiresAt:string;version:number}|null>(null);
   const [reports,setReports] = useState<ClassroomReport[]|null>(null);
   const [versions,setVersions] = useState<Release[]|null>(null);
   const [sourceVersion,setSourceVersion] = useState('');
@@ -95,22 +95,22 @@ export function PilotTools({template,draft,newSlug,disabled,onRestoreDraft,onCou
       <h3>手机课堂邀请</h3>
       <button disabled={unavailable || template.paused} onClick={()=>run(async()=>{
         setLink(null);
-        const invite = await issueInvitation(template.course_id);
+        const invite = await issueInvitation(template.course_id,template.version);
         const url = new URL(location.pathname,location.origin);
         url.hash = new URLSearchParams({invite:invite.token,course:template.course_id}).toString();
-        setLink({url:url.href,expiresAt:invite.expires_at});
+        setLink({url:url.href,expiresAt:invite.expires_at,version:invite.version});
         setNotice('课堂邀请已生成。请只发给本次试用的人。');
       })}>生成手机课堂邀请</button>
-      {link && <div className="studio-form">
+      {link && !template.paused && <div className="studio-form">
         <label>手机课堂链接<input readOnly value={link.url} onFocus={e=>e.target.select()}/></label>
-        <small>有效至 {dateLabel(link.expiresAt)}。链接仅能开启一次新课堂。</small>
+        <small>固定正式版 V{link.version}，有效至 {dateLabel(link.expiresAt)}。链接只可开启一次；发布新版不会改变此链接的课程，暂停会撤销未使用的链接。</small>
         <button className="secondary" onClick={()=>run(async()=>{
           try {await navigator.clipboard.writeText(link.url);setNotice('已复制手机课堂链接。');}
           catch {setNotice('自动复制不可用，请在上方链接框中手动复制。');}
         })}>复制邀请链接</button>
       </div>}
       <h3>版本与开课状态</h3>
-      <p>{template.paused ? '已暂停开课；已有课堂不受影响。' : '目前可以发起新的受邀课堂。'}</p>
+      <p>{template.paused ? '已暂停开课；发布新版本不会恢复开课，已有课堂不受影响。' : '目前可以发起新的受邀课堂。'}</p>
       <div className="actions">
         <button className="secondary" disabled={unavailable} onClick={()=>run(async()=>{
           setVersions((await listReleases(template.course_id)).versions);setSourceVersion('');
@@ -130,7 +130,7 @@ export function PilotTools({template,draft,newSlug,disabled,onRestoreDraft,onCou
           </option>)}
         </select></label>
         <button className="secondary" disabled={unavailable || !sourceVersion} onClick={()=>run(async()=>{
-          if (!window.confirm('将 V'+sourceVersion+' 的内容发布为一个新版本？已有课堂不变，未保存的页面改动将被丢弃。')) return;
+          if (!window.confirm('将 V'+sourceVersion+' 的内容发布为一个新版本？已有课堂及暂停状态不变，未保存的页面改动将被丢弃。')) return;
           await republishCourse(template.course_id,template.version,Number(sourceVersion));
           await onCourseChanged();
         })}>将历史版发布为新版本</button>

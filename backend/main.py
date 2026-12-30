@@ -36,6 +36,7 @@ class Login(BaseModel):
 class Invite(BaseModel):
     model_config = ConfigDict(extra="forbid")
     course_id: CourseID
+    expected_version: int | None = Field(default=None,ge=1)
 
 
 class SavedDraft(BaseModel):
@@ -198,7 +199,7 @@ def create_app(store=None):
     def invite(body: Invite):
         if not pilot:
             raise HTTPException(404, "Pilot invitations are disabled.")
-        return database.create_invitation(body.course_id, secrets.token_urlsafe(32))
+        return database.create_invitation(body.course_id,secrets.token_urlsafe(32),expected_version=body.expected_version)
 
     @app.get("/api/studio/reports", dependencies=[Depends(require_editor)])
     def reports():

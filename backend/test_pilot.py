@@ -104,6 +104,8 @@ def test_pilot_drafts_versions_and_pause(pilot, database):
     assert pilot.get(f"/api/classrooms/{sid}").json()["course"]["version"] == 1
     assert pilot.post(releases + "/republish", json={"expected_version": 1, "source_version": 1}).json()["version"] == 2
     assert [v["version"] for v in pilot.get(releases).json()["versions"]] == [2, 1]
+    assert pilot.post("/api/studio/invitations", json={"course_id":"my-colors"}).status_code==404
+    assert pilot.post(releases+"/pause",json={"expected_version":2,"paused":False}).status_code==200
     assert pilot.post("/api/classrooms", json={"course_id": "my-colors",
                       "invitation": issue(pilot, "my-colors")}).json()["course"]["version"] == 2
     reopened = TestClient(create_app(database), base_url=ORIGIN, headers=ORIGIN_HEADER)
@@ -237,3 +239,58 @@ def test_invitation_distinct_concurrent_openings_only_one_wins(pilot,database):
         assert sorted(pool.map(open_once,(token_hex(32),token_hex(32))))==[201,403]
     with database.transaction() as db:
         assert db.execute("SELECT count(*) AS n FROM classrooms").fetchone()["n"]==1
+
+def test_formal_invite_pins_version_before_next_publication(pilot,database):
+    login(pilot)
+    created=pilot.post("/api/studio/invitations",json={"course_id":"my-toys","expected_version":1})
+    assert created.status_code==201 and created.json()["version"]==1
+    previous=created.json()["token"]
+    releases="/api/studio/releases/my-toys"
+    assert pilot.post(releases+"/republish",json={"expected_version":1,"source_version":1}).json()["version"]==2
+    assert pilot.post("/api/studio/invitations",json={"course_id":"my-toys","expected_version":1}).status_code==409
+    old=pilot.post("/api/classrooms",json={"invitation":previous,"opening_proof":token_hex(32)})
+    assert old.status_code==201
+    assert old.json()["course"]["version"]==1
+    new=pilot.post("/api/classrooms",json={"invitation":issue(pilot)})
+    assert new.json()["course"]["version"]==2
+    assert pilot.get("/api/classrooms/"+old.json()["session_id"]).json()["course"]["version"]==1
+
+
+def test_republish_preserves_explicit_pause(pilot,database):
+    login(pilot)
+    releases="/api/studio/releases/my-toys"
+    assert pilot.post(releases+"/pause",json={"expected_version":1,"paused":True}).json()["paused"]
+    assert pilot.post(releases+"/republish",json={"expected_version":1,"source_version":1}).json()["version"]==2
+    assert not any(x["course_id"]=="my-toys" for x in pilot.get("/api/courses").json())
+    assert pilot.post("/api/studio/invitations",json={"course_id":"my-toys"}).status_code==404
+    assert pilot.post(releases+"/pause",json={"expected_version":2,"paused":False}).json()["paused"] is False
+    newly_issued=issue(pilot)
+    # An idempotent Resume retry cannot revoke a newly issued invitation.
+    assert pilot.post(releases+"/pause",json={"expected_version":2,"paused":False}).status_code==200
+    assert pilot.post("/api/classrooms",json={"invitation":newly_issued}).json()["course"]["version"]==2
+
+def test_legacy_unpinned_invite_never_silently_opens_current_version(pilot,database):
+    from store import _token_hash
+    login(pilot)
+    old=issue(pilot)
+    with database.transaction() as db:
+        db.execute("UPDATE classroom_invitations SET release_version=NULL WHERE token_hash=%s",(_token_hash(old),))
+    assert pilot.post("/api/classrooms",json={"invitation":old,"opening_proof":token_hex(32)}).status_code==403
+    assert pilot.post("/api/classrooms",json={"invitation":old}).status_code==403
+    with database.transaction() as db:
+        assert db.execute("SELECT count(*) AS n FROM classrooms").fetchone()["n"]==0
+
+def test_committed_legacy_unpinned_opening_keeps_fixed_room(pilot,database):
+    from store import _token_hash
+    login(pilot)
+    payload={"invitation":issue(pilot),"opening_proof":token_hex(32)}
+    first=pilot.post("/api/classrooms",json=payload)
+    assert first.status_code==201
+    # Earlier releases used NULL at issuance, even for linked committed rooms.
+    with database.transaction() as db:
+        db.execute("UPDATE classroom_invitations SET release_version=NULL WHERE token_hash=%s",(_token_hash(payload["invitation"]),))
+    assert pilot.post("/api/studio/releases/my-toys/republish",json={"expected_version":1,"source_version":1}).json()["version"]==2
+    assert pilot.post("/api/studio/releases/my-toys/pause",json={"expected_version":2,"paused":True}).status_code==200
+    again=pilot.post("/api/classrooms",json=payload)
+    assert again.status_code==201 and again.json()==first.json()
+    assert again.headers["set-cookie"]==first.headers["set-cookie"]

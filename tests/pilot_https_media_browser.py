@@ -497,6 +497,75 @@ def reviewed_release(browser, mobile, restart):
         rooms=db.execute("SELECT version,phase FROM classrooms WHERE course_id=%s ORDER BY version",(slug,)).fetchall()
         assert [(x["version"],x["phase"]=="done") for x in rooms]==[(1,True),(2,False),(3,False)]
     print("PASS actual HTTPS teacher/reviewer rehearsal, V1/V2 invitation and V3 formal isolation; pause, restart, pinned room, one-time code, restored evidence and reopen.",flush=True)
+    # A formal link is version-bound at issuance. Rehearse two further reviewed
+    # versions, one while open and one during an explicit pause.
+    click(teacher,"生成手机课堂邀请")
+    prior_link=teacher.get_by_label("手机课堂链接").input_value()
+    expect(teacher.get_by_text("固定正式版 V3",exact=False)).to_be_visible()
+    stale=teacher_context.new_page()
+    stale.goto(origin+"/?mode=studio")
+    stale.get_by_label("课程模板").select_option(slug)
+    def followup(title,version):
+        teacher.goto(origin+"/?mode=studio")
+        teacher.get_by_label("课程模板").select_option(slug)
+        teacher.get_by_label("课程标题").fill(title)
+        click(teacher,"生成预览")
+        rehearsal=teacher.get_by_role("region",name="待发布演练")
+        red(rehearsal)
+        click(rehearsal,"模拟跟读（不判分）")
+        red(rehearsal)
+        click(rehearsal,"模拟播放完成")
+        click(rehearsal,"选择第 1 张图")
+        with teacher.expect_response(lambda r:r.url.endswith("/api/studio/reviews") and r.request.method=="POST") as submitted:
+            click(rehearsal,"提交人工审核")
+        assert submitted.value.status==201
+        click(reviewer,"刷新审核任务")
+        next_card=reviewer.get_by_role("article").filter(has=reviewer.get_by_role("heading",name=title,exact=True))
+        expect(next_card).to_be_visible()
+        next_card.get_by_label("审核说明").fill("Synthetic updated version checked")
+        click(next_card,"批准")
+        for stage,number in (("测试",version-2),("灰度",version-1),("正式",version)):
+            click(next_card,"发布"+stage+"版")
+            expect(next_card.get_by_text("V"+str(number),exact=True)).to_be_visible()
+    followup("Synthetic TLS revised colors",6)
+    assert catalog_version(teacher)==6
+    click(stale,"生成手机课堂邀请")
+    expect(stale.get_by_text("草稿或正式版本已变化。请先重新读取再操作。")).to_be_visible()
+    assert stale.get_by_label("手机课堂链接").count()==0
+    prior_context,prior,prior_room=accept(prior_link,3)
+    expect(prior.get_by_role("heading",name="Synthetic TLS reviewed colors",exact=True)).to_be_visible()
+    teacher.goto(origin+"/?mode=studio")
+    teacher.get_by_label("课程模板").select_option(slug)
+    click(teacher,"生成手机课堂邀请")
+    revised_link=teacher.get_by_label("手机课堂链接").input_value()
+    expect(teacher.get_by_text("固定正式版 V6",exact=False)).to_be_visible()
+    revised_context,revised,revised_room=accept(revised_link,6)
+    expect(revised.get_by_role("heading",name="Synthetic TLS revised colors",exact=True)).to_be_visible()
+    click(teacher,"暂停开课")
+    expect(teacher.get_by_role("button",name="恢复开课")).to_be_visible()
+    followup("Synthetic TLS paused new colors",9)
+    assert catalog_version(teacher) is None
+    teacher.goto(origin+"/?mode=studio")
+    teacher.get_by_label("课程模板").select_option(slug)
+    expect(teacher.get_by_role("button",name="生成手机课堂邀请")).to_be_disabled()
+    expect(teacher.get_by_role("button",name="恢复开课")).to_be_visible()
+    assert request(teacher,"/api/studio/invitations","POST",{"course_id":slug,"expected_version":9})["status"]==404
+    restart()
+    assert ok(prior,"/api/classrooms/"+prior_room["session_id"])["course"]["version"]==3
+    assert ok(revised,"/api/classrooms/"+revised_room["session_id"])["course"]["version"]==6
+    teacher.reload()
+    teacher.get_by_label("课程模板").select_option(slug)
+    expect(teacher.get_by_role("button",name="恢复开课")).to_be_visible()
+    click(teacher,"恢复开课")
+    expect(teacher.get_by_role("button",name="暂停开课")).to_be_visible()
+    assert catalog_version(teacher)==9
+    click(teacher,"生成手机课堂邀请")
+    newest_link=teacher.get_by_label("手机课堂链接").input_value()
+    newest_context,newest,_=accept(newest_link,9)
+    expect(newest.get_by_role("heading",name="Synthetic TLS paused new colors",exact=True)).to_be_visible()
+    print("PASS HTTPS formal invitation pinned to V3 after V6 publication; stale editor 409, paused V9 publication remains closed through restart and explicit resume opens V9.",flush=True)
+    for context in (prior_context,revised_context,newest_context):
+        context.close()
     for context in (teacher_context, reviewer_context, trial_context, gray_context, formal_context, stranger_context):
         context.close()
 
