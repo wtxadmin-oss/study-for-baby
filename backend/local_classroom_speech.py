@@ -18,7 +18,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from family_transcript import configuration, verified_path
+from family_transcript import configuration, pinned_engine_configuration, verified_path
 from family_media_analysis import SLOT
 
 MAX_BYTES=400_000
@@ -41,6 +41,14 @@ def configured():
     if not cfg or not media_tools():
         return None
     return cfg
+
+
+def private_configured():
+    if (os.getenv("STUDY_PILOT_MODE")!="1" or os.getenv("STUDY_PILOT_PRIVATE_LOCAL_ASR")!="1"
+            or os.getenv("STUDY_LOCAL_CLASSROOM_ASR")!="1"):
+        return None
+    cfg=pinned_engine_configuration()
+    return cfg if cfg and media_tools() else None
 
 
 def media_tools():

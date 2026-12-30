@@ -714,7 +714,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" onClick={()=>begin(room.course.course_id)} disabled={busy}>再玩一次</button>}
         {room.phase === 'done' && pilot === false && !room.course.course_id.startsWith('family-')&&<button className="secondary" disabled={busy} onClick={()=>{onClearRoom(room.session_id);setRoom(null);}}>选其他课程</button>}
         </>}
-        <footer>课程 V{room.course.version} · 默认在设备本地识别；可选语音和视觉服务仅在本次明确授权后传输</footer>
+        <footer>课程 V{room.course.version} · 默认实物识别在设备本地；录音及可选云端媒体仅在本次明确授权后传输</footer>
       </>}
       {status && <p aria-live="polite" className="status">{status}</p>}
       </div>

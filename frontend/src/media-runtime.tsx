@@ -34,6 +34,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   const [guideIndex,setGuideIndex]=useState<number|null>(()=>initialGuided&&passages.length>1?0:null);
   const currentPassage=guideIndex===null?null:passages[guideIndex]??null;
   const [speechMode,setSpeechMode]=useState<'local'|'provider'|null>(null);
+  const [speechTarget,setSpeechTarget]=useState<'own_computer'|'private_server'>('own_computer');
   const [capabilityLoaded,setCapabilityLoaded]=useState(false);
   const [coach,setCoach]=useState<CoachReply|null>(null);
   const [usedAsRequest,setUsedAsRequest]=useState(false);
@@ -73,9 +74,13 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   };
   useEffect(()=>{
     let active=true;
-    setSpeechMode(null);setCapabilityLoaded(false);
-    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean})=>{
-      if(active)setSpeechMode(x.local_speech===true?'local':!sourceMode&&x.speech===true?'provider':null);
+    setSpeechMode(null);setSpeechTarget('own_computer');setCapabilityLoaded(false);
+    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean;local_speech_target?:string})=>{
+      if(active){
+        setSpeechTarget(x.local_speech_target==='private_server'?'private_server':'own_computer');
+        const recognizedTarget=x.local_speech_target===undefined||x.local_speech_target==='private_server';
+        setSpeechMode(x.local_speech===true?(recognizedTarget?'local':null):!sourceMode&&x.speech===true?'provider':null);
+      }
     }).catch(()=>{}).finally(()=>{if(active)setCapabilityLoaded(true);});
     return ()=>{active=false;invalidateDialogue();resetCapture();};
   },[base,sourceMode]);
@@ -97,10 +102,12 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   async function begin(purpose:'draft'|'request'='draft') {
     if(disabled||captureActive.current||document.hidden||!speechMode)return;
     const local=speechMode==='local';
+    const privateServer=local&&speechTarget==='private_server';
+    const destination=privateServer?'通过 HTTPS 发给私有试点服务器离线转写（不是手机本地识别）':'发送给自己的电脑离线转写（不是手机本地识别）';
     if(purpose==='request'&&(!local||sourceMode!=='reading'))return;
     if(!window.confirm(purpose==='request'
-      ?'本次本机英文语音求助，最多录音 5 秒，发送给自己的电脑离线转写（不是手机本地识别）。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
-      :local?'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。':'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
+      ?(privateServer?'本次私有试点服务器英文语音求助，':'本次本机英文语音求助，')+'最多录音 5 秒，'+destination+'。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
+      :local?(privateServer?'本次最多录音 5 秒，'+destination+'，不交给外部服务、不保存录音或转写记录。可以改用文字。':'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。'):'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
     resetCapture();
     const current=speechRun.current;
@@ -114,6 +121,27 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
       setCapturing(false);setRecording(false);setCapturePurpose(null);setNotice(message);
     };
     try {
+      let privateTicket:string|undefined;
+      if(privateServer){
+        // Guardian session cookie is scoped to /api/family. A short one-use
+        // ticket binds this consent to the current room without widening it.
+        const abort=new AbortController();
+        cleanup.current=()=>abort.abort();
+        setNotice('正在核对家长的私有试点授权…');
+        const response=await fetch('/api/family/classrooms/'+encodeURIComponent(sessionId)+'/private-speech-ticket',{
+          method:'POST',signal:abort.signal,cache:'no-store',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({activity_id:activityId})
+        });
+        if(!live())return;
+        if(!response.ok){finish('私有试点录音未获当前家长授权，可返回家长端检查。');return;}
+        const grant=await response.json();
+        if(!live())return;
+        if(typeof grant.ticket!=='string'||!(/^[A-Za-z0-9_-]{43}$/).test(grant.ticket)){
+          finish('私有试点录音授权不可用，可输入文字。');return;
+        }
+        privateTicket=grant.ticket;
+        setNotice('正在请求麦克风权限…');
+      }
       const stream=await navigator.mediaDevices.getUserMedia({audio:local?{
         echoCancellation:purpose==='request',noiseSuppression:purpose==='request',autoGainControl:false
       }:true,video:false});
@@ -140,11 +168,11 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
           if(!live())return;
           if(!bytes.length||bytes.length>400000){finish('录音不可用，可输入文字。');return;}
           const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+(local?'/local-speech':'/live'));
-          const deadline=window.setTimeout(()=>finish(local?'本机转写超时，可输入文字。':'语音服务响应超时，可输入文字。'),local?35000:15000);
+          const deadline=window.setTimeout(()=>finish(local?(privateServer?'私有试点转写超时，可输入文字。':'本机转写超时，可输入文字。'):'语音服务响应超时，可输入文字。'),local?35000:15000);
           cleanup.current=()=>{clearTimeout(deadline);ws.close();};
           ws.onopen=()=>{
             if(!live()){ws.close();return;}
-            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),...(local?{activity_id:activityId}:{})}));}
+            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),...(local?{activity_id:activityId}:{}),...(privateTicket?{private_ticket:privateTicket}:{})}));}
             catch{finish('语音服务不可用，可输入文字。');}
           };
           ws.onmessage=e=>{
@@ -165,10 +193,10 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
                     finish('没有自动执行课堂请求。可核对本机转写，或使用上方求助按钮。');
                     if(requestDetails.current)requestDetails.current.open=true;
                   }
-                }else finish('这是本机转写草稿，可以修改；不代表发音正确。');
+                }else finish(privateServer?'这是私有试点服务器转写草稿，可以修改；不代表发音正确。':'这是本机转写草稿，可以修改；不代表发音正确。');
               }else if(!local&&result.status==='observed'&&typeof result.observation?.text==='string'){
                 setText(result.observation.text);finish('这是转写建议，可以修改。');
-              }else if(local&&result.status==='busy')finish('本机语音模型正忙，可稍后重试或输入文字。');
+              }else if(local&&result.status==='busy')finish(privateServer?'私有试点语音模型正忙，可稍后重试或输入文字。':'本机语音模型正忙，可稍后重试或输入文字。');
               else finish('没有听清，不算答错。');
             }catch{finish('语音服务不可用，可输入文字。');}
           };
@@ -270,7 +298,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         {capturePurpose==='request'?(recording?'结束求助录音':'正在处理求助…'):'向 Momo 语音求助'}
       </button>
       {capturePurpose==='request'&&<button type="button" className="secondary" onClick={cancelCapture}>取消求助录音</button>}
-      <small>英文求助，不是朗读课文。比如 “Momo, please wait.” 或 “Momo, please repeat.” 一次录音，明确指令直接回应。</small>
+      <small>{speechTarget==='private_server'?'私有试点服务器离线英文求助，不是手机本地识别。':'英文求助，不是朗读课文。'} 比如 “Momo, please wait.” 或 “Momo, please repeat.” 一次录音，明确指令直接回应。</small>
     </div>}
     {paused&&<p role="status">Momo 正在等你，不会自动开始下一题。</p>}
     {coach&&<div className="coach-reply" aria-live="polite">
@@ -285,9 +313,9 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         if(captureActive.current)cancelCapture();
       }
     }}><summary>{sourceMode?'用语音或文字请老师帮忙':'语音与文字练习'}</summary>
-    {speechMode==='local'&&<p>本机离线转写 · 录音与文字不会保存为学习记录。不判断发音，也不会自动转发给外部服务。</p>}
+    {speechMode==='local'&&<p>{speechTarget==='private_server'?'私有试点服务器离线转写（不是手机本地识别）':'本机离线转写'} · 录音与文字不会保存为学习记录。不判断发音，也不会自动转发给外部服务。</p>}
     {speechMode&&<div className="actions"><button type="button" disabled={disabled||capturePurpose==='request'||capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>
-      {capturePurpose==='request'?'求助录音进行中':recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?'开始本机录音':'开始录音'}</button>
+      {capturePurpose==='request'?'求助录音进行中':recording?'停止录音':capturing?'正在处理录音…':speechMode==='local'?(speechTarget==='private_server'?'开始私有试点录音':'开始本机录音'):'开始录音'}</button>
       {capturing&&capturePurpose!=='request'&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}</div>}
     {!speechMode&&<small>语音服务未启用或未授权，可进行文字练习。</small>}
     <label>{sourceMode?'课堂请求':'练习文字'}<input disabled={disabled||capturing} maxLength={300} value={text} onChange={e=>changeText(e.target.value)}/></label>
@@ -299,8 +327,9 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     {feedback&&<p aria-live="polite" lang="en">{feedback} <button type="button" disabled={capturing} onClick={()=>readText(feedback)}>朗读反馈</button></p>}
     {onTranscript&&<button type="button" disabled={capturing||usedAsRequest||!text.trim()} onClick={()=>onTranscript(text.trim())}>确认文字</button>}
     {usedAsRequest&&<small>{sourceMode?'这句话仅用于本地课堂请求，未记录为学习证据。':'这句话已作为互动请求，未记录为练习。重新输入或录音后可确认练习。'}</small>}
-    {notice&&<p role="status">{notice}</p>}
-  </details></section>;
+  </details>
+  {notice&&<p role="status">{notice}</p>}
+  </section>;
 }
 
 export function VisionAssist({sessionId,video,onObservation}:{

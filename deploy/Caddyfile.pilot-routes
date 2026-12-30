@@ -21,5 +21,8 @@ route {
 	request_body @other {
 		max_size 2097152
 	}
-	reverse_proxy 127.0.0.1:{$SFB_HTTP_PORT:8000}
+	reverse_proxy 127.0.0.1:{$SFB_HTTP_PORT:8000} {
+        # Overwrite, never forward a client-provided private-ASR edge credential.
+        header_up X-SFB-Private-ASR-Edge {$SFB_PRIVATE_ASR_EDGE_KEY:disabled}
+    }
 }

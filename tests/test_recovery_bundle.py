@@ -275,7 +275,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     assert approved.status_code == 200, approved.text
     child = owner.post(family + "/learners", json={"label": "Synthetic recovery", "consent": True}).json()
     granted=owner.put(family+"/learners/"+child["id"]+"/local-speech-consent",json={"consent":True}).json()
-    assert granted["local_speech_consent"] and not granted["media_consent"]
+    assert granted["local_speech_consent"] and not granted["media_consent"] and not granted["private_speech_consent"]
+    # Synthetic persisted consent from a separate private pilot; the restore
+    # itself must not enable ASR or create a per-use ticket.
+    with db.transaction() as connection:
+        connection.execute("UPDATE learners SET private_speech_consent=true WHERE id=%s",(child["id"],))
     private_room = owner.post(family + "/learners/" + child["id"] + "/classrooms", json={"course_id": private_course.json()["course_id"]}).json()
     private_room_page = "/api/classrooms/" + private_room["session_id"] + "/reader-page/1"
     assert owner.get(private_room_page).content == private_page_bytes
@@ -608,7 +612,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert resumed_invite.headers["set-cookie"]==invited_cookie
         assert recovered.post("/api/classrooms",json={**opening,"opening_proof":token_hex(32)}).status_code==403
         restored_learner=next(c for c in recovered.get(family+"/learners").json()["learners"] if c["id"]==child["id"])
-        assert restored_learner["local_speech_consent"] and not restored_learner["media_consent"]
+        assert restored_learner["local_speech_consent"] and restored_learner["private_speech_consent"] and not restored_learner["media_consent"]
+        assert recovered.post("/api/family/classrooms/"+private_room["session_id"]+"/private-speech-ticket",
+                              json={"activity_id":private_room["activity"]["id"]}).status_code==403
         assert recovered.get(class_url).json() == next_room
         assert hashlib.sha256(recovered.get(page_url).content).hexdigest() == before_hash
         assert recovered.get(clip_url).content == clip_bytes

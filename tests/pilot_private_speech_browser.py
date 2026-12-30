@@ -1,0 +1,277 @@
+"""Real DNS-alias TLS/WSS + native offline ASR, disposable synthetic family only."""
+import base64, hashlib, http.client, json, os, secrets, ssl, subprocess, sys, threading, time
+from pathlib import Path
+from uuid import uuid4
+import httpx
+import psycopg
+from psycopg import sql
+from playwright.sync_api import sync_playwright, expect
+import uvicorn
+
+if os.getenv("SFB_DISPOSABLE_PILOT")!="1":
+    raise SystemExit("Explicit disposable pilot required.")
+repo=Path(__file__).resolve().parents[1]
+work=Path(os.environ["SFB_PILOT_WORK"]).resolve(strict=True)
+cert=work/"tls-cert.pem";keyfile=work/"tls-key.pem"
+dsn=os.environ["STUDY_TEST_DATABASE_URL"]
+schema="private_voice_"+uuid4().hex
+host="sfb-asr.test:18443";origin="https://"+host
+edge=secrets.token_urlsafe(32)
+storage=work/schema;storage.mkdir()
+# Keep only the explicit native model paths/digests from the isolated runner.
+engine={k:v for k,v in os.environ.items() if k.startswith("STUDY_LOCAL_ASR_")}
+for name in list(os.environ):
+    if name.startswith("STUDY_"):del os.environ[name]
+for setting,folder in (("KNOWLEDGE_STORAGE","objects"),("MATERIAL_STORAGE","materials"),
+                       ("FAMILY_MEDIA_STORAGE","family-media"),("READING_STORAGE","open-readers"),("TTS_STORAGE","narration")):
+    target=storage/folder;target.mkdir();os.environ["STUDY_"+setting]=str(target)
+os.environ.update(engine)
+os.environ.update(STUDY_PILOT_MODE="1",STUDY_REQUIRE_REVIEW="1",STUDY_SECURE_COOKIE="1",
+    STUDY_PUBLIC_ORIGIN=origin,STUDY_EDITOR_KEY=secrets.token_urlsafe(32),
+    STUDY_REVIEWER_KEY=secrets.token_urlsafe(32),STUDY_DATABASE_URL=dsn,
+    STUDY_WEB_ROOT=str(repo/"frontend/dist"),STUDY_OPEN_LIBRARY_SEARCH="0",
+    STUDY_LOCAL_CLASSROOM_ASR="1",STUDY_PILOT_PRIVATE_LOCAL_ASR="0",SFB_PRIVATE_ASR_EDGE_KEY=edge,SFB_HTTP_PORT="18090",
+    XDG_DATA_HOME=str(storage/"edge-data"),XDG_CONFIG_HOME=str(storage/"edge-config"),
+    APPDATA=str(storage/"edge-appdata"),LOCALAPPDATA=str(storage/"edge-localappdata"))
+sys.path.insert(0,str(repo/"backend"))
+from main import create_app,cookie_name
+from store import PostgreSQL
+from test_private_reading import pdf_bytes
+import local_classroom_speech as speech
+import media_runtime
+
+calls=[]
+real_recognize=speech.recognize
+def observed(*args,**kwargs):
+    calls.append("native")
+    return real_recognize(*args,**kwargs)
+speech.recognize=observed
+media_runtime._request=lambda *a,**kw:(_ for _ in ()).throw(AssertionError("External provider forbidden"))
+candidate=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
+with psycopg.connect(dsn) as conn:
+    directory,port,name=conn.execute("SELECT current_setting('data_directory'),inet_server_port(),current_database()").fetchone()
+    assert work in candidate.parents and candidate==Path(directory).resolve() and port==25592 and name=="sfb_native_test"
+    conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+db=PostgreSQL(dsn,schema)
+server=thread=proxy=None
+tls=ssl.create_default_context(cafile=str(cert))
+
+def check(command,**kw):
+    return subprocess.run(command,check=True,timeout=120,**kw)
+def ready():
+    for _ in range(150):
+        try:
+            conn=http.client.HTTPSConnection("127.0.0.1",18443,context=tls,timeout=1)
+            conn.request("GET","/api/health",headers={"Host":host})
+            r=conn.getresponse()
+            if r.status==200:
+                assert r.getheader("Cache-Control")=="no-store"
+                conn.close();return
+            conn.close()
+        except OSError:pass
+        time.sleep(.1)
+    raise AssertionError("Verified TLS health failed.")
+def request(page,path,method="GET",body=None):
+    return page.evaluate("""async ({path,method,body})=>{
+      const r=await fetch(path,{method,cache:'no-store',...(body===null?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+      return {status:r.status,data:await r.json()};
+    }""",dict(path=path,method=method,body=body))
+def ok(page,path,method="GET",body=None,status=200):
+    r=request(page,path,method,body)
+    assert r["status"]==status,(path,r["status"])
+    return r["data"]
+def click(page,name):
+    page.get_by_role("button",name=name,exact=True).click()
+def transfer(page,room_id):
+    page.evaluate("""sid=>{sessionStorage.setItem('study-for-baby-s04',sid);
+      history.replaceState({sfb:'room',id:sid,source:'family'},'','/');}""",room_id)
+    response=page.reload()
+    assert response and response.header_value("permissions-policy")=="camera=(self), microphone=(self)"
+    expect(page.get_by_role("img",name="原书第 1 页",exact=True)).to_be_visible()
+def ws_replay(page,path,override=None):
+    return page.evaluate("""async ({path,override})=>await new Promise(resolve=>{
+      const w=new WebSocket(location.origin.replace('https:','wss:')+path);
+      const timer=setTimeout(()=>{w.close();resolve('timeout')},10000);
+      w.onopen=()=>w.send(JSON.stringify({...voiceTest.sent[0],...override}));
+      w.onmessage=e=>{clearTimeout(timer);resolve(JSON.parse(e.data).status);w.close()};
+      w.onerror=()=>{clearTimeout(timer);resolve('denied')};
+      w.onclose=()=>{clearTimeout(timer);resolve('denied')};
+    })""",dict(path=path,override=override or {}))
+INIT="""
+(()=>{
+  const t=window.voiceTest={sent:[],consents:[],streams:[],receipts:[],lines:[],playing:false,audio:[]};
+  window.confirm=s=>{t.consents.push(s);return true};
+  window.Audio=class extends EventTarget{
+    constructor(){super();this.paused=true;this.ended=false;t.audio.push(this)}
+    play(){this.paused=false;this.dispatchEvent(new Event('playing'));setTimeout(()=>{if(!this.paused){this.paused=true;this.ended=true;this.dispatchEvent(new Event('ended'))}},40);return Promise.resolve()}
+    pause(){this.paused=true;this.dispatchEvent(new Event('pause'))}
+  };
+  window.SpeechSynthesisUtterance=class{constructor(text){this.text=text}};
+  Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{
+    getVoices:()=>[{localService:true,lang:'en-US'}],speak(line){t.playing=true;t.lines.push(line.text);line.onstart?.()},cancel(){t.playing=false}
+  }});
+  const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia=async opts=>{if(t.playing||t.audio.some(a=>!a.paused))throw Error('overlapping teacher');const s=await gum(opts);t.streams.push(s);return s};
+  const send=WebSocket.prototype.send;WebSocket.prototype.send=function(value){t.sent.push(JSON.parse(value));return send.call(this,value)};
+  const Native=window.WebSocket;window.WebSocket=class extends Native{
+    constructor(url){super(url);this.addEventListener('message',e=>t.receipts.push(JSON.parse(e.data).status))}
+  };
+})();
+"""
+try:
+    db.migrate()
+    openssl=os.environ["SFB_PILOT_OPENSSL"]
+    pub=check([openssl,"x509","-in",str(cert),"-pubkey","-noout"],capture_output=True).stdout
+    der=check([openssl,"pkey","-pubin","-outform","DER"],input=pub,capture_output=True).stdout
+    pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
+    cfg=storage/"Caddyfile"
+    cfg.write_text("{\n admin off\n auto_https off\n}\n"+origin+" {\n bind 127.0.0.1\n tls \""+
+        cert.as_posix()+"\" \""+keyfile.as_posix()+"\"\n import \""+(repo/"deploy/Caddyfile.pilot-routes").as_posix()+"\"\n}\n",encoding="utf-8")
+    caddy=os.environ["SFB_PILOT_CADDY"]
+    check([caddy,"validate","--config",str(cfg),"--adapter","caddyfile"],capture_output=True)
+    with (storage/"edge.log").open("w",encoding="utf-8") as log:
+        proxy=subprocess.Popen([caddy,"run","--config",str(cfg),"--adapter","caddyfile"],stdout=log,stderr=log)
+        server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18090,access_log=False,log_level="warning"))
+        thread=threading.Thread(target=server.run,daemon=True);thread.start();ready()
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=[
+                "--no-sandbox","--no-proxy-server","--ignore-certificate-errors-spki-list="+pin,
+                "--host-resolver-rules=MAP sfb-asr.test 127.0.0.1, MAP * ~NOTFOUND",
+                "--disable-background-networking","--use-fake-ui-for-media-stream","--use-fake-device-for-media-stream",
+                "--use-file-for-fake-audio-capture="+os.environ["SFB_MOMO_REQUEST_WAV"]])
+            editor=browser.new_context().new_page();editor.goto(origin+"/?mode=studio")
+            assert editor.evaluate("isSecureContext")
+            ok(editor,"/api/studio/login","POST",{"key":os.environ["STUDY_EDITOR_KEY"]})
+            key=ok(editor,"/api/studio/families","POST")["key"]
+            outsider_key=ok(editor,"/api/studio/families","POST")["key"]
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,permissions=["microphone"])
+            ctx.add_init_script(INIT)
+            ctx.route("**/*",lambda r:r.continue_() if r.request.url.startswith(origin+"/") else r.abort())
+            page=ctx.new_page();page.set_default_timeout(20000)
+            response=page.goto(origin+"/?mode=family")
+            assert response.header_value("permissions-policy")=="camera=(self), microphone=()"
+            ok(page,"/api/family/login","POST",{"key":key})
+            raw=base64.b64encode(pdf_bytes(["A red ball. A blue book.","A green chair."])).decode()
+            uploaded=page.evaluate("""async raw=>{
+              const data=new FormData();
+              data.append('title','Synthetic private server original');data.append('rights','true');
+              data.append('file',new Blob([Uint8Array.from(atob(raw),x=>x.charCodeAt(0))],{type:'application/pdf'}),'synthetic.pdf');
+              const r=await fetch('/api/family/library/readers',{method:'POST',body:data});
+              return {status:r.status,data:await r.json()};
+            }""",raw)
+            assert uploaded["status"]==201
+            brief={"request_id":str(uuid4()),"reader_id":uploaded["data"]["id"],"title":"Synthetic HTTPS private voice",
+                  "objective":"Read the two pages","first_page":1,"last_page":2,"confirm_reviewed":True,
+                  "understanding":{"page":2,"question":"What color is the chair?","correct":"Green","alternate":"Red","evidence":"green chair"},
+                  "homework":{"page":1,"question":"What color is the ball?","correct":"Red","alternate":"Blue","evidence":"red ball"}}
+            ok(page,"/api/family/reader-authoring-jobs","POST",brief,202)
+            job="/api/family/authoring-jobs/"+brief["request_id"]
+            for _ in range(160):
+                info=ok(page,job)
+                if info["status"]=="succeeded":break
+                if info["status"]=="failed":raise AssertionError("Synthetic authoring failed.")
+                time.sleep(.1)
+            else:raise AssertionError("Authoring timed out.")
+            course=ok(page,job+"/approve","POST")["course_id"]
+            child=ok(page,"/api/family/learners","POST",{"label":"Synthetic voice learner","consent":True},201)["id"]
+            learner="/api/family/learners/"+child
+            consent=learner+"/private-speech-consent"
+            ok(page,learner+"/local-speech-consent","PUT",{"consent":True})
+            room=ok(page,learner+"/classrooms","POST",{"course_id":course},201)
+            sid=room["session_id"];path="/api/classrooms/"+sid;media=path+"/media"
+            ticket_path="/api/family/classrooms/"+sid+"/private-speech-ticket";activity=room["activity"]["id"]
+            assert not ok(page,media)["local_speech"]
+            assert request(page,consent,"PUT",{"consent":True})["status"]==403
+            os.environ["STUDY_PILOT_PRIVATE_LOCAL_ASR"]="1"
+            assert speech.private_configured() and speech.configuration() is None
+            assert not ok(page,media)["local_speech"]
+            assert request(page,ticket_path,"POST",{"activity_id":activity})["status"]==403
+            page.reload()
+            click(page,"学习记录")
+            page.get_by_text("档案设置与隐私",exact=True).click()
+            with page.expect_response(lambda r:r.url.endswith("/private-speech-consent") and r.request.method=="PUT") as grant:
+                page.get_by_label("允许私有试点服务器离线转写").click()
+            assert grant.value.status==200
+            expect(page.get_by_label("允许私有试点服务器离线转写")).to_be_checked()
+            assert ok(page,"/api/family/learners")["learners"][0]["private_speech_consent"]
+            # Even a provider config + an unrelated media consent does not permit a fallback.
+            os.environ.update(STUDY_MEDIA_SPEECH_URL="https://example.invalid/speech",STUDY_MEDIA_SPEECH_KEY="synthetic")
+            ok(page,learner+"/media-consent","PUT",{"consent":True})
+            assert ok(page,media)=={"speech":False,"vision":False,"local_speech":True,"local_speech_target":"private_server"}
+            dashboard=ok(editor,"/api/studio/admin/status")
+            assert dashboard["providers"]["private_speech"] and not dashboard["providers"]["speech"]
+            assert edge not in json.dumps(dashboard)
+            editor.goto(origin+"/?mode=admin")
+            expect(editor.get_by_text("私有试点离线语音",exact=True).locator("..").get_by_text("已配置",exact=True)).to_be_visible()
+            # Public input cannot choose the private edge identity: Caddy overwrites it.
+            incoming=page.evaluate("""async path=>{
+              const r=await fetch(path,{headers:{'X-SFB-Private-ASR-Edge':'attacker-value'}});
+              return {data:await r.json(),leaked:r.headers.has('X-SFB-Private-ASR-Edge')};
+            }""",media)
+            assert incoming["data"]["local_speech"] and not incoming["leaked"]
+            cookie=next(c for c in ctx.cookies() if c["name"]==cookie_name(sid))
+            assert cookie["secure"] and cookie["httpOnly"]
+            with httpx.Client(trust_env=False,timeout=10) as direct:
+                fake=direct.get("http://127.0.0.1:18090"+media,headers={"Host":host,"X-Forwarded-Proto":"https","X-SFB-Private-ASR-Edge":"fake"},cookies={cookie["name"]:cookie["value"]})
+                assert fake.status_code==200 and not fake.json()["local_speech"]
+                assert fake.headers["Permissions-Policy"]=="camera=(self), microphone=()"
+                raw=direct.get("http://127.0.0.1:18090"+media,headers={"Host":host,"X-SFB-Private-ASR-Edge":edge},cookies={cookie["name"]:cookie["value"]})
+                assert not raw.json()["local_speech"]
+            stranger=browser.new_context().new_page();stranger.goto(origin+"/?mode=family")
+            ok(stranger,"/api/family/login","POST",{"key":outsider_key})
+            assert request(stranger,media)["status"]==404
+            assert request(stranger,ticket_path,"POST",{"activity_id":activity})["status"]==403
+            # TLS handshake with incorrect Origin must deny; no raw audio sent.
+            conn=http.client.HTTPSConnection("127.0.0.1",18443,context=tls,timeout=5)
+            conn.request("GET",media+"/local-speech",headers={"Host":host,"Connection":"Upgrade","Upgrade":"websocket",
+                "Sec-WebSocket-Version":"13","Sec-WebSocket-Key":base64.b64encode(secrets.token_bytes(16)).decode(),
+                "Origin":"https://other.invalid","Cookie":cookie["name"]+"="+cookie["value"]})
+            assert conn.getresponse().status==403
+            conn.close()
+            transfer(page,sid)
+            assert page.evaluate("isSecureContext")
+            click(page,"请 Momo 帮忙")
+            expect(page.get_by_text("私有试点服务器离线英文求助",exact=False)).to_be_visible()
+            pending=[]
+            def hold_ticket(route):
+                pending.append(route)
+            page.route("**/private-speech-ticket",hold_ticket)
+            click(page,"向 Momo 语音求助")
+            expect(page.get_by_text("正在核对家长的私有试点授权…")).to_be_visible()
+            click(page,"取消求助录音")
+            expect(page.get_by_text("录音已取消，回到课堂后可重新开始。")).to_be_visible()
+            for held in pending:
+                try:held.abort()
+                except Exception:pass  # Browser might already abort its fetch.
+            page.unroute("**/private-speech-ticket",hold_ticket)
+            assert page.evaluate("voiceTest.streams.length===0 && voiceTest.sent.length===0")
+            click(page,"向 Momo 语音求助")
+            expect(page.get_by_role("button",name="结束求助录音")).to_be_visible()
+            expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_be_visible(timeout=35000)
+            assert len(calls)==1 and ok(page,path)==room
+            assert page.evaluate("voiceTest.sent.length===1 && /^[A-Za-z0-9_-]{43}$/.test(voiceTest.sent[0].private_ticket)")
+            assert page.evaluate("voiceTest.consents.some(x=>x.includes('私有试点服务器')&&x.includes('HTTPS'))")
+            assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+            assert ws_replay(page,media+"/local-speech")=="unverified" and len(calls)==1
+            stale=ok(page,ticket_path,"POST",{"activity_id":activity})["ticket"]
+            ok(page,consent,"PUT",{"consent":False})
+            assert not ok(page,media)["local_speech"]
+            ok(page,consent,"PUT",{"consent":True})
+            assert ws_replay(page,media+"/local-speech",{"private_ticket":stale})=="unverified" and len(calls)==1
+            stale=ok(page,ticket_path,"POST",{"activity_id":activity})["ticket"]
+            ok(page,"/api/family/login","DELETE")
+            assert request(page,ticket_path,"POST",{"activity_id":activity})["status"]==401
+            assert ws_replay(page,media+"/local-speech",{"private_ticket":stale})=="unverified" and len(calls)==1
+            click(page,"我准备好了")
+            count=page.evaluate("voiceTest.streams.length")
+            click(page,"向 Momo 语音求助")
+            expect(page.get_by_text("私有试点录音未获当前家长授权，可返回家长端检查。")).to_be_visible()
+            assert page.evaluate("voiceTest.streams.length")==count
+            assert ok(page,path)==room
+            print("PASS real DNS-alias TLS/WSS, actual native English wait, separate guardian consent+one-use ticket; no provider, wrong edge/origin/family/revocation/logout denied; unchanged room.",flush=True)
+            browser.close()
+finally:
+    if server:server.should_exit=True;thread.join(10)
+    if proxy:proxy.terminate();proxy.wait(timeout=10)
+    with psycopg.connect(dsn) as conn:
+        conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))

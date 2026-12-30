@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from knowledge_web import _request
 import local_classroom_speech as local_speech
+import private_speech
 
 MAX_MEDIA = 400_000
 MIMES = {"speech": {"audio/webm", "audio/mp4", "audio/ogg"}, "vision": {"image/jpeg"}}
@@ -30,6 +31,7 @@ class LocalSpeechRequest(BaseModel):
     kind: Literal["speech"]
     consent: Literal[True]
     activity_id: str = Field(min_length=1,max_length=100)
+    private_ticket: str | None = Field(default=None,pattern=r"^[A-Za-z0-9_-]{43}$")
     mime: str
     payload: str = Field(max_length=540_000)
 
@@ -90,6 +92,8 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
 
     async def permitted(sid, request, kind):
         # A browser checkbox is a per-use acknowledgement, not identity or guardian authorization.
+        if kind=="speech" and private_speech.requested():
+            return False  # No silent external speech fallback in this mode.
         if kind == "vision":
             room = await current_room(sid, request)
             if not room or not ball_cloud_activity(room):
@@ -103,14 +107,22 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
         return (request.url.hostname in {"localhost","127.0.0.1","::1"} and
                 request.client is not None and request.client.host in {"127.0.0.1","::1"})
 
-    async def local_turn_allowed(sid, request, activity_id=None):
-        if not local_host(request) or not local_speech.configured():
+    def native_mode(request):
+        if private_speech.enabled_for(request):
+            return "private_server"
+        if local_host(request) and local_speech.configured():
+            return "own_computer"
+        return None
+
+    async def local_turn_allowed(sid, request, activity_id=None, mode=None):
+        actual=native_mode(request)
+        if not actual or (mode is not None and actual!=mode):
             return False
         room=await current_room(sid,request)
         activity=(room or {}).get("activity") or {}
         return bool(activity.get("kind") in {"speaking","reading","workbook"} and room["phase"]==activity.get("id")
                     and (activity_id is None or activity_id==activity["id"])
-                    and await permitted(sid,request,"local_speech"))
+                    and await permitted(sid,request,"private_speech" if actual=="private_server" else "local_speech"))
 
     @app.get("/api/classrooms/{sid}/media")
     async def capabilities(sid: UUID, request: Request):
@@ -118,13 +130,16 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
             raise HTTPException(404,"Classroom unavailable")
         result={kind: bool(provider(kind)) and await permitted(sid,request,kind) for kind in MIMES}
         result["local_speech"]=await local_turn_allowed(sid,request)
+        if result["local_speech"] and native_mode(request)=="private_server":
+            result["local_speech_target"]="private_server"
         return result
 
     @app.websocket("/api/classrooms/{sid}/media/local-speech")
     async def local_turn(socket:WebSocket,sid:UUID):
         scheme="https" if socket.url.scheme=="wss" else "http"
         expected=f"{scheme}://{socket.url.netloc}"
-        if socket.headers.get("origin")!=expected or not await local_turn_allowed(sid,socket):
+        mode=native_mode(socket)
+        if socket.headers.get("origin")!=expected or not mode or not await local_turn_allowed(sid,socket,mode=mode):
             await socket.close(code=1008)
             return
         await socket.accept()
@@ -135,9 +150,17 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
             if len(raw)>545_000:
                 raise ValueError("Request too large.")
             item=LocalSpeechRequest.model_validate_json(raw)
-            config=local_speech.configured()
-            if not config or not await local_turn_allowed(sid,socket,item.activity_id):
+            config=local_speech.private_configured() if mode=="private_server" else local_speech.configured()
+            if not config or not await local_turn_allowed(sid,socket,item.activity_id,mode):
                 raise ValueError("Current ungraded activity and permission required.")
+            guardian_hash=None
+            browser_cookie=socket.cookies.get(cookie_name(sid))
+            if mode=="private_server":
+                guardian_hash=await asyncio.to_thread(private_speech.consume_ticket,database,sid,item.activity_id,item.private_ticket,browser_cookie)
+                if not guardian_hash:
+                    raise ValueError("Current guardian ticket required.")
+            elif item.private_ticket is not None:
+                raise ValueError("Private server ticket is not valid in own-computer mode.")
             worker=asyncio.create_task(asyncio.to_thread(local_speech.recognize,item.payload,item.mime,config,cancel))
             watcher=asyncio.create_task(socket.receive())
             done,_=await asyncio.wait({worker,watcher},return_when=asyncio.FIRST_COMPLETED)
@@ -148,7 +171,8 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 await worker
                 return
             result=worker.result()
-            if not await local_turn_allowed(sid,socket,item.activity_id):
+            if (not await local_turn_allowed(sid,socket,item.activity_id,mode) or
+                (mode=="private_server" and not await asyncio.to_thread(private_speech.still_authorized,database,sid,item.activity_id,guardian_hash,browser_cookie))):
                 result={"status":"unverified"}
             await socket.send_json(result)
         except WebSocketDisconnect:

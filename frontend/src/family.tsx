@@ -8,7 +8,7 @@ import {FamilyMedia,TextbookShelf} from './family-library';
 const familyTabs={textbooks:'我的教材',media:'我的素材',learning:'学习记录'} as const;
 type FamilyTab=keyof typeof familyTabs;
 
-type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean};
+type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean;private_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
 type UnitReviewComparison={stage:string;original_correct:boolean;previous_correct:boolean;current_correct:boolean;
   previous_is_original:boolean;previous_at:string;answered_at:string;elapsed_seconds:number;spaced:boolean};
@@ -83,6 +83,7 @@ export function FamilyProvision({editorKey}:{editorKey?:string}) {
 export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classroom)=>void;initialNotice?:string}) {
   const [key,setKey]=useState('');
   const [learners,setLearners]=useState<Learner[]|null>(null);
+  const [privateSpeechAvailable,setPrivateSpeechAvailable]=useState(false);
   const [selected,setSelected]=useState('');
   const [name,setName]=useState('');
   const [consent,setConsent]=useState(false);
@@ -104,9 +105,9 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
   const learner=learners?.find(x=>x.id===selected);
   const data=progress?.id===selected?progress?.data:undefined;
   async function load(){
-    const rows=await familyRequest<{learners:Learner[]}>('family/learners');
+    const rows=await familyRequest<{learners:Learner[];private_speech_available?:boolean}>('family/learners');
     const available=await familyRequest<Catalog[]>('family/courses');
-    setLearners(rows.learners);setCourses(available);
+    setLearners(rows.learners);setPrivateSpeechAvailable(rows.private_speech_available===true);setCourses(available);
     setSelected(current=>rows.learners.some(x=>x.id===current)?current:rows.learners[0]?.id||'');
     setCourse(current=>available.some(x=>x.course_id===current)?current:available[0]?.course_id||'');
   }
@@ -339,6 +340,16 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
               if(local&&!confirm('允许这个档案在跟读、原书带读和原练习册互动中明确开始录音时，将最多 5 秒录音交给本机离线语音模型？录音和识别文字不保存为学习记录。'))return;
               void run(async()=>{await familyRequest(path+'/local-speech-consent','PUT',{consent:local});await load();});
             }}/>允许本机离线录音转写</label>
+            {(privateSpeechAvailable||learner.private_speech_consent===true)&&<>
+              <p>私有试点服务器离线转写：与个人电脑本机录音分开授权。录音会经 HTTPS 发给私有试点服务器，不是手机本地识别，不发送给外部语音服务。</p>
+              <label className="sfb-check"><input type="checkbox" checked={learner.private_speech_consent===true}
+                disabled={busy||(!privateSpeechAvailable&&!learner.private_speech_consent)} onChange={e=>{
+                  const allowed=e.target.checked;
+                  if(allowed&&!confirm('允许这个档案明确开启单次录音时，最多 5 秒英文录音通过 HTTPS 交给私有试点服务器的离线模型？服务器不保存录音或转写、不发给外部语音服务、不评分。可随时撤回。'))return;
+                  void run(async()=>{await familyRequest(path+'/private-speech-consent','PUT',{consent:allowed});await load();});
+                }}/>允许私有试点服务器离线转写</label>
+              {!privateSpeechAvailable&&<small>试点转写当前未启用；仍可撤回旧授权。</small>}
+            </>}
             <p>云端语音和视觉补充默认关闭，需要另一项授权。</p>
             <label className="sfb-check"><input type="checkbox" checked={learner.media_consent} disabled={busy} onChange={e=>{
               const media=e.target.checked;

@@ -42,6 +42,14 @@ def configuration():
     if (os.getenv("STUDY_LOCAL_ASR_ENABLED")!="1" or os.getenv("STUDY_PILOT_MODE")=="1"
             or os.getenv("STUDY_PUBLIC_ORIGIN")):
         return None
+    return pinned_engine_configuration()
+
+
+def pinned_engine_configuration():
+    # Shared dependency validation; callers must enforce their own execution
+    # scope. The authoring entry above still rejects every pilot/public host.
+    if os.getenv("STUDY_LOCAL_ASR_ENABLED")!="1":
+        return None
     secret=os.getenv("STUDY_EDITOR_KEY","")
     if len(secret)<24:
         return None

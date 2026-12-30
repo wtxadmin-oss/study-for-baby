@@ -1,0 +1,99 @@
+"""Explicit private HTTPS pilot, separate guardian consent + one-use speech ticket.
+
+The app is behind a private reverse proxy which overwrites the edge credential.
+The child room cookie and the guardian's path-scoped session are both required.
+"""
+from hashlib import sha256
+import hmac
+import os
+import re
+import secrets
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+from curriculum import definition,activity_view
+import local_classroom_speech as speech
+
+
+def digest(value):
+    return sha256(value.encode("utf-8")).hexdigest()
+
+
+def requested():
+    return os.getenv("STUDY_PILOT_MODE")=="1" and os.getenv("STUDY_PILOT_PRIVATE_LOCAL_ASR")=="1"
+
+
+def edge_allowed(request):
+    if not requested():
+        return False
+    origin=os.getenv("STUDY_PUBLIC_ORIGIN","")
+    try:
+        parsed=urlsplit(origin)
+    except ValueError:
+        return False
+    key=os.getenv("SFB_PRIVATE_ASR_EDGE_KEY","")
+    supplied=request.headers.getlist("x-sfb-private-asr-edge")
+    return bool(parsed.scheme=="https" and parsed.hostname and
+        not (parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment) and
+        origin=="https://"+request.url.netloc and request.url.scheme in {"https","wss"} and
+        re.fullmatch(r"[A-Za-z0-9_-]{43,128}",key) and len(supplied)==1 and
+        hmac.compare_digest(supplied[0].encode("utf-8"),key.encode("ascii")))
+
+
+def enabled_for(request):
+    return edge_allowed(request) and bool(speech.private_configured())
+
+
+def issue_ticket(database,sid,activity_id,fid,guardian_cookie):
+    """The guardian cookie is only sent under /api/family. Link its active
+    session to the exact room cookie hash; do not widen either cookie path."""
+    guardian_hash=digest(guardian_cookie)
+    token=secrets.token_urlsafe(32)
+    with database.transaction() as db:
+        row=db.execute("""SELECT c.browser_token_hash,v.* FROM classrooms c
+            JOIN course_versions v USING(course_id,version)
+            JOIN learners l ON l.id=c.learner_id JOIN family_sessions fs ON fs.family_id=l.family_id
+            WHERE c.session_id=%s AND c.phase=%s AND c.expires_at>now()
+              AND c.browser_token_hash IS NOT NULL AND fs.token_hash=%s AND fs.expires_at>now()
+              AND l.family_id=%s AND l.consent_at IS NOT NULL AND l.private_speech_consent
+            FOR UPDATE OF c FOR SHARE OF l,fs""",(sid,activity_id,guardian_hash,fid)).fetchone()
+        if not row:
+            raise HTTPException(403,"Private speech requires an authorized current family classroom.")
+        activity=activity_view(definition(row),activity_id)
+        if activity.get("id")!=activity_id or activity.get("kind") not in {"speaking","reading","workbook"}:
+            raise HTTPException(403,"Private speech requires a current ungraded activity.")
+        db.execute("DELETE FROM private_speech_tickets WHERE expires_at<=now()")
+        db.execute("""INSERT INTO private_speech_tickets(session_id,ticket_hash,guardian_session_hash,browser_token_hash,activity_id,expires_at)
+            VALUES (%s,%s,%s,%s,%s,now()+interval '2 minutes')
+            ON CONFLICT(session_id) DO UPDATE SET ticket_hash=EXCLUDED.ticket_hash,
+            guardian_session_hash=EXCLUDED.guardian_session_hash,browser_token_hash=EXCLUDED.browser_token_hash,
+            activity_id=EXCLUDED.activity_id,expires_at=EXCLUDED.expires_at""",
+            (sid,digest(token),guardian_hash,row["browser_token_hash"],activity_id))
+    return {"ticket":token}
+
+
+def consume_ticket(database,sid,activity_id,token,browser_cookie):
+    if not token or not browser_cookie:
+        return None
+    with database.transaction() as db:
+        row=db.execute("""DELETE FROM private_speech_tickets t USING classrooms c,learners l,family_sessions fs
+            WHERE t.session_id=%s AND t.ticket_hash=%s AND t.activity_id=%s AND t.expires_at>now()
+            AND c.session_id=t.session_id AND c.phase=t.activity_id AND c.expires_at>now()
+            AND t.browser_token_hash=%s AND c.browser_token_hash=t.browser_token_hash
+            AND l.id=c.learner_id AND l.private_speech_consent AND l.consent_at IS NOT NULL
+            AND fs.token_hash=t.guardian_session_hash AND fs.family_id=l.family_id AND fs.expires_at>now()
+            RETURNING t.guardian_session_hash""",
+            (sid,digest(token),activity_id,digest(browser_cookie))).fetchone()
+    return row["guardian_session_hash"] if row else None
+
+
+def still_authorized(database,sid,activity_id,guardian_hash,browser_cookie):
+    if not guardian_hash or not browser_cookie:
+        return False
+    with database.transaction() as db:
+        return db.execute("""SELECT 1 FROM classrooms c JOIN learners l ON l.id=c.learner_id
+            JOIN family_sessions fs ON fs.family_id=l.family_id
+            WHERE c.session_id=%s AND c.phase=%s AND c.expires_at>now() AND c.browser_token_hash=%s
+              AND l.private_speech_consent AND l.consent_at IS NOT NULL
+              AND fs.token_hash=%s AND fs.expires_at>now()""",
+            (sid,activity_id,digest(browser_cookie),guardian_hash)).fetchone() is not None

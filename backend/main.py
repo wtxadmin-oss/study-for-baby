@@ -89,6 +89,7 @@ def create_app(store=None):
             raise RuntimeError("Set STUDY_DATABASE_URL to an independent pilot database.")
         if len(os.getenv("STUDY_EDITOR_KEY", "")) < 32:
             raise RuntimeError("Set a randomly generated STUDY_EDITOR_KEY of at least 32 characters.")
+    import private_speech
     app = FastAPI(title="Study for Baby", docs_url=None if pilot else "/docs",
                   redoc_url=None if pilot else "/redoc", openapi_url=None if pilot else "/openapi.json")
 
@@ -103,7 +104,9 @@ def create_app(store=None):
             response.headers["Referrer-Policy"] = "no-referrer"
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
-            response.headers["Permissions-Policy"] = "camera=(self), microphone=(self)" if os.getenv("STUDY_MEDIA_SPEECH_URL") else "camera=(self), microphone=()"
+            microphone=(private_speech.enabled_for(request) if private_speech.requested()
+                        else bool(os.getenv("STUDY_MEDIA_SPEECH_URL")))
+            response.headers["Permissions-Policy"] = "camera=(self), microphone=(self)" if microphone else "camera=(self), microphone=()"
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -292,8 +295,9 @@ def create_app(store=None):
     def guardian_media_allowed(sid,request,kind):
         with database.transaction() as db:
             return db.execute("""SELECT 1 FROM classrooms c JOIN learners l ON c.learner_id=l.id
-                WHERE c.session_id=%s AND (CASE WHEN %s THEN l.local_speech_consent ELSE l.media_consent END)
-                AND l.consent_at IS NOT NULL AND c.expires_at>now()""",(sid,kind=="local_speech")).fetchone() is not None
+                WHERE c.session_id=%s AND (CASE WHEN %s='private_speech' THEN l.private_speech_consent
+                    WHEN %s='local_speech' THEN l.local_speech_consent ELSE l.media_consent END)
+                AND l.consent_at IS NOT NULL AND c.expires_at>now()""",(sid,kind,kind)).fetchone() is not None
     install_media(app,database,cookie_name,guardian_media_allowed)
     from teacher_dialogue import install_dialogue
     install_dialogue(app,database,cookie_name,guardian_media_allowed)
