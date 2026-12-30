@@ -20,18 +20,13 @@ import {isListeningChoice} from './room-view';
 import {classroomAudioUrl} from './room-view';
 import './style.css';
 import {readClassroomHistory,roomRestoreId,roomHistory,unavailableRoomNotice,type ClassroomHistory,type RoomHistory} from './room-history';
+import {decodeInvitation,readPendingInvitation,withOpeningProof,type PendingInvitation} from './invite-opening';
 
 const sessionKey = 'study-for-baby-s04';
 const invitationKey = 'study-for-baby-pending-invitation';
-type PendingInvitation = {token: string; courseId: string};
 const pageMode = new URLSearchParams(window.location.search).get('mode');
 const studioMode = pageMode === 'studio';
 const knowledgeMode = pageMode === 'knowledge';
-function decodeInvitation(token: unknown, courseId: unknown): PendingInvitation|null {
-  return typeof token === 'string' && /^[a-zA-Z0-9_-]{40,80}$/.test(token) &&
-    typeof courseId === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(courseId) && courseId.length <= 40
-    ? {token,courseId} : null;
-}
 function readInvitation(entry:ClassroomHistory|null,allowLegacy:boolean): {pending: PendingInvitation|null; invalid: boolean} {
   if (studioMode || knowledgeMode) return {pending:null,invalid:false};
   const fragment = new URLSearchParams(window.location.hash.slice(1));
@@ -41,7 +36,9 @@ function readInvitation(entry:ClassroomHistory|null,allowLegacy:boolean): {pendi
     if(pending){
       const id=crypto.randomUUID();
       window.history.replaceState({sfb:'invitation',id},'',window.location.pathname+window.location.search);
-      sessionStorage.setItem(invitationKey,JSON.stringify({...pending,entryId:id}));
+      const current={...pending,entryId:id};
+      try{sessionStorage.setItem(invitationKey,JSON.stringify(current));}catch{/* begin fails closed if storage is unavailable */}
+      return {pending:current,invalid:false};
     }else{
       window.history.replaceState({sfb:'lobby'},'',window.location.pathname+window.location.search);
       sessionStorage.removeItem(invitationKey);
@@ -50,9 +47,7 @@ function readInvitation(entry:ClassroomHistory|null,allowLegacy:boolean): {pendi
   }
   if(entry?.sfb!=='invitation'&&!allowLegacy)return {pending:null,invalid:false};
   try {
-    const stored = JSON.parse(sessionStorage.getItem(invitationKey) ?? 'null');
-    if(entry?.sfb==='invitation'?stored?.entryId!==entry.id:stored?.entryId!==undefined)return {pending:null,invalid:false};
-    return {pending:decodeInvitation(stored?.token,stored?.courseId),invalid:false};
+    return {pending:readPendingInvitation(sessionStorage.getItem(invitationKey),entry?.sfb==='invitation'?entry.id:undefined),invalid:false};
   } catch { return {pending:null,invalid:false}; }
 }
 const modelURL = import.meta.env.VITE_DETECTOR_MODEL_URL ??
@@ -137,6 +132,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const [invitation,setInvitation] = useState(initialRoom?null:initialInvitation.pending);
   const [pilot,setPilot] = useState<boolean|null>(null);
   const [busy, setBusy] = useState(false);
+  const beginning=useRef(false);
   const [camera, setCamera] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraGuide,setCameraGuide]=useState('');
@@ -248,9 +244,18 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   }
 
   async function begin(courseId: string) {
+    if(beginning.current || (invitation&&courseId!==invitation.courseId))return;
+    beginning.current=true;
     stopCamera(); setCamera(false); pending.current = null; setBusy(true); setStatus('');
     try {
-      const next = await start(courseId, invitation?.token);
+      const opening=invitation?withOpeningProof(invitation):null;
+      if(opening){
+        // Persist original-tab continuity before sending the mutating request.
+        try{sessionStorage.setItem(invitationKey,JSON.stringify(opening));}
+        catch{setStatus('无法暂存课堂邀请，请启用此浏览器的会话存储后再试。');return;}
+        setInvitation(opening);
+      }
+      const next = await start(courseId,opening?.token,opening?.openingProof);
       if(!mounted.current)return;
       onBindRoom(next.session_id,'direct');
       sessionStorage.removeItem(invitationKey);
@@ -261,9 +266,9 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         sessionStorage.removeItem(invitationKey);setInvitation(null);
         onClearRoom('');setRestoreId(null);
         setStatus('这条邀请已失效或不能用于这节课，请向老师索取新的邀请。');
-      } else setStatus('无法连接教学服务，请重试。');
+      } else setStatus(invitation?'连接中断，邀请已保留。点击继续即可恢复原课堂或首次进入。':'无法连接教学服务，请重试。');
     }
-    finally {setBusy(false);}
+    finally {beginning.current=false;setBusy(false);}
   }
 
   async function record(kind: Attempt['kind'], choice?: Attempt['choice'], confidence?: number, source?: 'local'|'cloud') {
@@ -569,8 +574,8 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       {!room ? <>
         {restoring && <p>正在恢复…</p>}
         {restoreId && !restoring && <button onClick={retryRestore} disabled={busy}>重试恢复原课堂</button>}
-        {invitation && <p>你收到了老师的邀请。</p>}
-        {invitation && <button onClick={()=>begin(invitation.courseId)} disabled={busy || restoring}>进入受邀课堂</button>}
+        {invitation && <p>{busy?'正在连接老师的课堂…':invitation.openingProof?'上次连接未完成，可继续原邀请。':'你收到了老师的邀请。'}</p>}
+        {invitation && <button onClick={()=>begin(invitation.courseId)} disabled={busy || restoring}>{busy?'正在连接…':invitation.openingProof?'继续受邀课堂':'进入受邀课堂'}</button>}
         {!invitation && pilot && !restoreId && !restoring && <p>请使用老师发来的课堂邀请链接。</p>}
         {!invitation && catalogError && <p>课程列表加载失败。 <button className="secondary" onClick={retryCatalog}>重试加载课程</button></p>}
         {courses && courses.length === 0 && <p>暂无已发布课程。</p>}

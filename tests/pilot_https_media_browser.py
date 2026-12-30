@@ -501,6 +501,101 @@ def reviewed_release(browser, mobile, restart):
         context.close()
 
 
+def invitation_network(mobile,restart):
+    """Three independent failures, with actual server commitment and exact TLS."""
+    studio=mobile();editor=studio.new_page();editor.goto(origin+"/?mode=studio")
+    ok(editor,"/api/studio/login","POST",{"key":os.environ["STUDY_EDITOR_KEY"]})
+    course_id="my-toys"
+    other_guardian=ok(editor,"/api/studio/families","POST")["key"]
+    def room_count():
+        with database.transaction() as db:
+            return db.execute("SELECT count(*) AS n FROM classrooms WHERE course_id=%s",(course_id,)).fetchone()["n"]
+    def start_button(page):
+        return page.get_by_role("button",name=re.compile("^(进入|继续)受邀课堂$"))
+    for failure in ("before-request","before-headers","after-headers"):
+        token=ok(editor,"/api/studio/invitations","POST",{"course_id":course_id},201)["token"]
+        link=origin+"/#invite="+token+"&course="+course_id
+        context=mobile();page=context.new_page();page.set_default_timeout(20000);page.goto(link)
+        count=room_count();requests=[];committed=[]
+        def intercept(route):
+            if route.request.method!="POST":
+                route.continue_();return
+            body=route.request.post_data_json
+            requests.append(body)
+            if failure=="before-request":
+                route.abort("failed");return
+            with httpx.Client(verify=ssl.create_default_context(cafile=str(cert)),trust_env=False,timeout=30,
+                              headers={"Origin":origin}) as client:
+                response=client.post(origin+"/api/classrooms",json=body)
+            assert response.status_code==201,response.status_code
+            committed.append(response.json())
+            if failure=="before-headers":
+                route.abort("failed")
+            else:
+                # Same genuine Set-Cookie from the TLS server, invalid/truncated JSON body.
+                route.fulfill(status=201,headers={"Content-Type":"application/json",
+                    "Set-Cookie":response.headers["set-cookie"],"Cache-Control":"no-store"},body="{")
+        page.route("**/api/classrooms",intercept)
+        start_button(page).click()
+        expect(page.get_by_text(re.compile("无法连接教学服务|连接中断，邀请已保留"))).to_be_visible()
+        assert len(requests)==1 and room_count()==count+(failure!="before-request")
+        assert page.evaluate("sessionStorage.getItem('study-for-baby-s04')") is None
+        cookies=[c for c in context.cookies() if c["name"].startswith("sfb_classroom_")]
+        assert bool(cookies)==(failure=="after-headers"),failure
+        if committed:
+            sid=committed[0]["session_id"]
+            stranger=mobile();other=stranger.new_page();signin(other,other_guardian)
+            assert_cookie(stranger,"sfb_guardian")
+            other.goto(link)
+            with other.expect_response(lambda r:r.url.endswith("/api/classrooms") and r.request.method=="POST") as denied:
+                start_button(other).click()
+            assert denied.value.status==403
+            assert request(other,"/api/classrooms/"+sid)["status"]==404
+            stranger.close()
+        if failure=="before-headers":
+            # A committed existing class must remain recoverable while pausing new access.
+            unused=ok(editor,"/api/studio/invitations","POST",{"course_id":course_id},201)["token"]
+            ok(editor,"/api/studio/releases/"+course_id+"/pause","POST",{"expected_version":1,"paused":True})
+            assert request(editor,"/api/classrooms","POST",{"course_id":course_id,"invitation":unused})["status"]==403
+            restart()
+        page.unroute("**/api/classrooms",intercept)
+        retries=[]
+        def observe(request):
+            if request.url.endswith("/api/classrooms") and request.method=="POST":
+                retries.append(request.post_data_json)
+        page.on("request",observe)
+        page.reload()
+        expect(start_button(page)).to_be_enabled()
+        assert not retries and room_count()==count+(failure!="before-request")
+        with page.expect_response(lambda r:r.url.endswith("/api/classrooms") and r.request.method=="POST") as recovered:
+            start_button(page).click()
+        assert recovered.value.status==201,("weak-network retry status",failure,recovered.value.status)
+        retry=recovered.value.request.post_data_json
+        assert re.fullmatch("[0-9a-f]{64}",requests[0]["opening_proof"])
+        assert retry==requests[0] and retries==[retry],failure
+        room=recovered.value.json();sid=room["session_id"]
+        if committed:
+            assert sid==committed[0]["session_id"] and room["course"]==committed[0]["course"]
+        assert room_count()==count+1
+        assert_cookie(context,"sfb_classroom_"+sid.replace("-",""))
+        page.wait_for_function("(id)=>sessionStorage.getItem('study-for-baby-s04')===id",arg=sid)
+        assert page.evaluate("sessionStorage.getItem('study-for-baby-pending-invitation')") is None
+        assert "#" not in page.url
+        # An exactly retried learning event stays single after room recovery.
+        path="/api/classrooms/"+sid
+        payload={"event_id":str(uuid4()),"step_id":"S04","kind":"camera_unavailable"}
+        first=ok(page,path+"/events","POST",payload)
+        second=ok(page,path+"/events","POST",payload)
+        assert first==second and len(first["evidence"])==1
+        page.reload()
+        assert ok(page,path)["evidence"]==first["evidence"]
+        if failure=="before-headers":
+            ok(editor,"/api/studio/releases/"+course_id+"/pause","POST",{"expected_version":1,"paused":False})
+        print("PASS real TLS invitation network boundary "+failure+"; single room, one event",flush=True)
+        context.close()
+    studio.close()
+
+
 def restart_database():
     directory=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
     with database.transaction() as db:
@@ -650,6 +745,7 @@ try:
                   "cross-context resume, PostgreSQL/API restart, one unscored view.")
             paired_prepare_recovery(mobile,editor,outsider)
             reviewed_release(browser,mobile,restart_release_lane)
+            invitation_network(mobile,restart_release_lane)
             browser.close()
 finally:
     if server:stop(server,thread)

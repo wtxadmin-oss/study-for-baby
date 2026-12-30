@@ -25,6 +25,7 @@ class Start(BaseModel):
     model_config = ConfigDict(extra="forbid")
     course_id: CourseID = COURSE_ID
     invitation: str | None = Field(default=None, min_length=40, max_length=80)
+    opening_proof: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class Login(BaseModel):
@@ -140,9 +141,14 @@ def create_app(store=None):
 
     @app.post("/api/classrooms", status_code=201)
     def start(request: Request, response: Response, body: Start | None = None):
-        token = secrets.token_urlsafe(32)
+        recoverable=bool(body and body.opening_proof)
+        if recoverable and not body.invitation:
+            raise HTTPException(422,"An opening proof requires a classroom invitation.")
+        token=(database.invitation_browser_token(body.course_id,body.invitation,body.opening_proof)
+               if recoverable else secrets.token_urlsafe(32))
         room = database.start(body.course_id if body else COURSE_ID, token,
-                              body.invitation if body else None, require_invitation=pilot)
+                              body.invitation if body else None, require_invitation=pilot,
+                              recover_invitation=recoverable)
         sid = room["session_id"]
         response.set_cookie(cookie_name(sid), token, path=classroom_path(sid), max_age=86400,
                             httponly=True, samesite="lax",

@@ -1,4 +1,5 @@
 from uuid import uuid4
+from secrets import token_hex
 
 import pytest
 from fastapi.testclient import TestClient
@@ -151,3 +152,88 @@ def test_optional_ai_copy_is_never_published(pilot, monkeypatch):
     assert not any(c["course_id"] == "qa-assisted" for c in pilot.get("/api/courses").json())
     copy["extra"] = "ignored is not allowed"
     assert pilot.post(path, json=body).status_code == 502
+
+def test_invitation_opening_recovery_requires_exact_proof_and_immutable_room(pilot,database):
+    from concurrent.futures import ThreadPoolExecutor
+    login(pilot)
+    code=issue(pilot)
+    proof=token_hex(32)
+    payload={"course_id":"my-toys","invitation":code,"opening_proof":proof}
+    def open_once(_):
+        with TestClient(create_app(database),base_url=ORIGIN,headers=ORIGIN_HEADER) as learner:
+            response=learner.post("/api/classrooms",json=payload)
+            assert response.status_code==201,response.status_code
+            return response.json(),response.headers["set-cookie"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a,b=pool.map(open_once,(0,1))
+    assert a==b  # Both retries receive the same scoped cookie, not rotating credentials.
+    room=a[0];sid=room["session_id"];path="/api/classrooms/"+sid
+    other=TestClient(create_app(database),base_url=ORIGIN,headers=ORIGIN_HEADER)
+    assert other.get(path).status_code==404
+    for changes in ({"opening_proof":token_hex(32)},{"opening_proof":None},{"course_id":"my-colors"}):
+        assert other.post("/api/classrooms",json={**payload,**changes}).status_code==403
+    assert other.post("/api/classrooms",json={"opening_proof":proof}).status_code==422
+    with database.transaction() as db:
+        linked=db.execute("SELECT opened_session_id,opening_seed FROM classroom_invitations").fetchone()
+        assert str(linked["opened_session_id"])==sid and linked["opening_seed"]!=proof
+        assert db.execute("SELECT count(*) AS n FROM classrooms").fetchone()["n"]==1
+    # Revoking unopened invitations doesn't disrupt the already-committed room.
+    unused=issue(pilot)
+    assert pilot.post("/api/studio/releases/my-toys/pause",json={"expected_version":1,"paused":True}).status_code==200
+    assert other.post("/api/classrooms",json={**payload,"invitation":unused}).status_code==403
+    recovered=other.post("/api/classrooms",json=payload)
+    assert recovered.status_code==201 and recovered.json()==room
+    assert other.get(path).status_code==200
+    event={"event_id":str(uuid4()),"step_id":"S04","kind":"camera_unavailable"}
+    progressed=other.post(path+"/events",json=event).json()
+    assert other.post("/api/classrooms",json=payload).json()==progressed
+    # The original room cookie outlives the bounded proof recovery window.
+    with database.transaction() as db:
+        db.execute("UPDATE classroom_invitations SET redeemed_at=CURRENT_TIMESTAMP-INTERVAL '16 minutes' WHERE opened_session_id=%s",(sid,))
+    assert other.post("/api/classrooms",json=payload).status_code==403
+    assert other.get(path).status_code==200
+
+
+def test_invitation_opening_migration_keeps_legacy_unspent_and_spent_contract(pilot,database):
+    login(pilot)
+    spent=issue(pilot)
+    legacy=pilot.post("/api/classrooms",json={"invitation":spent})
+    assert legacy.status_code==201
+    unused=issue(pilot)
+    # Recreate the preceding schema inside this disposable fixture only.
+    with database.transaction() as db:
+        db.execute("ALTER TABLE classroom_invitations DROP COLUMN opened_session_id,DROP COLUMN opening_seed")
+        db.execute("DELETE FROM study_schema_migrations WHERE filename='028_invitation_opening.sql'")
+    database.migrate();database.migrate()
+    with database.transaction() as db:
+        rows=db.execute("SELECT opening_seed,opened_session_id FROM classroom_invitations").fetchall()
+        assert len(rows)==2 and len({x["opening_seed"] for x in rows})==2
+        assert all(x["opened_session_id"] is None for x in rows)
+    assert pilot.get("/api/classrooms/"+legacy.json()["session_id"]).status_code==200
+    proof=token_hex(32)
+    assert pilot.post("/api/classrooms",json={"invitation":spent,"opening_proof":proof}).status_code==403
+    payload={"invitation":unused,"opening_proof":proof}
+    first=pilot.post("/api/classrooms",json=payload)
+    assert first.status_code==201
+    # Recovery remains possible briefly even when an invite expires immediately
+    # after a legitimate redemption; opportunistic cleanup must not remove it.
+    with database.transaction() as db:
+        db.execute("UPDATE classroom_invitations SET expires_at=CURRENT_TIMESTAMP-INTERVAL '1 second' WHERE opened_session_id IS NOT NULL")
+    issue(pilot)
+    assert pilot.post("/api/classrooms",json=payload).json()==first.json()
+    with database.transaction() as db:
+        db.execute("UPDATE classrooms SET expires_at=CURRENT_TIMESTAMP-INTERVAL '1 second' WHERE session_id=%s",(first.json()["session_id"],))
+    assert pilot.post("/api/classrooms",json=payload).status_code==403
+
+def test_invitation_distinct_concurrent_openings_only_one_wins(pilot,database):
+    from concurrent.futures import ThreadPoolExecutor
+    login(pilot)
+    code=issue(pilot)
+    def open_once(proof):
+        with TestClient(create_app(database),base_url=ORIGIN,headers=ORIGIN_HEADER) as learner:
+            result=learner.post("/api/classrooms",json={"invitation":code,"opening_proof":proof})
+            return result.status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(open_once,(token_hex(32),token_hex(32))))==[201,403]
+    with database.transaction() as db:
+        assert db.execute("SELECT count(*) AS n FROM classrooms").fetchone()["n"]==1

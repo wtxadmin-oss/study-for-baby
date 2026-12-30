@@ -323,9 +323,22 @@ class PostgreSQL:
                    if caption_teaching and source.get("transcript_windows") else {}),
                 **({"caption_source_missing":True} if caption_source_missing else {})}
 
-    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None, unit_selection=None):
+    def invitation_browser_token(self,course_id,invitation,opening_proof):
+        # The server-only seed prevents the JS-held opening proof from deriving
+        # an HttpOnly classroom cookie without going through the recovery gate.
+        with self.transaction() as db:
+            row=db.execute("SELECT opening_seed FROM classroom_invitations WHERE token_hash=%s AND course_id=%s",
+                           (_token_hash(invitation),course_id)).fetchone()
+        if not row:
+            raise HTTPException(403,"Invitation expired, already used, or for another course.")
+        return hmac.new(bytes.fromhex(row["opening_seed"]),
+                        b"sfb-invitation-room-v1:"+opening_proof.encode("ascii"),hashlib.sha256).hexdigest()
+
+    def start(self, course_id=COURSE_ID, token=None, invitation=None, *, require_invitation=False, learner_id=None, family_id=None, review_id=None, practice=None, unit_selection=None, recover_invitation=False):
         if not token:
             raise ValueError("New classrooms require a browser token.")
+        if recover_invitation and (not invitation or learner_id is not None):
+            raise ValueError("Invitation recovery only applies to an invited classroom.")
         sid = uuid4()
         with self.transaction() as db:
             if learner_id is not None:
@@ -364,6 +377,19 @@ class PostgreSQL:
                     AND expires_at > CURRENT_TIMESTAMP RETURNING course_id,release_version""",
                     (_token_hash(invitation), course_id)).fetchone()
                 if not used:
+                    if recover_invitation:
+                        # Recover only the exact already-committed room for a
+                        # short period, never authorize with the spent link alone.
+                        existing=db.execute("""SELECT c.session_id,c.browser_token_hash
+                            FROM classroom_invitations i JOIN classrooms c ON c.session_id=i.opened_session_id
+                            WHERE i.token_hash=%s AND i.course_id=%s AND c.course_id=i.course_id
+                              AND i.redeemed_at>CURRENT_TIMESTAMP-INTERVAL '15 minutes'
+                              AND c.expires_at>CURRENT_TIMESTAMP""",
+                            (_token_hash(invitation),course_id)).fetchone()
+                        if existing and existing["browser_token_hash"] and hmac.compare_digest(
+                            existing["browser_token_hash"],_token_hash(token)
+                        ):
+                            return self._snapshot(db,existing["session_id"],token,require_browser_token=True)
                     raise HTTPException(403, "Invitation expired, already used, or for another course.")
                 selected_version=used["release_version"]
             if review_id is not None:
@@ -397,6 +423,9 @@ class PostgreSQL:
             db.execute("""INSERT INTO classrooms (session_id,course_id,version,phase,expires_at,browser_token_hash,learner_id)
                        VALUES (%s,%s,%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s,%s)""",
                        (sid, course_id, pick["version"], start_phase(definition(pick)), _token_hash(token),learner_id))
+            if recover_invitation:
+                db.execute("UPDATE classroom_invitations SET opened_session_id=%s WHERE token_hash=%s AND course_id=%s",
+                           (sid,_token_hash(invitation),course_id))
             if review_id is not None:
                 from review_policy import focus_for_original
                 plan=focus_for_original(db,learner_id,review["session_id"])
@@ -520,7 +549,8 @@ class PostgreSQL:
                 found=db.execute("SELECT 1 FROM course_versions WHERE course_id=%s AND version=%s AND release_channel IN ('test','gray')",
                     (course_id,release_version)).fetchone()
                 if not found: raise HTTPException(404,"Preview release not found.")
-            db.execute("DELETE FROM classroom_invitations WHERE expires_at <= CURRENT_TIMESTAMP")
+            db.execute("""DELETE FROM classroom_invitations WHERE expires_at <= CURRENT_TIMESTAMP
+                AND (opened_session_id IS NULL OR redeemed_at <= CURRENT_TIMESTAMP-INTERVAL '15 minutes')""")
             row = db.execute("""INSERT INTO classroom_invitations (token_hash,course_id,expires_at,release_version)
                 VALUES (%s,%s,CURRENT_TIMESTAMP + INTERVAL '24 hours',%s) RETURNING expires_at""",
                 (_token_hash(token), course_id,release_version)).fetchone()

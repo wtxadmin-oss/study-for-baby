@@ -550,6 +550,14 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         with pytest.raises(RecoveryError,match="pinned family media revision"):
             snapshot(source,bundle,source_pg,REVISION,quiesced=True)
         video_path.write_bytes(video_bytes)
+    from secrets import token_urlsafe,token_hex
+    opening={"course_id":"my-toys","invitation":token_urlsafe(32),"opening_proof":token_hex(32)}
+    db.create_invitation("my-toys",opening["invitation"])
+    with TestClient(create_app(db)) as invite_browser:
+        opened=invite_browser.post("/api/classrooms",json=opening)
+        assert opened.status_code==201
+        invited_room=opened.json()
+        invited_cookie=opened.headers["set-cookie"]
     manifest = snapshot(source, bundle, source_pg, REVISION, quiesced=True)
     assert manifest["revision"] == REVISION
     assert verify(bundle) == manifest
@@ -595,6 +603,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     # app by switching every storage-root env to restored copies.
     with TestClient(create_app(PostgreSQL(target_dsn))) as recovered:
         recovered.cookies.update(owner_cookies)
+        resumed_invite=recovered.post("/api/classrooms",json=opening)
+        assert resumed_invite.status_code==201 and resumed_invite.json()==invited_room
+        assert resumed_invite.headers["set-cookie"]==invited_cookie
+        assert recovered.post("/api/classrooms",json={**opening,"opening_proof":token_hex(32)}).status_code==403
         restored_learner=next(c for c in recovered.get(family+"/learners").json()["learners"] if c["id"]==child["id"])
         assert restored_learner["local_speech_consent"] and not restored_learner["media_consent"]
         assert recovered.get(class_url).json() == next_room

@@ -39,8 +39,8 @@ const post = (body: unknown, key?: string): RequestInit => ({
   method:'POST', headers:{'Content-Type':'application/json', ...(key ? {'X-Editor-Key':key} : {})}, body:JSON.stringify(body)
 });
 export const listCourses = () => request<CourseSummary[]>('/api/courses');
-export const start = (course_id: string, invitation?: string) =>
-  request<Classroom>('/api/classrooms', post({course_id, ...(invitation ? {invitation} : {})}));
+export const start = (course_id: string, invitation?: string, opening_proof?:string) =>
+  request<Classroom>('/api/classrooms', post({course_id, ...(invitation ? {invitation, ...(opening_proof?{opening_proof}:{})} : {})}));
 export const restore = (id: string) => request<Classroom>('/api/classrooms/' + encodeURIComponent(id));
 export const submit = (id: string, event: Attempt) => request<Classroom>('/api/classrooms/' + encodeURIComponent(id) + '/events', post(event));
 export const loadTemplates = (key: string) => request<Template[]>('/api/studio/templates', key ? {headers:{'X-Editor-Key':key}} : undefined);
