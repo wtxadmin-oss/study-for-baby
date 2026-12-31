@@ -15,31 +15,46 @@ from authoring_queue import AuthoringQueue
 from family_authoring import prepare_family
 
 
-def numbered_workbook():
+def workbook_pdf(pages):
     writer=PdfWriter()
     font=writer._add_object(DictionaryObject({NameObject("/Type"):NameObject("/Font"),NameObject("/Subtype"):NameObject("/Type1"),NameObject("/BaseFont"):NameObject("/Helvetica")}))
-    for lines in [
+    for lines in pages:
+        height=max(400,60+22*len(lines)+40)
+        page=writer.add_blank_page(width=400,height=height)
+        page[NameObject("/Resources")]=DictionaryObject({NameObject("/Font"):DictionaryObject({NameObject("/F1"):font})})
+        stream=DecodedStreamObject()
+        stream.set_data((f"BT /F1 14 Tf 20 {height-60} Td 22 TL "+" T* ".join("("+line.replace("\\","\\\\").replace("(","\\(").replace(")","\\)")+") Tj" for line in lines)+" ET").encode())
+        page[NameObject("/Contents")]=writer._add_object(stream)
+    data=BytesIO();writer.write(data);return data.getvalue()
+
+
+def numbered_workbook():
+    return workbook_pdf([
         ["Unit 1 Our new school","1 Draw a desk.","2 Circle a book.","3.5 Read a number.","19"],
         ["3 Listen and point. Track 1","4 Match the pictures.","5 Read this. 6 Write that.","7 Draw a dog.","7 Draw a dog."],
         [],
         ["8 Unclear heading","The answer is here."],
         ["9 Draw an outside page."],
-    ]:
-        page=writer.add_blank_page(width=400,height=400)
-        page[NameObject("/Resources")]=DictionaryObject({NameObject("/Font"):DictionaryObject({NameObject("/F1"):font})})
-        stream=DecodedStreamObject()
-        stream.set_data(("BT /F1 14 Tf 20 340 Td 22 TL "+" T* ".join("("+line+") Tj" for line in lines)+" ET").encode())
-        page[NameObject("/Contents")]=writer._add_object(stream)
-    data=BytesIO();writer.write(data);return data.getvalue()
+    ])
+
+def marked_workbook():
+    return workbook_pdf([
+        ["Unit 1 Our new school","1 Draw a desk.","2 Circle a book.","3.5 Read a number.","19"],
+        ["3 1.05 Listen and point.","1.06 4 Listen and match.","5 Match the pictures.",
+         "6 Listen and","write the number.","7 (1.07) Draw a dog.","1.08","8.5 Listen.","9 Read this. 10 Write that."],
+        [],
+        ["11 Unclear heading","The answer is here."],
+        ["12 Draw an outside page."],
+    ])
 
 
-def paired(a):
+def paired(a,original=None):
     def upload(title,data):
         r=a.post(ROOT+"/library/readers",data={"title":title,"rights":"true"},files={"file":("s.pdf",data,"application/pdf")})
         assert r.status_code==201,r.text
         return r.json()
     pupil=upload("Synthetic pupil",pdf_bytes(["Unit 1 Our new school","The book is on the table."]))
-    original=numbered_workbook()
+    original=numbered_workbook() if original is None else original
     workbook=upload("Synthetic numbered workbook",original)
     def role(r,isbn,last):
         return {"reader_id":r["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
@@ -100,5 +115,66 @@ def test_owned_fixed_complete_range_and_ungraded_workbook(database,monkeypatch,t
     steps=[s for s in draft["draft"]["workflow"] if s["kind"]=="workbook"]
     assert [s["reader_page"] for s in steps]==[1,1,2,2]
     assert all(s["reader_sha"]==workbook["sha256"] and s["correct_option_id"] is None and s["competency_id"] is None for s in steps)
+    queue.succeed(job,draft,[])
+    assert a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve").status_code==200
+
+
+def test_actual_pdf_audio_layout_and_rejected_wrapped_ambiguities():
+    from pypdf import PdfReader
+    raw=PdfReader(BytesIO(workbook_pdf([[
+        "1 Draw a rocket.","2 1.05 Listen and point.","1.06 3 Listen and match.",
+        "4 Listen and","write the number.","5 (1.07) Listen and circle.",
+        "3.5 Read a number.","1.08","6 1.09 Draw a dog.",
+        "7 1.10 Listen and say. 1.11","8 1.12 Listen. 9 Write that.",
+        "10 Listen.","10 Read that.","11 Read the word.","then write the answer.",
+        "12 Listen", "13 Draw a star.","14 Listen","15 Draw a kite.",
+    ]]))).pages[0].extract_text()
+    candidates,status=page_candidates(raw)
+    assert status=="partial_candidates"
+    assert [(c["label"],c.get("track_locator_suggestion")) for c in candidates]==[
+        ("1 Draw a rocket.",None),("2 1.05 Listen and point.","1.05"),
+        ("1.06 3 Listen and match.","1.06"),("5 (1.07) Listen and circle.","1.07"),
+        ("13 Draw a star.",None),("14 Listen",None),("15 Draw a kite.",None)]
+    assert [c["audio_may_be_required"] for c in candidates]==[False,True,True,True,False,True,False]
+    normalized=" ".join(raw.split())
+    assert all(normalized[c["position"]:c["position"]+len(c["label"])]==c["label"] for c in candidates)
+    assert page_candidates("1 Draw a rocket.\n1.05 Listen and point.")[1]=="partial_candidates"
+    assert page_candidates("1.05")[0]==[]
+    assert page_candidates("4 Listen and")[0]==[]
+    assert page_candidates("4 1.05 Listen. 1.06.")[0]==[]
+    assert page_candidates("2 (1.5) Listen.")[0][0]["track_locator_suggestion"]=="1.5"
+    assert page_candidates("2 Listen.")[0][0].get("track_locator_suggestion") is None
+
+
+def test_fixed_marker_candidates_keep_audio_unbound_until_review(database,monkeypatch,tmp_path):
+    private_env(monkeypatch,tmp_path)
+    a,b=guardian_client(database),guardian_client(database)
+    pair,pupil,workbook,original,body=paired(a,marked_workbook())
+    url=ROOT+"/library/unit-sources/"+pair["id"]+"/workbook-candidates"
+    params={"manifest_digest":pair["digest"]}
+    assert b.get(url,params=params).status_code==404
+    result=a.get(url,params=params).json()
+    assert result["requires_review"] and result["source_sha256"]==workbook["sha256"]
+    assert [p["status"] for p in result["pages"]]==["candidates","partial_candidates","scan_unreviewed","manual_review"]
+    prompts=result["pages"][1]["candidates"]
+    assert [(c["label"],c.get("track_locator_suggestion")) for c in prompts]==[
+       ("3 1.05 Listen and point.","1.05"),("1.06 4 Listen and match.","1.06"),("5 Match the pictures.",None)]
+    exercises=[{"page":2,"printed_page":7,"label":c["label"],"hint":"Take your time.","confirm_reviewed":True,
+                **({"audio":{"track_label":c["track_locator_suggestion"],"media_id":None}} if c.get("track_locator_suggestion") else {})}
+               for c in prompts]
+    brief={"request_id":str(uuid4()),"manifest_id":pair["id"],"objective":"Learn classroom objects.",
+           "understanding":{"page":2,"question":"Where is the book?","correct":"On the table","alternate":"Under the chair","evidence":"book is on the table"},
+           "workbook_exercises":exercises,"confirm_reviewed":True}
+    assert a.post(ROOT+"/paired-reader-authoring-jobs",json={**brief,"workbook_exercises":[{**exercises[0],"confirm_reviewed":False},*exercises[1:]]}).status_code==422
+    incorrect={**exercises[0],"audio":{"track_label":"1.99","media_id":None}}
+    assert a.post(ROOT+"/paired-reader-authoring-jobs",json={**brief,"workbook_exercises":[incorrect,*exercises[1:]]}).status_code==422
+    approved=a.post(ROOT+"/paired-reader-authoring-jobs",json=brief);assert approved.status_code==202,approved.text
+    queue=AuthoringQueue(database);job=queue.claim(allow_model=False);draft=prepare_family(job["request"])
+    steps=[s for s in draft["draft"]["workflow"] if s["kind"]=="workbook"]
+    assert len(steps)==3 and all(s["reader_sha"]==workbook["sha256"] and s["correct_option_id"] is None and s["competency_id"] is None for s in steps)
+    from private_reading import workbook_bindings
+    pinned=workbook_bindings(job["request"]["source"])
+    assert [e.audio.track_label if e.audio else None for _,e in pinned]==["1.05","1.06",None]
+    assert all(e.audio is None or e.audio.media_id is None for _,e in pinned)
     queue.succeed(job,draft,[])
     assert a.post(ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve").status_code==200

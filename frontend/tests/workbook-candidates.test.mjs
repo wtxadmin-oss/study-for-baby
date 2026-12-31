@@ -29,3 +29,16 @@ test('edited blank draft is retained and capacity is respected',()=>{
  const maximum=Array.from({length:12},(_,i)=>({...newExercise(3),label:'Custom '+i}));
  assert.equal(addCandidates(maximum,receipt,pick),maximum);
 });
+
+test('printed marker suggestions prefill only the locator, never an asset or review',()=>{
+ const marked={...receipt,pages:[...pages.slice(0,1),{...pages[1],candidates:[
+   {...c('3 1.05 Listen and point.',0,true),track_locator_suggestion:'1.05'},
+   {...c('1.06 4 Listen and match.',30,true),track_locator_suggestion:'1.06'}]}]};
+ const keys=new Set(flattenCandidates(marked.pages).map(candidateKey));
+ const next=addCandidates([newExercise(1)],marked,keys);
+ assert.deepEqual(next.slice(2).map(e=>e.audio),[{track_label:'1.05',media_id:null},{track_label:'1.06',media_id:null}]);
+ assert.ok(next.every(e=>!e.confirm_reviewed));
+ const revised={...next[2],audio:{track_label:'Reviewed 1.05',media_id:'guardian-selected'},confirm_reviewed:true};
+ const retained=addCandidates([revised],marked,keys);
+ assert.equal(retained[2],revised);
+});

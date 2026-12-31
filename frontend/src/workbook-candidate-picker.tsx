@@ -5,7 +5,7 @@ import {type WorkbookCandidateReceipt,addCandidates,candidateKey,eligibleCandida
 
 const reasons={manual_review:'未发现可可靠定位的独立编号指令，请看原页。',scan_region_required:'已校对扫描文字；仍需在原图圈选题目，不推断布局。',
   scan_unreviewed:'扫描页须先校对原文并圈选题目。',text_limit:'原页文字超过可核验范围。',extraction_failed:'文字提取失败，请查看原页。',
-  partial_candidates:'存在不明确或超出上限的指令，请核对原页。',candidates:'仍需对照原页核对，未证明覆盖全部练习。'} as const;
+  partial_candidates:'存在跨行、不明确的编号/音轨或超出上限的指令，请手动核对原页。',candidates:'仍需对照原页核对，未证明覆盖全部练习。'} as const;
 
 export function WorkbookCandidatePicker({manifestId,digest,sha,readerId,first,last,exercises,disabled,onChange}:{
   manifestId:string;digest:string;sha:string;readerId:string;first:number;last:number;exercises:Exercise[];disabled:boolean;onChange:(exercises:Exercise[])=>void}){
@@ -48,7 +48,7 @@ export function WorkbookCandidatePicker({manifestId,digest,sha,readerId,first,la
         {p.candidates.map(c=>{const key=candidateKey({...c,page:p.page}),canAdd=keys.has(key);return <label className="sfb-check" key={key}>
           <input type="checkbox" disabled={disabled||!canAdd||(!selected.has(key)&&allowed.length>=capacity)} checked={canAdd&&selected.has(key)}
             onChange={e=>setSelected(old=>{const next=new Set(old);if(e.target.checked)next.add(key);else next.delete(key);return next;})}/>
-          <span lang="en">{c.label}{c.audio_may_be_required&&<small> · 可能需要原音，待核对</small>}{!canAdd&&<small> · 已在草稿中或本页需手动排序</small>}</span>
+          <span lang="en">{c.label}{c.audio_may_be_required&&<small> · 可能需要原音{c.track_locator_suggestion?' · 疑似印刷音轨 '+c.track_locator_suggestion+'，待核对':'，待核对'}</small>}{!canAdd&&<small> · 已在草稿中或本页需手动排序</small>}</span>
         </label>;})}
       </details>)}
     </>}

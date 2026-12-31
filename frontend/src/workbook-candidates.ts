@@ -1,6 +1,6 @@
 import type {Exercise} from './paired-draft';
 
-export type PromptCandidate={label:string;position:number;audio_may_be_required:boolean};
+export type PromptCandidate={label:string;position:number;audio_may_be_required:boolean;track_locator_suggestion?:string};
 export type CandidatePage={page:number;printed_page:number|null;status:'candidates'|'partial_candidates'|'manual_review'|'scan_region_required'|'scan_unreviewed'|'text_limit'|'extraction_failed';candidates:PromptCandidate[]};
 export type WorkbookCandidateReceipt={manifest_id:string;manifest_digest:string;source_sha256:string;first_page:number;last_page:number;requires_review:boolean;pages:CandidatePage[]};
 export type Candidate=PromptCandidate&{page:number;printed_page:number|null};
@@ -27,7 +27,7 @@ export function addCandidates(exercises:Exercise[],receipt:WorkbookCandidateRece
   const allowed=eligibleCandidates(exercises,receipt).filter(c=>selected.has(candidateKey(c)));
   if(!allowed.length||existing.length+allowed.length>12)return exercises;
   const additions:Exercise[]=allowed.map(c=>({key:crypto.randomUUID(),page:c.page,confirm_reviewed:false,printed_page:c.printed_page,label:c.label,
-    hint:'Look at the original activity. Take your time.',...(c.audio_may_be_required?{audio:{track_label:'',media_id:null}}:{})}));
+    hint:'Look at the original activity. Take your time.',...(c.audio_may_be_required?{audio:{track_label:c.track_locator_suggestion??'',media_id:null}}:{})}));
   const all=flattenCandidates(receipt.pages),position=(e:Exercise)=>all.find(c=>candidateKey(c)===candidateKey(e))?.position??0;
   const changedPages=new Set(additions.map(e=>e.page));
   return [...existing,...additions].sort((a,b)=>a.page-b.page||(changedPages.has(a.page)?position(a)-position(b):0));
