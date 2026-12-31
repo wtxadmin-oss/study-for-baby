@@ -92,3 +92,27 @@ def test_exact_second_edition_official_pair(database,monkeypatch):
     assert a.get(root).json()["textbooks"][0]["publisher_resources"]==pair
     original=a.post(root+"/discover",json={"query":"Power Up 初版 Level 1 Unit 1"}).json()["candidates"][0]
     assert original["publisher_resources"]==[]
+
+def test_explicit_local_https_family_cookies(database,monkeypatch):
+    # The private offline ASR path cannot use public pilot mode, but the same
+    # explicit HTTPS cookie setting must cover guardian and room credentials.
+    monkeypatch.setenv("STUDY_SECURE_COOKIE","1")
+    with TestClient(create_app(database),base_url="https://testserver") as client:
+        base="/api/family"
+        key=client.post("/api/studio/families",headers=HEADERS).json()["key"]
+        login=client.post(base+"/login",json={"key":key})
+        assert login.status_code==200
+        assert "Secure" in login.headers["set-cookie"] and "HttpOnly" in login.headers["set-cookie"]
+        assert client.get("http://testserver"+base+"/learners").status_code==401
+        child=client.post(base+"/learners",json={"label":"Synthetic HTTPS learner","consent":True}).json()["id"]
+        room=client.post(base+"/learners/"+child+"/classrooms",json={"course_id":"my-toys"})
+        assert room.status_code==201,room.text
+        assert "Secure" in room.headers["set-cookie"] and "HttpOnly" in room.headers["set-cookie"]
+        sid=room.json()["session_id"]
+        assert client.get("/api/classrooms/"+sid).status_code==200
+        assert client.get("http://testserver/api/classrooms/"+sid).status_code==404
+        renewed=client.post(base+"/learners/"+child+"/classrooms/"+sid+"/resume")
+        assert renewed.status_code==200 and "Secure" in renewed.headers["set-cookie"]
+        logout=client.delete(base+"/login")
+        assert logout.status_code==200 and "Secure" in logout.headers["set-cookie"]
+        assert client.get(base+"/learners").status_code==401

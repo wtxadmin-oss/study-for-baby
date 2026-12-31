@@ -1,5 +1,6 @@
 """Guardian-owned learner history; no media or names are required."""
 import hashlib
+import os
 import secrets
 from uuid import UUID, uuid4
 
@@ -89,6 +90,7 @@ class Delete(BaseModel):
 
 def install_family(app, database, require_editor, pilot):
     router = APIRouter(prefix="/api/family")
+    secure_cookies = pilot or os.getenv("STUDY_SECURE_COOKIE") == "1"
 
     def guardian(request: Request):
         # Reject browser mutations initiated by another origin, including another
@@ -125,7 +127,7 @@ def install_family(app, database, require_editor, pilot):
             db.execute("DELETE FROM family_sessions WHERE expires_at<=now()")
             db.execute("INSERT INTO family_sessions VALUES (%s,%s,now()+interval '8 hours')",
                        (digest(token),row["id"]))
-        response.set_cookie(COOKIE,token,path="/api/family",max_age=28800,httponly=True,secure=pilot,samesite="strict")
+        response.set_cookie(COOKIE,token,path="/api/family",max_age=28800,httponly=True,secure=secure_cookies,samesite="strict")
         return {"authenticated":True}
 
     @router.delete("/login")
@@ -134,7 +136,7 @@ def install_family(app, database, require_editor, pilot):
         if len(token)==43:
             with database.transaction() as db:
                 db.execute("DELETE FROM family_sessions WHERE token_hash=%s",(digest(token),))
-        response.delete_cookie(COOKIE,path="/api/family",secure=pilot,httponly=True,samesite="strict")
+        response.delete_cookie(COOKIE,path="/api/family",secure=secure_cookies,httponly=True,samesite="strict")
         return {"authenticated":False}
 
     def owned(db, family_id, learner_id, *, lock=True):
@@ -187,7 +189,7 @@ def install_family(app, database, require_editor, pilot):
         room=database.start(course_id,token,learner_id=learner_id,family_id=fid,review_id=review_id,practice=practice,unit_selection=unit_selection)
         sid=room["session_id"]
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
-                            httponly=True,samesite="lax",secure=pilot)
+                            httponly=True,samesite="lax",secure=secure_cookies)
         return room
 
     @router.post("/learners/{learner_id}/classrooms",status_code=201)
@@ -224,7 +226,7 @@ def install_family(app, database, require_editor, pilot):
             db.execute("UPDATE classrooms SET browser_token_hash=%s WHERE session_id=%s",(digest(token),sid))
             room=database._snapshot(db,sid,token)
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
-                            httponly=True,samesite="lax",secure=pilot)
+                            httponly=True,samesite="lax",secure=secure_cookies)
         return room
 
     @router.post("/learners/{learner_id}/alternate-practice",status_code=201)
@@ -268,7 +270,7 @@ def install_family(app, database, require_editor, pilot):
                 raise HTTPException(404,"Classroom missing or expired.")
             room=database._snapshot(db,sid,token)
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
-                            httponly=True,samesite="lax",secure=pilot)
+                            httponly=True,samesite="lax",secure=secure_cookies)
         return room
 
     @router.put("/learners/{learner_id}/media-consent")
@@ -324,7 +326,7 @@ def install_family(app, database, require_editor, pilot):
             sid=row["session_id"]
             room=database._snapshot(db,sid,token,require_browser_token=True)
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
-                            httponly=True,samesite="lax",secure=pilot)
+                            httponly=True,samesite="lax",secure=secure_cookies)
         return room
 
     def ensure_reviews(db,learner_id):

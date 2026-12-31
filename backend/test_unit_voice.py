@@ -25,6 +25,35 @@ from test_transcript_windows import original_windows
 from test_workbook_companion import fixture,ROOT
 
 
+def assert_wav_ranges(client,url,expected):
+    full=client.get(url)
+    assert full.status_code==200 and full.content==expected
+    assert full.headers["Accept-Ranges"]=="bytes" and "no-store" in full.headers["Cache-Control"]
+    size=len(expected)
+    for header,start,end in [("bytes=0-1",0,1),("bytes=44-127",44,127),
+        (f"bytes={size-16}-",size-16,size-1),("bytes=-16",size-16,size-1),
+        (f"bytes={size-2}-{size+100}",size-2,size-1)]:
+        result=client.get(url,headers={"Range":header})
+        assert result.status_code==206,(header,result.status_code)
+        assert result.content==expected[start:end+1]
+        assert result.headers["Content-Range"]==f"bytes {start}-{end}/{size}"
+        assert result.headers["Content-Length"]==str(end-start+1)
+        assert result.headers["Accept-Ranges"]=="bytes"
+        assert "no-store" in result.headers["Cache-Control"]
+        assert result.headers["Content-Type"]=="audio/wav"
+    for header in [f"bytes={size}-","bytes=-0","bytes=50-49"]:
+        unavailable=client.get(url,headers={"Range":header})
+        assert unavailable.status_code==416 and unavailable.headers["Content-Range"]==f"bytes */{size}"
+        assert unavailable.content==b"" and "no-store" in unavailable.headers["Cache-Control"]
+    for header in ["things=0-1","bytes=0-1,4-5","bytes=bad","bytes="+("9"*10000)+"-"]:
+        # Unsupported or malformed range must not trigger expensive parsing/
+        # leak anything beyond the verified original representation.
+        response=client.get(url,headers={"Range":header})
+        assert response.status_code==200 and response.content==expected
+    stale=client.get(url,headers={"Range":"bytes=0-1","If-Range":'"stale"'})
+    assert stale.status_code==200 and stale.content==expected
+
+
 def two_track_speech(tmp_path):
     source=original_windows(tmp_path)
     path=tmp_path/"unit-voice.webm"
@@ -80,8 +109,9 @@ def test_unit_voice_actual_owner_review_track_and_classroom(database,monkeypatch
     assert b.get(endpoint).status_code==404
     assert "receipt" not in review and "original" not in review
     replay=endpoint+"/"+review["id"]+"/audio?digest="+review["digest"]
-    assert a.get(replay).content==preview.content
-    assert b.get(replay).status_code==404
+    assert_wav_ranges(a,replay,preview.content)
+    denied=b.get(replay,headers={"Range":"bytes=0-1"})
+    assert denied.status_code==404 and "Content-Range" not in denied.headers
     with database.transaction() as db:
         owner=db.execute("SELECT family_id FROM family_sessions WHERE token_hash=%s",(digest(a.cookies.get(COOKIE)),)).fetchone()["family_id"]
         row=db.execute("SELECT snapshot FROM family_unit_voice WHERE id=%s",(review["id"],)).fetchone()
@@ -149,19 +179,25 @@ def test_unit_voice_actual_owner_review_track_and_classroom(database,monkeypatch
     assert review["cues"][0]["text"] not in str(room) and asset not in str(room)
     got=a.get(cues+"w-unit-media-1")
     assert got.status_code==200 and got.json()["cues"]==review["cues"] and got.json()["track"]==2
-    assert a.get(media+"w-unit-media-1").content==preview.content
+    assert_wav_ranges(a,media+"w-unit-media-1",preview.content)
+    denied=b.get(media+"w-unit-media-1",headers={"Range":"bytes=0-1"})
+    assert denied.status_code==404 and "Content-Range" not in denied.headers
     assert b.get(cues+"w-unit-media-1").status_code==404 and b.get(media+"w-unit-media-1").status_code==404
     assert a.get(cues+"w-unit-media-2").status_code==404
     assert a.get(base+"/source-unit-captions/w-unit-media-1").status_code==404
     room=event(a,room,"continue")
     assert room["result"]=="media_viewed" and room["phase"]=="w-read-2"
     assert a.get(cues+"w-unit-media-1").status_code==404
+    stale=a.get(media+"w-unit-media-1",headers={"Range":"bytes=0-1"})
+    assert stale.status_code==404 and "Content-Range" not in stale.headers
     room=event(a,room,"continue");room=event(a,room,"picture",choice="choice-a")
     assert room["phase"]=="w-unit-media-2"
     assert a.get(cues+"w-unit-media-2").json()["cues"]==audio_review["cues"]
     original=object_path(owner,UUID(audio));media_bytes=original.read_bytes()
     original.write_bytes(media_bytes[:-1]+bytes([media_bytes[-1]^1]))
     assert a.get(cues+"w-unit-media-2").status_code==409
+    corrupt=a.get(media+"w-unit-media-2",headers={"Range":"bytes=0-1"})
+    assert corrupt.status_code==409 and "Content-Range" not in corrupt.headers
     room=event(a,room,"continue")
     assert room["phase"]=="w-workbook" and room["result"]=="media_unavailable"
     room=event(a,room,"workbook_attempt")

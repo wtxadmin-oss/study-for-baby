@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 
 from assets import inspect_material
 from family_media_analysis import AnalysisRequest, PreviewRequest, analyze, preview
+from verified_wav import verified_wav_response
 
 MAX_BYTES = 30 * 1024 * 1024
 MAX_ITEMS = 100
@@ -121,7 +122,7 @@ def install_classroom_media(app,database,cookie_name):
                     from unit_voice import verify_pcm
                     data=verify_pcm(path,mime,pin["transcript_snapshot"])
                     checked_media(owner["family_id"],{"id":UUID(pin["media_id"]),"size":pin["size"],"mime":mime},pin["sha256"])
-                    return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+                    return verified_wav_response(request,data)
                 return FileResponse(path,media_type=mime,content_disposition_type="inline",
                                     headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
             if source.get("transcript_windows"):
@@ -221,7 +222,7 @@ def install_classroom_media(app,database,cookie_name):
             path,digest=checked_media(owner["family_id"],row,source["media_sha"])
             data=exact_segment(path,row["mime"],source["transcript_track"]["index"],source["transcript_windows"][index])
             checked_media(owner["family_id"],row,digest)
-        return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+        return verified_wav_response(request,data)
 
     @app.get("/api/classrooms/{sid}/source-scene/{index}")
     def classroom_scene(sid:UUID,index:int,request:Request):

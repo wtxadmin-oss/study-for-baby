@@ -1,5 +1,6 @@
 """Actual offline reviewed original speech companion in paired original-unit classroom."""
 import os
+import ssl
 import sys
 import tempfile
 import threading
@@ -28,7 +29,16 @@ from test_private_reading import pdf_bytes
 
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
 schema="unit_voice_browser_"+uuid4().hex
-origin="http://127.0.0.1:18092"
+tls=os.getenv("SFB_UNIT_VOICE_TLS")=="1"
+origin=("https" if tls else "http")+"://127.0.0.1:18092"
+tls_args={}
+ssl_context=None
+if tls:
+    work=root.parent
+    cert,key=work/"tls-cert.pem",work/"tls-key.pem"
+    tls_args={"ssl_certfile":str(cert),"ssl_keyfile":str(key)}
+    ssl_context=ssl.create_default_context(cafile=str(cert))
+    os.environ["STUDY_SECURE_COOKIE"]="1"
 with psycopg.connect(dsn) as conn:
     conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
 server=thread=None
@@ -37,16 +47,18 @@ try:
         os.environ["STUDY_READING_STORAGE"]=tmp
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(Path(tmp)/"owned-media")
         db=PostgreSQL(dsn,schema);db.migrate()
-        server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18092,log_level="warning",access_log=False))
+        server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18092,log_level="warning",access_log=False,**tls_args))
         thread=threading.Thread(target=server.run,daemon=True);thread.start()
         for _ in range(100):
             try:
-                if urlopen(origin+"/api/health",timeout=1).status==200:break
+                if urlopen(origin+"/api/health",timeout=1,context=ssl_context).status==200:break
             except OSError:time.sleep(.1)
         else:raise RuntimeError("API failed to start.")
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=["--no-sandbox"])
-            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            # Loopback-only synthetic certificate; the health probe above
+            # independently validates its trust chain. No production override.
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,ignore_https_errors=tls)
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
             ctx.add_init_script("""(()=>{window.workbookSpeech=[];window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
                 Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(line){
@@ -57,10 +69,31 @@ try:
             page=ctx.new_page();page.set_default_timeout(15000)
             base=origin+"/api/family/library"
             def click(name):page.get_by_role("button",name=name,exact=True).click()
+            def probe_ranges(path,expected):
+                # Actual browser fetch (including local TLS if enabled), not
+                # the independent test client's response adapter.
+                for header,start,end in [("bytes=0-1",0,1),("bytes=44-63",44,63),("bytes=-16",len(expected)-16,len(expected)-1)]:
+                    result=page.evaluate("""async ([path,header])=>{
+                        const r=await fetch(path,{headers:{Range:header},cache:'no-store'});
+                        return {status:r.status,range:r.headers.get('content-range'),length:r.headers.get('content-length'),
+                            cache:r.headers.get('cache-control'),accept:r.headers.get('accept-ranges'),
+                            data:Array.from(new Uint8Array(await r.arrayBuffer()))};
+                    }""",[path,header])
+                    assert result["status"]==206 and result["range"]==f"bytes {start}-{end}/{len(expected)}"
+                    assert result["length"]==str(end-start+1) and result["accept"]=="bytes"
+                    assert "no-store" in result["cache"] and bytes(result["data"])==expected[start:end+1]
+                result=page.evaluate("""async ([path,size])=>{
+                    const r=await fetch(path,{headers:{Range:'bytes='+size+'-'},cache:'no-store'});
+                    return {status:r.status,range:r.headers.get('content-range'),length:(await r.arrayBuffer()).byteLength};
+                }""",[path,len(expected)])
+                assert result=={"status":416,"range":f"bytes */{len(expected)}","length":0}
             key=ctx.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
             page.goto(origin+"/?mode=family")
             page.get_by_label("家长凭证").fill(key);click("家长登录")
             expect(page.get_by_role("region",name="家庭教材架")).to_be_visible()
+            if tls:
+                cookie=next(c for c in ctx.cookies() if c["name"]=="sfb_guardian")
+                assert cookie["secure"] and cookie["httpOnly"]
             def upload_reader(title,lines):
                 response=ctx.request.post(base+"/readers",multipart={"title":title,"rights":"true",
                     "file":{"name":"synthetic.pdf","mimeType":"application/pdf","buffer":pdf_bytes(lines)}})
@@ -72,6 +105,14 @@ try:
             upload=ctx.request.post(base+"/media",multipart={"file":{"name":video.name,"mimeType":"video/webm","buffer":video.read_bytes()}})
             assert upload.status==201,upload.text()
             video_id=upload.json()["id"]
+            # Compare the pre-existing original-video FileResponse probe with
+            # the newly supported verified-WAV response below.
+            from hashlib import sha256
+            video_bytes=video.read_bytes()
+            video_probe=ctx.request.get(base+"/media/"+video_id+"/content?sha256="+sha256(video_bytes).hexdigest(),
+                                        headers={"Range":"bytes=0-1"})
+            assert video_probe.status==206 and video_probe.body()==video_bytes[:2]
+            assert video_probe.headers["content-range"]==f"bytes 0-1/{len(video_bytes)}"
             def role(reader,isbn):
                 return {"reader_id":reader["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
                     "first_page":1,"last_page":2,"printed_first_page":6,"coverage":"guardian_reviewed_full","confirm_reviewed":True}
@@ -141,7 +182,13 @@ try:
             form.get_by_text("Momo 原音转写陪学",exact=False).click()
             click("重新核对固定原音")
             expect(form.get_by_text("This is a ball. Listen carefully.",exact=True)).to_be_visible()
-            assert form.get_by_label("固定审核原音").count()==1
+            approved_audio=form.get_by_label("固定审核原音")
+            assert approved_audio.count()==1
+            approved_src=approved_audio.get_attribute("src")
+            page.wait_for_function("document.querySelector('audio[aria-label=\"固定审核原音\"]')?.readyState>=1")
+            approved_bytes=ctx.request.get(origin+approved_src).body()
+            assert approved_bytes.startswith(b"RIFF")
+            probe_ranges(approved_src,approved_bytes)
             go("原练习册")
             expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
             form.get_by_label("我核对了练习册实际题号、原文与提示。").check()
@@ -182,7 +229,8 @@ try:
             player=page.get_by_label("家庭原素材")
             assert player.evaluate("(el)=>el.tagName==='AUDIO' && Math.abs(el.duration-5)<.01")
             original=ctx.request.get(url+"/source-media?step_id=w-unit-media-1")
-            assert original.headers.get("content-type")=="audio/wav" and original.body().startswith(b"RIFF")
+            assert original.headers.get("content-type")=="audio/wav" and original.body()==approved_bytes
+            probe_ranges(url+"/source-media?step_id=w-unit-media-1",approved_bytes)
             card.locator("article").evaluate("(el)=>el.scrollIntoView({block:'start'})")
             page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-voice-390.png"))
             page.set_viewport_size({"width":320,"height":844})
@@ -193,8 +241,11 @@ try:
             click("定位选段原音")
             click("听 Momo 读转写")
             page.wait_for_function("workbookSpeech.includes('This is a ball. Listen carefully.')")
-            player.evaluate("(el)=>{el.playbackRate=8;return el.play()}")
-            page.wait_for_function("document.querySelector('audio[aria-label=\\\"家庭原素材\\\"]')?.ended",timeout=20000)
+            # Native seek and a real user tap on the existing audio play control.
+            player.evaluate("(el)=>{el.currentTime=2;el.playbackRate=4;}")
+            page.wait_for_function("Array.from(document.querySelectorAll('audio')).some(a=>a.getAttribute('aria-label')==='家庭原素材' && a.currentTime>=1.99)")
+            player.click(position={"x":25,"y":25})
+            page.wait_for_function("Array.from(document.querySelectorAll('audio')).some(a=>a.getAttribute('aria-label')==='家庭原素材' && a.ended)",timeout=20000)
             expect(next_media).to_be_enabled()
             next_media.click()
             expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
@@ -206,7 +257,7 @@ try:
             assert [e["result"] for e in ctx.request.get(url).json()["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","workbook_attempted"]
             assert ctx.request.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"][0]["unit_progress"]["media"]=={"total":1,"viewed":1,"unverified":0}
             browser.close()
-            print("PASS actual offline selected video audio track, guardian review and exact WAV, paired draft/reload, current verified cue retry, 390/320 inline Momo, non-scoring observation and original workbook.")
+            print(f"PASS actual offline selected video audio track, exact WAV 206/416 browser ranges (TLS={tls}), native user-gesture seek/play, guardian review and paired draft/reload, 390/320 inline Momo, non-scoring observation and original workbook.")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

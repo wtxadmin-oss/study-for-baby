@@ -6,7 +6,7 @@ reviewed cues and identical bounded PCM, never the receipt or recognition audit.
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import Depends, HTTPException, Response
+from fastapi import Depends, HTTPException, Request, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -15,6 +15,7 @@ from family_media import checked_media
 from family_transcript import (MAX_RECEIPT, MAX_ASR_SECONDS, ReviewedCueText,
                                configuration, read_receipt, exact_segment)
 from family_media_analysis import MAX_SECONDS
+from verified_wav import verified_wav_response
 
 Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 CueIndex = Annotated[int, Field(strict=True, ge=0, lt=MAX_CUES)]
@@ -154,11 +155,11 @@ def install_unit_voice(router,database,guardian):
         return {"revisions":result}
 
     @router.get("/library/media/{asset}/unit-voice/{ident}/audio")
-    def preview(asset:UUID,ident:UUID,digest:Digest,fid:UUID=Depends(guardian)):
+    def preview(asset:UUID,ident:UUID,digest:Digest,request:Request,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             row=owned(db,fid,asset)
             path,sha=checked_media(fid,row)
             snapshot=load_voice(db,fid,asset,sha,VoiceRef(id=ident,digest=digest))
             data=verify_pcm(path,row["mime"],snapshot)
             checked_media(fid,row,sha)
-        return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+        return verified_wav_response(request,data)

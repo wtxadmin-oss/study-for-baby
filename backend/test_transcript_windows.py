@@ -152,7 +152,14 @@ def test_real_multi_window_course(database,monkeypatch,tmp_path):
     for i,value in enumerate(raw):
         path=url+"/source-transcript-segment/"+str(i)
         response=a.get(path);assert response.status_code==200 and response.content==value
-        assert b.get(path).status_code==404
+        probe=a.get(path,headers={"Range":"bytes=0-1"})
+        assert probe.status_code==206 and probe.content==value[:2]
+        assert probe.headers["Content-Range"]==f"bytes 0-1/{len(value)}"
+        assert probe.headers["Accept-Ranges"]=="bytes" and "no-store" in probe.headers["Cache-Control"]
+        tail=a.get(path,headers={"Range":"bytes=-32"})
+        assert tail.status_code==206 and tail.content==value[-32:]
+        denied=b.get(path,headers={"Range":"bytes=0-1"})
+        assert denied.status_code==404 and "Content-Range" not in denied.headers
     assert a.get(url+"/source-transcript-segment/2").status_code==404
     def event(room,kind,choice=None):
         payload={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":kind}
