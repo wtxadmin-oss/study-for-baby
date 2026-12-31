@@ -5,6 +5,7 @@ import {UnitObjectPicker} from './unit-object-picker';
 import {WorkbookCandidatePicker} from './workbook-candidate-picker';
 import {ReadingCandidatePicker} from './reading-candidate-picker';
 import {unitReadingGoal} from './reading-candidates';
+import {UnitPrepPreview} from './unit-prep-preview';
 import {prepSteps,prepLabels,prepIssues,prepComplete,type PrepStep} from './paired-prep';
 import type {WorkbookRegion} from './api';
 import {prepareLocatorKey,readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
@@ -446,6 +447,10 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       <div><strong>配套练习册 · {workbook.last_page-workbook.first_page+1} 页</strong><small>{workbook.title} · PDF {workbook.first_page}–{workbook.last_page}</small></div>
     </div>
     <small>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 原题不自动评分。</small>
+    <UnitPrepPreview key={detail.id+detail.digest} manifestId={detail.id} digest={detail.digest} pupil={pupil} workbook={workbook}
+      unit={detail.manifest.unit_number} title={detail.manifest.unit_title} draftIdentity={String(draftRevision)+':'+signature}
+      objective={objective} checks={checks} exercises={exercises} disabled={editingBlocked||draftConflict||draftRevision===null}
+      onApply={next=>{setObjective(next.objective);setChecks(next.checks);setExercises(next.exercises);setReviewed(false);setSharing(false);}}/>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
     <button type="button" className="secondary" disabled={editingBlocked||!!objective.trim()} onClick={()=>{setObjective(unitReadingGoal(detail.manifest.unit_number,detail.manifest.unit_title));setReviewed(false);}}>填写通用带读目标（草稿，非出版社目标）</button>
     <details open={showAll||undefined}><summary>学生用书 AI 辅助备课（可选）</summary>

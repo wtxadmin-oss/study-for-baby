@@ -4,6 +4,12 @@ export type ReadingCandidatePage={page:number;printed_page:number|null;origin:'p
   status:'candidates'|'partial_candidates'|'manual_review'|'scan_unreviewed'|'text_limit'|'extraction_failed';candidates:ReadingCheck[]};
 export type ReadingCandidateReceipt={manifest_id:string;manifest_digest:string;source_sha256:string;first_page:number;last_page:number;requires_review:boolean;pages:ReadingCandidatePage[]};
 const normalized=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase();
+const short=(value:unknown):value is string=>typeof value==='string'&&!!value.trim()&&value.length<=160;
+export function readingReceiptMatches(value:ReadingCandidateReceipt,manifestId:string,digest:string,sha:string,first:number,last:number):boolean{
+  return !!value&&value.manifest_id===manifestId&&value.manifest_digest===digest&&value.source_sha256===sha&&value.first_page===first&&value.last_page===last&&value.requires_review===true&&
+    Array.isArray(value.pages)&&value.pages.length===last-first+1&&value.pages.every((p,i)=>!!p&&p.page===first+i&&Array.isArray(p.candidates)&&
+      p.candidates.every(c=>!!c&&c.page===p.page&&[c.question,c.correct,c.alternate,c.evidence].every(short)&&normalized(c.correct)!==normalized(c.alternate)));
+}
 export const readingQuestionKey=(c:{question:string})=>normalized(c.question);
 const pristine=(c:ReadingCheckDraft,first:number)=>c.page===first&&c.question===''&&c.correct===''&&c.alternate===''&&c.evidence==='';
 export const existingReadingChecks=(checks:ReadingCheckDraft[],first:number)=>checks.length===1&&pristine(checks[0],first)?[]:checks;

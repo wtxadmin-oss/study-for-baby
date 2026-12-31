@@ -879,6 +879,15 @@ def install_private_reading(router,database,guardian):
         (pupil,data),_=fixed_pair_candidates(manifest_id,manifest_digest,fid)
         return fixed_candidate_pages(manifest_id,manifest_digest,fid,pupil,data,collect_candidates)
 
+    @router.get("/library/unit-sources/{manifest_id}/local-prep-preview")
+    def local_prep_preview(manifest_id:UUID,manifest_digest:str,fid:UUID=Depends(guardian)):
+        from reading_candidates import collect_candidates as collect_reading
+        from workbook_candidates import collect_candidates as collect_workbook
+        (pupil,pupil_data),(workbook,workbook_data)=fixed_pair_candidates(manifest_id,manifest_digest,fid)
+        return {"manifest_id":str(manifest_id),"manifest_digest":manifest_digest,"requires_review":True,
+                "reading":fixed_candidate_pages(manifest_id,manifest_digest,fid,pupil,pupil_data,collect_reading),
+                "workbook":fixed_candidate_pages(manifest_id,manifest_digest,fid,workbook,workbook_data,collect_workbook)}
+
     @router.post("/library/unit-sources/{manifest_id}/suggestions")
     def paired_suggestions(manifest_id:UUID,body:PairedSuggestionRequest,request:Request,fid:UUID=Depends(guardian)):
         from family_unit_sources import _digest

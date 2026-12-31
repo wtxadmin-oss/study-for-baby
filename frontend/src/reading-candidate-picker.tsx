@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {familyRequest} from './family-api';
 import type {ReadingCheckDraft} from './reader-checks';
-import {type ReadingCandidateReceipt,addReadingCandidates,eligibleReadingCandidates,existingReadingChecks,readingCandidates,readingQuestionKey} from './reading-candidates';
+import {type ReadingCandidateReceipt,addReadingCandidates,eligibleReadingCandidates,existingReadingChecks,readingCandidates,readingQuestionKey,readingReceiptMatches} from './reading-candidates';
 
 const reasons={candidates:'仅为明确原文事实的 Momo 补充理解题，不代表覆盖整页。',
   partial_candidates:'存在重复、冲突或超出上限的内容，仍需手动核对。',manual_review:'未发现足够明确的支持事实，请按原页手动备课。',
@@ -17,9 +17,7 @@ export function ReadingCandidatePicker({manifestId,digest,sha,readerId,first,las
     setLoading(true);setResult(null);setSelected(new Set());setNotice('');
     try{
       const value=await familyRequest<ReadingCandidateReceipt>('family/library/unit-sources/'+manifestId+'/understanding-candidates?manifest_digest='+digest);
-      if(value.manifest_id!==manifestId||value.manifest_digest!==digest||value.source_sha256!==sha||value.first_page!==first||
-        value.last_page!==last||value.requires_review!==true||!Array.isArray(value.pages)||value.pages.length!==last-first+1||
-        value.pages.some((p,i)=>p.page!==first+i||!Array.isArray(p.candidates)||p.candidates.some(c=>c.page!==p.page)))throw new Error('409');
+      if(!readingReceiptMatches(value,manifestId,digest,sha,first,last))throw new Error('409');
       setResult(value);setNotice('已检查固定学生用书范围。选项和答案均须对照原页核对。');
     }catch{setNotice('未能读取固定原书候选，现有草稿没有修改。');}
     finally{setLoading(false);}

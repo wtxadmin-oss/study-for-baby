@@ -5,6 +5,13 @@ export type CandidatePage={page:number;printed_page:number|null;status:'candidat
 export type WorkbookCandidateReceipt={manifest_id:string;manifest_digest:string;source_sha256:string;first_page:number;last_page:number;requires_review:boolean;pages:CandidatePage[]};
 export type Candidate=PromptCandidate&{page:number;printed_page:number|null};
 const normalized=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase();
+export function workbookReceiptMatches(value:WorkbookCandidateReceipt,manifestId:string,digest:string,sha:string,first:number,last:number):boolean{
+  return !!value&&value.manifest_id===manifestId&&value.manifest_digest===digest&&value.source_sha256===sha&&value.first_page===first&&value.last_page===last&&value.requires_review===true&&
+    Array.isArray(value.pages)&&value.pages.length===last-first+1&&value.pages.every((p,i)=>!!p&&p.page===first+i&&Array.isArray(p.candidates)&&
+      p.candidates.every((c,j)=>!!c&&typeof c.label==='string'&&!!c.label.trim()&&c.label.length<=160&&Number.isInteger(c.position)&&c.position>=0&&
+        (j===0||p.candidates[j-1].position<c.position)&&typeof c.audio_may_be_required==='boolean'&&
+        (c.track_locator_suggestion===undefined||c.audio_may_be_required&&typeof c.track_locator_suggestion==='string'&&/^[0-9]{1,2}\.[0-9]{1,2}$/.test(c.track_locator_suggestion)&&c.label.includes(c.track_locator_suggestion))));
+}
 export const candidateKey=(c:{page:number;label:string})=>c.page+':'+normalized(c.label);
 const untouched=(exercise:Exercise,first:number)=>exercise.page===first&&exercise.printed_page===null&&exercise.label===''&&exercise.hint===''&&!exercise.audio&&!exercise.scan_region&&!exercise.confirm_reviewed;
 export const existingExercises=(exercises:Exercise[],first:number)=>exercises.length===1&&untouched(exercises[0],first)?[]:exercises;

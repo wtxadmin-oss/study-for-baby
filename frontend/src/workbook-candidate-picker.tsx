@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {familyRequest} from './family-api';
 import type {Exercise} from './paired-draft';
-import {type WorkbookCandidateReceipt,addCandidates,candidateKey,eligibleCandidates,existingExercises,flattenCandidates} from './workbook-candidates';
+import {type WorkbookCandidateReceipt,addCandidates,candidateKey,eligibleCandidates,existingExercises,flattenCandidates,workbookReceiptMatches} from './workbook-candidates';
 
 const reasons={manual_review:'未发现可可靠定位的独立编号指令，请看原页。',scan_region_required:'已校对扫描文字；仍需在原图圈选题目，不推断布局。',
   scan_unreviewed:'扫描页须先校对原文并圈选题目。',text_limit:'原页文字超过可核验范围。',extraction_failed:'文字提取失败，请查看原页。',
@@ -15,9 +15,7 @@ export function WorkbookCandidatePicker({manifestId,digest,sha,readerId,first,la
     if(loading)return;setLoading(true);setNotice('');setResult(null);setSelected(new Set());
     try{
       const value=await familyRequest<WorkbookCandidateReceipt>('family/library/unit-sources/'+manifestId+'/workbook-candidates?manifest_digest='+digest);
-      if(value.manifest_id!==manifestId||value.manifest_digest!==digest||value.source_sha256!==sha||
-        value.first_page!==first||value.last_page!==last||value.requires_review!==true||
-        !Array.isArray(value.pages)||value.pages.length!==last-first+1||value.pages.some((p,i)=>p.page!==first+i||!Array.isArray(p.candidates)))throw new Error('409');
+      if(!workbookReceiptMatches(value,manifestId,digest,sha,first,last))throw new Error('409');
       setResult(value);
       setNotice('已检查固定练习册范围。请选择需要加入的原题候选。');
     }catch{setNotice('未能读取固定原题候选，当前草稿未修改。');}
