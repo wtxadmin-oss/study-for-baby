@@ -669,13 +669,20 @@ class PostgreSQL:
             return published
 
 
-    def release_review(self,review_id,channel):
+    def release_review(self,review_id,channel,*,staff_id=None,staff_token=None):
         from curriculum import Draft
+        import staff_identity
 
         with self.transaction() as db:
+            if staff_id is not None:
+                staff_identity.require_locked(db,"reviewer",staff_token,staff_id)
             review=db.execute("SELECT * FROM course_reviews WHERE id=%s FOR UPDATE",(review_id,)).fetchone()
             if not review or review["status"]!="approved":
                 raise HTTPException(409,"An approved review is required.")
+            attributed=review["submitted_by_staff_id"] is not None and review["decided_by_staff_id"] is not None
+            if ((staff_id is not None and (not attributed or staff_id==review["submitted_by_staff_id"]))
+                    or (staff_id is None and (review["submitted_by_staff_id"] is not None or review["decided_by_staff_id"] is not None))):
+                raise HTTPException(409,"Use an independently attributed review in the matching staff mode.")
             prior=db.execute("SELECT version,channel FROM course_review_releases WHERE review_id=%s",(review_id,)).fetchall()
             channels={row["channel"]:row["version"] for row in prior}
             course_id=review["course_id"]
@@ -694,6 +701,6 @@ class PostgreSQL:
             if review["preparation_id"]:
                 db.execute("UPDATE course_versions SET knowledge_preparation_id=%s WHERE course_id=%s AND version=%s",
                            (review["preparation_id"],course_id,version))
-            db.execute("INSERT INTO course_review_releases(review_id,channel,course_id,version) VALUES (%s,%s,%s,%s)",
-                       (review_id,channel,course_id,version))
+            db.execute("INSERT INTO course_review_releases(review_id,channel,course_id,version,released_by_staff_id) VALUES (%s,%s,%s,%s,%s)",
+                       (review_id,channel,course_id,version,staff_id))
             return {"course_id":course_id,"version":version,"channel":channel}

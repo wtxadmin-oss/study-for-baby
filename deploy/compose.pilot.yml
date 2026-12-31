@@ -34,6 +34,7 @@ services:
       STUDY_REVIEWER_KEY: ${STUDY_REVIEWER_KEY:?Set a random separate pilot reviewer secret}
       STUDY_PILOT_MODE: '1'
       STUDY_REQUIRE_REVIEW: '1'
+      STUDY_PILOT_NAMED_STAFF: ${STUDY_PILOT_NAMED_STAFF:-0} # explicit independent per-person credentials
       STUDY_SECURE_COOKIE: '1'
       STUDY_WEB_ROOT: /web
       STUDY_KNOWLEDGE_STORAGE: /data/objects

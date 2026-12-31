@@ -8,6 +8,7 @@ from knowledge_web import web_available
 from media_runtime import provider
 import private_speech
 import local_classroom_speech
+import staff_identity
 
 
 def install_admin_status(app,database,require_editor,pilot=False):
@@ -24,12 +25,14 @@ def install_admin_status(app,database,require_editor,pilot=False):
                 (SELECT count(*) FROM families) AS families,
                 (SELECT count(*) FROM course_reviews WHERE status='pending') AS pending_reviews
                 """).fetchone()
+            reviewer_configured=(bool(db.execute("SELECT 1 FROM staff_accounts WHERE role='reviewer' AND revoked_at IS NULL LIMIT 1").fetchone())
+                if staff_identity.enabled() else len(os.getenv("STUDY_REVIEWER_KEY",""))>=24)
         return {"counts":counts,
                 "providers":{"draft":ai_draft.available(),"web":web_available(),
                               "speech":bool(provider("speech")) and not private_speech.requested(),
                              "local_speech":bool(local_classroom_speech.configured()),
                              "private_speech":private_speech.enabled_for(request),"vision":bool(provider("vision"))},
                 "policy":{"pilot":pilot,"review_required":os.getenv("STUDY_REQUIRE_REVIEW")=="1",
-                          "reviewer_configured":len(os.getenv("STUDY_REVIEWER_KEY",""))>=24},
+                          "reviewer_configured":reviewer_configured},
                 "storage":{"records":"PostgreSQL","documents":"Personal filesystem",
                            "materials":"Hash-addressed personal filesystem"}}

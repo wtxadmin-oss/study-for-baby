@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 import ai_draft
+import staff_identity as staff
 from curriculum import Draft, validate_course_template
 from domain import Attempt, Publish
 from store import COURSE_ID, PostgreSQL
@@ -80,6 +81,9 @@ def create_app(store=None):
     database = store if store is not None else PostgreSQL()
     pilot = os.getenv("STUDY_PILOT_MODE") == "1"
     origin = os.getenv("STUDY_PUBLIC_ORIGIN", "")
+    named=staff.enabled()
+    if named and (not pilot or os.getenv("STUDY_REQUIRE_REVIEW")!="1"):
+        raise RuntimeError("Named staff require an HTTPS pilot with independent review enabled.")
     if pilot:
         parsed = urlsplit(origin)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
@@ -119,6 +123,14 @@ def create_app(store=None):
         expected = os.getenv("STUDY_EDITOR_KEY", "")
         if len(expected) < 24:
             raise HTTPException(503, "Studio is disabled until an editor key is configured.")
+        if named:
+            staff.require_https(request,origin)
+            token=request.cookies.get(staff.EDITOR_COOKIE)
+            actor=staff.session(database,"editor",token)
+            if not actor:
+                raise HTTPException(401,"Sign in with an individual editor credential.")
+            request.state.staff_actor=actor
+            return staff.preview_key(expected,actor["id"])
         cookie = STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE
         token = request.cookies.get(cookie)
         # The local loopback interface supports a persistent teacher session too.
@@ -169,6 +181,10 @@ def create_app(store=None):
 
     @app.get("/api/studio/session")
     def studio_session(request: Request):
+        if named:
+            staff.require_https(request,origin)
+            actor=staff.session(database,"editor",request.cookies.get(staff.EDITOR_COOKIE))
+            return {"pilot":pilot,"named_staff":True,"authenticated":bool(actor),**({"actor":actor} if actor else {})}
         return {"pilot": pilot, "authenticated": database.studio_authorized(
                 request.cookies.get(STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE))}
 
@@ -180,6 +196,11 @@ def create_app(store=None):
         allowed_origin=origin if pilot else f"{request.url.scheme}://{request.url.netloc}"
         if request.headers.get("Origin") not in (None,allowed_origin):
             raise HTTPException(403,"Use the same-origin Studio session.")
+        if named:
+            staff.require_https(request,origin)
+            actor,token=staff.login(database,"editor",body.key)
+            staff.set_cookie(response,"editor",token)
+            return {"authenticated":True,"actor":actor}
         if not hmac.compare_digest(body.key.encode(), expected.encode()):
             raise HTTPException(401, "Invalid editor key.")
         token = secrets.token_urlsafe(32)
@@ -190,6 +211,11 @@ def create_app(store=None):
 
     @app.delete("/api/studio/login")
     def studio_logout(request: Request, response: Response):
+        if named:
+            staff.require_https(request,origin)
+            staff.logout(database,"editor",request.cookies.get(staff.EDITOR_COOKIE))
+            staff.clear_cookie(response,"editor")
+            return {"authenticated":False}
         cookie=STUDIO_COOKIE if pilot else LOCAL_STUDIO_COOKIE
         allowed_origin=origin if pilot else f"{request.url.scheme}://{request.url.netloc}"
         if request.cookies.get(cookie) and request.headers.get("Origin")!=allowed_origin:
@@ -240,7 +266,7 @@ def create_app(store=None):
 
     @app.post("/api/studio/releases/{course_id}/republish", dependencies=[Depends(require_editor)])
     def republish(course_id: CourseID, body: RepublishRelease):
-        if os.getenv("STUDY_REQUIRE_REVIEW")=="1":
+        if named or os.getenv("STUDY_REQUIRE_REVIEW")=="1":
             raise HTTPException(409,"Submit the rehearsed draft for independent review.")
         return database.republish(course_id, body.expected_version, body.source_version)
 
@@ -250,7 +276,7 @@ def create_app(store=None):
 
     @app.post("/api/studio/course/publish", dependencies=[Depends(require_editor)])
     def publish(body: Publish):
-        if os.getenv("STUDY_REQUIRE_REVIEW")=="1":
+        if named or os.getenv("STUDY_REQUIRE_REVIEW")=="1":
             raise HTTPException(409,"Submit the rehearsed draft for independent review.")
         return database.publish(body.expected_version, body.prompt, body.flow)
 
@@ -271,7 +297,7 @@ def create_app(store=None):
 
     @app.post("/api/studio/publish")
     def publish_snapshot(body: PublishSnapshot, key: str = Depends(require_editor)):
-        if os.getenv("STUDY_REQUIRE_REVIEW")=="1":
+        if named or os.getenv("STUDY_REQUIRE_REVIEW")=="1":
             raise HTTPException(409,"Submit the rehearsed draft for independent review.")
         snapshot = read_receipt(key, body.preview_token)
         return database.publish_snapshot(snapshot.course_id, snapshot.expected_version, snapshot.draft, snapshot.preparation_id)
@@ -288,7 +314,7 @@ def create_app(store=None):
     from family_media import install_classroom_media
     install_classroom_media(app,database,cookie_name)
     from review_routes import install_reviews
-    install_reviews(app,database,require_editor)
+    install_reviews(app,database,require_editor,named=named,origin=origin)
     from assets import install_assets
     install_assets(app,database,require_editor,cookie_name)
     from media_runtime import install_media

@@ -6,7 +6,10 @@ type Stage='test'|'gray'|'formal';
 type Decision='approved'|'rejected';
 type Review={id:string;course_id:string;base_version:number;draft:Draft;status:'pending'|Decision;
   review_note?:string;preparation_id?:string|null;created_at?:string;course_paused:boolean;
-  rehearsal:{stage:string;result:string}[];releases:{channel:Stage;version:number}[]};
+  submitted_by_staff_id?:string|null;decided_by_staff_id?:string|null;
+  submitted_by_alias?:string|null;decided_by_alias?:string|null;
+  rehearsal:{stage:string;result:string}[];releases:{channel:Stage;version:number;released_by_alias?:string}[]};
+type ReviewerSession={named_staff:boolean;authenticated:boolean;actor?:{id:string;alias:string;role:'reviewer'}};
 const stages:Stage[]=['test','gray','formal'];
 const stageName={test:'测试',gray:'灰度',formal:'正式'};
 const stageHelp={test:'内部验课',gray:'小范围试用',formal:'用于正式课堂'};
@@ -83,7 +86,7 @@ function Stepper({row,action}:{row:Review;action?:(stage:Stage,unlocked:boolean,
         <span className="desk-step-index">{index+2}</span>
         <div><strong>{stageName[stage]}发布</strong><small>
           {version!==undefined?'V'+version:unlocked?'可发布':stageHelp[stage]+' · 等待前序'}
-        </small>{action?.(stage,unlocked,version)}</div>
+        </small>{version!==undefined&&<small>发布人：{row.releases.find(r=>r.channel===stage)?.released_by_alias??'旧记录 · 未记录个人账号'}</small>}{action?.(stage,unlocked,version)}</div>
       </li>;
     })}
   </ol>;
@@ -142,6 +145,8 @@ function ReviewCard({row,children}:{row:Review;children:ReactNode}) {
       <div><h2>{row.draft.title}</h2><p className="desk-muted">{row.course_id} · {row.base_version?'基础 V'+row.base_version:'新课程'}</p></div>
       <span className="desk-badge" data-status={row.status}>{decisionName[row.status]}</span>
     </div>
+    <p className="desk-muted">送审人：{row.submitted_by_alias??'旧记录 · 未记录个人账号'}
+      {row.status!=='pending'&&<> · 审核人：{row.decided_by_alias??'旧记录 · 未记录个人账号'}</>}</p>
     <LessonDetails row={row}/>
     {row.review_note&&<div className="desk-note"><strong>审核意见</strong><p>{row.review_note}</p></div>}
     {children}
@@ -208,12 +213,14 @@ export function TeacherReviewList({editorKey}:{editorKey:string}){
   </section>;
 }
 
-function ReviewerCase({row,busy,onDecide,onRelease}:{
-  row:Review;busy:boolean;onDecide:(row:Review,status:Decision,note:string)=>void;onRelease:(row:Review,stage:Stage)=>void;
+function ReviewerCase({row,busy,named,onDecide,onRelease}:{
+  row:Review;busy:boolean;named:boolean;onDecide:(row:Review,status:Decision,note:string)=>void;onRelease:(row:Review,stage:Stage)=>void;
 }) {
   const [note,setNote]=useState('');
+  const compatible=named?Boolean(row.submitted_by_staff_id&&(row.status==='pending'||row.decided_by_staff_id)):!row.submitted_by_staff_id&&!row.decided_by_staff_id;
   return <ReviewCard row={row}>
-    {row.status==='pending'&&<div className="desk-review-decision">
+    {!compatible&&<p className="desk-muted">{named?'此旧审核记录缺少个人归属；需要重新送审，已发布版本不受影响。':'此记录属于独立账号模式；切换回该模式后再处理。'}</p>}
+    {compatible&&row.status==='pending'&&<div className="desk-review-decision">
       <label>审核说明<textarea value={note} maxLength={500} rows={3}
         placeholder="记录通过原因，或具体指出要修改的步骤。" onChange={e=>setNote(e.target.value)} disabled={busy}/></label>
       <div className="actions">
@@ -221,7 +228,7 @@ function ReviewerCase({row,busy,onDecide,onRelease}:{
         <button className="secondary desk-danger" disabled={busy||!note.trim()} onClick={()=>onDecide(row,'rejected',note.trim())}>驳回</button>
       </div>
     </div>}
-    <Stepper row={row} action={(channel,unlocked,version)=>row.status==='approved'&&version===undefined&&
+    <Stepper row={row} action={(channel,unlocked,version)=>compatible&&row.status==='approved'&&version===undefined&&
       <button disabled={busy||!unlocked} onClick={()=>onRelease(row,channel)}>发布{stageName[channel]}版</button>}/>
   </ReviewCard>;
 }
@@ -230,39 +237,76 @@ export function ReviewDesk({embedded=false}:{embedded?:boolean}={}){
   const [key,setKey]=useState(''),[rows,setRows]=useState<Review[]|null>(null);
   const [status,setStatus]=useState(''),[busy,setBusy]=useState(false);
   const [filter,setFilter]=useState<ReviewFilter>('all');
-  async function load(){setRows((await request<{reviews:Review[]}>('/api/reviewer/reviews',key.trim(),true)).reviews);}
+  const [named,setNamed]=useState<boolean|null>(null),[alias,setAlias]=useState('');
+  useEffect(()=>{
+    let live=true;
+    async function restore(){
+      try{
+        const info=await request<ReviewerSession>('/api/reviewer/session','');
+        if(!live)return;
+        setNamed(info.named_staff);
+        if(info.named_staff&&info.authenticated&&info.actor){
+          const current=await request<{reviews:Review[]}>('/api/reviewer/reviews','');
+          if(live){setRows(current.reviews);setAlias(info.actor.alias);}
+        }
+      }catch{if(live){setStatus('无法读取审核会话，请刷新后重试。');}}
+    }
+    void restore();return()=>{live=false;};
+  },[]);
+  const authKey=()=>named?'':key.trim();
+  async function load(){setRows((await request<{reviews:Review[]}>('/api/reviewer/reviews',authKey(),true)).reviews);}
   async function run(fn:()=>Promise<void>){
     if(busy)return;
     setBusy(true);setStatus('');
-    try{await fn();}catch(e){setStatus(explain(e));}finally{setBusy(false);}
+    try{await fn();}catch(e){
+      if(e instanceof Error&&e.message==='401'){setKey('');setRows(null);setAlias('');}
+      setStatus(explain(e));
+    }finally{setBusy(false);}
   }
   function signIn(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(key.trim())void run(load);
+    if(!key.trim()||named===null)return;
+    void run(async()=>{
+      if(named){
+        const login=await request<{authenticated:boolean;actor:NonNullable<ReviewerSession['actor']>}>('/api/reviewer/login','',true,{key:key.trim()});
+        setKey('');setAlias(login.actor.alias);
+      }
+      await load();
+    });
+  }
+  function lock(){
+    void run(async()=>{
+      if(named){
+        const result=await fetch('/api/reviewer/login',{method:'DELETE',cache:'no-store'});
+        if(!result.ok)throw new Error(String(result.status));
+      }
+      setKey('');setRows(null);setAlias('');
+    });
   }
   function decide(row:Review,decision:Decision,note:string){
     void run(async()=>{
-      await request(reviewPath('/api/reviewer/reviews',row.id,'decision'),key.trim(),true,{status:decision,note});
+      await request(reviewPath('/api/reviewer/reviews',row.id,'decision'),authKey(),true,{status:decision,note});
       await load();setStatus('审核意见已记录。');
     });
   }
   function release(row:Review,channel:Stage){
     if(!window.confirm('确认发布为'+stageName[channel]+'版本？'+(channel==='formal'?' 发布不会解除已暂停的开课状态。':'')))return;
     void run(async()=>{
-      await request(reviewPath('/api/reviewer/reviews',row.id,'release'),key.trim(),true,{channel});
+      await request(reviewPath('/api/reviewer/reviews',row.id,'release'),authKey(),true,{channel});
       await load();setStatus(stageName[channel]+'版本已发布。'+(channel==='formal'?' 原暂停状态保持不变。':''));
     });
   }
   const content=<section className="desk-panel" aria-label="独立审核发布台">
     <div className="desk-page-heading">
       <div><p className="desk-eyebrow">独立审核</p><h1>独立审核发布台</h1>
-      <p className="desk-muted">核对课程步骤、正确答案及演练记录，再决定是否进入发布流程。</p></div>
-      {rows&&<button className="secondary" disabled={busy} onClick={()=>{setKey('');setRows(null);setStatus('');}}>锁定审核台</button>}
+      <p className="desk-muted">核对课程步骤、正确答案及演练记录，再决定是否进入发布流程。</p>
+      {rows&&named&&<p className="desk-muted">当前审核员：{alias}</p>}</div>
+      {rows&&<button className="secondary" disabled={busy} onClick={lock}>锁定审核台</button>}
     </div>
-    {!rows?<form className="desk-surface desk-auth-form" onSubmit={signIn}>
-      <label>审核员密钥<input type="password" autoComplete="current-password" value={key} disabled={busy}
+    {named===null?<p role="status">正在检查审核会话…</p>:!rows?<form className="desk-surface desk-auth-form" onSubmit={signIn}>
+      <label>{named?'审核员凭证':'审核员密钥'}<input type="password" autoComplete="current-password" value={key} disabled={busy}
         onChange={e=>setKey(e.target.value)}/></label>
-      <small>审核员使用独立密钥，不需要先登录教研工作台。</small>
+      <small>{named?'使用管理员分配的个人审核凭证。教研凭证不能用于审核或发布。':'审核员使用独立密钥，不需要先登录教研工作台。'}</small>
       <button disabled={!key.trim()||busy}>读取审核任务</button>
     </form>:<div className="desk-toolbar">
       <Filters rows={rows} value={filter} onChange={setFilter}/>
@@ -271,7 +315,7 @@ export function ReviewDesk({embedded=false}:{embedded?:boolean}={}){
     {status&&<p role="status" className="desk-notice">{status}</p>}
     {rows&&!filtered(rows,filter).length&&<p className="desk-empty">{rows.length?'没有符合当前筛选的记录。':'当前没有审核任务。'}</p>}
     <div className="desk-review-list">{filtered(rows??[],filter).map(row=><ReviewerCase key={row.id}
-      row={row} busy={busy} onDecide={decide} onRelease={release}/>)}</div>
+      row={row} busy={busy} named={named===true} onDecide={decide} onRelease={release}/>)}</div>
   </section>;
   return embedded?content:<main className="desk-standalone">
     <header><span>STUDY FOR BABY</span><a href="?mode=studio">教研工作台</a></header>{content}

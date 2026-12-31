@@ -52,7 +52,7 @@ export const rehearseCourse = (key: string, preview_token: string, history: Atte
 export const publishCourse = (key: string, preview_token: string) =>
   request<Course>('/api/studio/publish', post({preview_token},key));
 
-export type StudioSession = {pilot: boolean; authenticated: boolean};
+export type StudioSession = {pilot: boolean; authenticated: boolean; named_staff?:boolean; actor?:{id:string;alias:string;role:"editor"}};
 export type Invitation = {token: string; expires_at: string; version:number};
 export type ClassroomReport = {
   id: string; course_id: string; course_version: number; stage: Phase;

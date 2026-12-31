@@ -189,6 +189,35 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
 
     db = PostgreSQL(source_dsn)
     db.migrate()
+    # Named staff provenance is real review history, not an asset manifest
+    # hint or a field that may be silently replaced during restore.
+    import staff_identity as staff
+    from curriculum import colors_draft
+    named_editor=staff.issue(db,"editor","Synthetic recovery author")
+    named_reviewer=staff.issue(db,"reviewer","Synthetic recovery reviewer")
+    with monkeypatch.context() as named:
+        for key,value in {"STUDY_PILOT_MODE":"1","STUDY_PUBLIC_ORIGIN":"https://recovery-staff.test",
+            "STUDY_REQUIRE_REVIEW":"1","STUDY_PILOT_NAMED_STAFF":"1"}.items():
+            named.setenv(key,value)
+        origin="https://recovery-staff.test"
+        with TestClient(create_app(db),base_url=origin,headers={"Origin":origin}) as t, TestClient(create_app(db),base_url=origin,headers={"Origin":origin}) as r:
+            assert t.post("/api/studio/login",json={"key":named_editor["credential"]}).is_success
+            assert r.post("/api/reviewer/login",json={"key":named_reviewer["credential"]}).is_success
+            preview=t.post("/api/studio/preview",json={"course_id":"qa-recovery-staff","expected_version":0,
+                "draft":colors_draft().model_dump(mode="json")})
+            assert preview.is_success
+            history=[{"event_id":str(uuid4()),"activity_id":a,"kind":k,**choice}
+                for a,k,choice in [("demo","continue",{}),("picture","picture",{"choice":"red"}),("transfer","transfer",{"choice":"red"})]]
+            review=t.post("/api/studio/reviews",json={"preview_token":preview.json()["preview_token"],"history":history})
+            assert review.is_success
+            staff_review=review.json()["id"]
+            path="/api/reviewer/reviews/"+staff_review
+            assert r.post(path+"/decision",json={"status":"approved","note":"Synthetic recovery decision"}).is_success
+            assert r.post(path+"/release",json={"channel":"test"}).is_success
+            revoked_token=r.cookies.get(staff.REVIEWER_COOKIE)
+            assert staff.revoke(db,named_reviewer["id"])
+            assert r.get("/api/reviewer/reviews").status_code==401
+            assert t.delete("/api/studio/login").is_success
     def guardian(database):
         c = TestClient(create_app(database))
         request = c.post("/api/studio/families", headers={"X-Editor-Key": os.environ["STUDY_EDITOR_KEY"]})
@@ -814,6 +843,15 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         con.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target_db)))
         con.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_db)))
     assert restore(bundle, dest, target_pg, quiesced=True) == manifest
+    restored_db=PostgreSQL(target_dsn)
+    assert staff.session(restored_db,"reviewer",revoked_token) is None
+    with restored_db.transaction() as conn:
+        account=conn.execute("SELECT credential_hash,revoked_at FROM staff_accounts WHERE id=%s",(named_reviewer["id"],)).fetchone()
+        assert account["credential_hash"]==staff.token_hash(named_reviewer["credential"]) and account["revoked_at"]
+        record=conn.execute("SELECT submitted_by_staff_id,decided_by_staff_id,review_note FROM course_reviews WHERE id=%s",(staff_review,)).fetchone()
+        assert record=={"submitted_by_staff_id":named_editor["id"],"decided_by_staff_id":named_reviewer["id"],"review_note":"Synthetic recovery decision"}
+        released=conn.execute("SELECT released_by_staff_id FROM course_review_releases WHERE review_id=%s AND channel='test'",(staff_review,)).fetchone()
+        assert released["released_by_staff_id"]==named_reviewer["id"]
     configure_storage(dest)
     # The source directory stays untouched; remove its availability from the
     # app by switching every storage-root env to restored copies.

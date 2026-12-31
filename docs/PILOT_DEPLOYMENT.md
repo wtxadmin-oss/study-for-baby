@@ -88,3 +88,22 @@
 仅在上述私有 HTTPS ASR 已正确配置且当前档案额外勾选「允许私有试点服务器语音选择题确认」时显示。与现有本机选择题及试点未计分录音授权互不继承；关闭服务后仍能撤回旧授权。家长的路径限定 Cookie 签发独立 `/api/family/classrooms/{sid}/private-choice-speech-ticket`，课堂 Cookie 消费 `/api/classrooms/{sid}/media/choice-speech` 的单次票据。旧未计分票据无效；当前活动、授权版本、家长会话和精确来源必须仍有效。撤回再重新授权不会让旧转写恢复。浏览器明确提示目的地，不默默改变为本机或外部语音；只有儿童确认可见选项才按原事件计分。
 
 使用同一独立 TLS 回归脚本 `tests/pilot_private_speech_browser.py`，在既有隔离配置上额外设置 `SFB_PILOT_CHOICE_SPEECH=1`、`SFB_MOMO_REQUEST_WAV` 指向合成 PCM 48kHz 单声道英文 “The book is on the table.”（补静音到约 5 秒），默认实际 Chromium WebM/Opus。验证授权隔离、TLS/WSS、识别后核对及确认、取消、重放拒绝、撤回和普通点选；不使用真实孩子或商业教材、不调用收费服务。实际 iPhone/Safari、服务器容器与正式外部域名仍需分别验收。
+
+### 独立教研员 / 审核员账号（迁移 037，默认关闭）
+
+仅用于已配置 HTTPS、独立 PostgreSQL 和强制审核的受邀试点。环境变量 `STUDY_PILOT_NAMED_STAFF=1` 开启；同时必须 `STUDY_PILOT_MODE=1`、`STUDY_REQUIRE_REVIEW=1`。现有共享教研/审核密钥和旧共享 Cookie 不再是登录凭证；保留高熵随机 `STUDY_EDITOR_KEY` 作为服务端预览签名根密钥，不发送给员工。Compose 仍要求既有随机配置密钥，但命名账号模式不使用共享审核密钥认证。默认保持旧本机和试点行为，不自动切换正在使用的部署。
+
+**独立试点服务的可信运维终端**配置明确的 `STUDY_DATABASE_URL` 后先执行迁移，再分别创建教研员和审核员：
+
+```bash
+cd backend
+python migrate.py
+python manage_staff.py --confirm-independent-pilot issue editor "Teacher A"
+python manage_staff.py --confirm-independent-pilot issue reviewer "Reviewer B"
+python manage_staff.py --confirm-independent-pilot list
+python manage_staff.py --confirm-independent-pilot revoke <staff-uuid>
+```
+
+容器中在 app 的 `/app` 目录使用相同 Python 命令，不需要到公司或真实 E 盘数据库执行。命令必须有独立 DSN、三项模式配置及明确确认；issue 会生成随机个人凭证，仅首次在可信终端返回，数据库只保存哈希。请运维人员通过安全私有渠道分别交付；不要写入 Git、命令参数、网页、公共日志或截图。list 只返回别名、角色、ID、创建和撤回状态；revoke 使该账号所有已登录会话失效，若需替换凭证创建独立新别名。账号不是实名认证、不支持自行注册；先创建独立运维人员管理的至少一个教研和审核账号，再开启试点入口。教研工作台 `?mode=studio` 登录独立教研凭证，审核台 `?mode=review` 登录独立审核凭证。教研只能送审，不能直接发布；审核只能处理已归属个人账号的送审记录。审核前置、发布顺序和原课堂版本锁保持原规则。旧共享审核记录不自动附会到任何人员，若需继续发布需重新演练送审。旧版回滚通过更新前完整备份，不将新版数据交给旧程序冒充已兼容。备份含凭证哈希和审核归属，属于敏感数据。恢复较早备份可能恢复旧账号状态或有效会话；重新开放前必须清理恢复库的 staff_sessions（以及旧模式 studio_sessions），复核并重新应用备份后发生的撤回记录。不要直接开放恢复库。
+
+验收：`tests/pilot_named_staff_browser.py` 复用既有临时 TLS/PG 配置，使用独立测试域/证书、合成课程和独立账号。真实 HTTPS 登录、角色拒绝、另一教研凭证无法复用预览、同一发布幂等且不改归属、撤回/退出、API 重启和 V1/V3 固定课堂实测；物理设备、实际员工运营、外部域名信任、SSO 与生产安全策略仍需单独验收，未启用真实试点。

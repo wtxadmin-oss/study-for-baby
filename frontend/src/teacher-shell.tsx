@@ -12,19 +12,19 @@ export function NavIcon({name}:{name:string}){
 }
 function Brand(){return <div className="brand"><span className="brand-mark" aria-hidden="true">S</span><span><strong>Study for Baby</strong><small>英语教学工作室</small></span></div>}
 export function TeacherShell({mode,children}:{mode:string;children:ReactNode}){
- const [session,setSession]=useState<boolean|null>(null),[key,setKey]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[menu,setMenu]=useState(false);
- useEffect(()=>{let alive=true;getStudioSession().then(s=>{if(alive)setSession(s.authenticated)}).catch(()=>{if(alive){setSession(false);setError('无法连接教研服务，请检查是否已启动。')}});return()=>{alive=false}},[]);
- async function login(event:FormEvent){event.preventDefault();setBusy(true);setError('');try{await signInStudio(key.trim());const s=await getStudioSession();if(!s.authenticated)throw new Error('Session unavailable');setKey('');setSession(true)}catch{setError('登录未成功。请核对教研密钥。')}finally{setBusy(false)}}
- async function logout(){try{await signOutStudio();setSession(false);setMenu(false)}catch{setError('退出未确认，请重试')}}
+ const [session,setSession]=useState<boolean|null>(null),[key,setKey]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[menu,setMenu]=useState(false),[named,setNamed]=useState(false),[alias,setAlias]=useState('');
+ useEffect(()=>{let alive=true;getStudioSession().then(s=>{if(alive){setSession(s.authenticated);setNamed(s.named_staff===true);setAlias(s.actor?.alias??'')}}).catch(()=>{if(alive){setSession(false);setError('无法连接教研服务，请检查是否已启动。')}});return()=>{alive=false}},[]);
+ async function login(event:FormEvent){event.preventDefault();setBusy(true);setError('');try{await signInStudio(key.trim());const s=await getStudioSession();if(!s.authenticated)throw new Error('Session unavailable');setKey('');setNamed(s.named_staff===true);setAlias(s.actor?.alias??'');setSession(true)}catch{setError('登录未成功。请核对教研密钥。')}finally{setBusy(false)}}
+ async function logout(){try{await signOutStudio();setSession(false);setMenu(false);setAlias('')}catch{setError('退出未确认，请重试')}}
  const title=groups.flatMap(g=>g.items).find(i=>i[0]===mode)?.[1]??'教研空间';
  if(session!==true)return <div className="teacher-login">
    <section className="login-brand"><Brand/><span className="login-eyebrow">TEACHING STUDIO</span>
      <h1>把每一节课，<br/>做得更有意思。</h1><p>从教学目标到真实课堂，用同一个工作空间完成备课、演练与发布。</p>
      <div className="login-illustration" aria-hidden="true"><div><NavIcon name="book"/><span>知识准备</span></div><span>+</span><div><NavIcon name="edit"/><span>课程设计</span></div><span>+</span><div><NavIcon name="check"/><span>审核发布</span></div></div>
    </section><section className="login-main"><div className="login-card">
-    <p className="eyebrow">PERSONAL WORKSPACE</p><h2>欢迎回来</h2><p className="muted">使用教研密钥进入你的个人教学工作室。</p>
+    <p className="eyebrow">PERSONAL WORKSPACE</p><h2>欢迎回来</h2><p className="muted">{named?'使用管理员分配的独立教研凭证；审核发布需要独立审核账号。':'使用教研密钥进入你的个人教学工作室。'}</p>
     {session===null?<p role="status">正在连接…</p>:<form onSubmit={login}>
-     <label>教研密钥<input type="password" value={key} autoComplete="current-password" onChange={e=>setKey(e.target.value)} required placeholder="输入你的私有密钥"/></label>
+     <label>{named?'教研员凭证':'教研密钥'}<input type="password" value={key} autoComplete="current-password" onChange={e=>setKey(e.target.value)} required placeholder="输入你的私有密钥"/></label>
      <button type="submit" disabled={busy||!key.trim()}>{busy?'正在登录…':'进入教研工作台'}</button>
     </form>}
     {error&&<p role="alert" className="notice error">{error}</p>}
@@ -32,7 +32,7 @@ export function TeacherShell({mode,children}:{mode:string;children:ReactNode}){
    </div></section>
  </div>;
  return <div className="teacher-shell">
- <aside className={'teacher-sidebar '+(menu?'sidebar-open':'')}><Brand/><div className="workspace-chip"><span className="online-dot"/>个人工作区</div>
+ <aside className={'teacher-sidebar '+(menu?'sidebar-open':'')}><Brand/><div className="workspace-chip"><span className="online-dot"/>{named?alias+' · 教研员':'个人工作区'}</div>
  <nav aria-label="教研导航" className="side-nav">{groups.map(group=><div key={group.label}><p>{group.label}</p>{group.items.map(([id,label,icon])=>
  <a key={id} href={'?mode='+id} aria-current={mode===id?'page':undefined}><NavIcon name={icon}/><span>{label}</span></a>)}</div>)}</nav>
  <div className="side-footer"><a href="?mode=review"><NavIcon name="check"/>独立审核员入口 <NavIcon name="external"/></a><a href="?mode=family"><NavIcon name="users"/>家长端 <NavIcon name="external"/></a><a href="?"><NavIcon name="external"/>儿童课堂</a><button className="ghost" onClick={()=>void logout()}>退出登录</button></div>
