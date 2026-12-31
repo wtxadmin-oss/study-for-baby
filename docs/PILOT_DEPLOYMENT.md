@@ -119,3 +119,18 @@ Run `tests/pupil_activity_browser.py` alongside the existing paired-source brows
 Use the existing native offline configuration and the separate learner voice grant for either the same computer or the explicitly enabled private HTTPS pilot. The additional read-only room/phase-bound conversation capability reports the current consent revision only to that room. A fresh per-turn capture requires it, the existing guardian ticket when remote, and explicit user acknowledgement; speech is not retained. Apply migration 038 before running the new app. It preserves both existing ungraded consent booleans; any subsequent consent update increments its respective revision, so a withdrawn/re-granted permission cannot revive an earlier capture or draft. Pre-release full backup/independent rollback is required for the old app. The typed three-turn helper is always local and never calls a provider. This mode does not alter the frozen source/course, original audio or scored completion.
 
 With the existing disposable TLS fixture settings, `SFB_PILOT_CONVERSATION=1` selects the real native-WSS conversation lane of `tests/pilot_private_speech_browser.py` (use a synthetic phrase WAV such as “The book is on the table.”). It tests multiple explicit captures, confirmation, revoke/re-grant, pause/resume, hidden and closing cleanup, and independent page events. Real phone audio and production account/privacy operation still need independent acceptance.
+
+### 可选：私有 HTTPS 家长扫描教材识别（迁移 039，默认关闭）
+
+这是一条独立的**家长备课**入口，仅处理当前已认证家庭有权使用的已上传 PDF 原页；不是儿童摄像头识别、手机本机 OCR、公开 OCR 平台或连续语音。只返回待核对英文草稿，家长必须对照原图另行确认才能保存。文字与原页不发送给外部模型，不替代出版社课文或答案。已授权扫描 PDF 的页数、大小、渲染尺寸、字符与 20 秒 OCR 进程上限沿用本机限制；原件哈希、模型和可执行文件摘要必须匹配。
+
+仅在**独立受邀试点的运维宿主**确认本地 Tesseract 和 `eng.traineddata` 实际可用后配置：
+
+- `STUDY_PILOT_MODE=1`、`STUDY_REQUIRE_REVIEW=1`、专有 `STUDY_PUBLIC_ORIGIN=https://...`（无尾斜杠）和 `STUDY_PILOT_PRIVATE_READER_OCR=1`。本机 `STUDY_LOCAL_READER_OCR` 不会自动启用此入口。两种模式不互相降级。
+- `STUDY_LOCAL_OCR_EXECUTABLE`、`STUDY_LOCAL_OCR_MODEL` 分别是已验证的原生可执行文件和 `eng.traineddata` 绝对路径；各自 `_SHA256` 为独立核对的十六进制摘要。不要信任任意上传的程序或运行时。保留系统依赖的正常更新与校验。
+- 独立随机 `SFB_PRIVATE_OCR_EDGE_KEY`（至少 32 字节随机数、43–128 个 URL-safe 字符），只放在专用 Caddy 与后端受保护的服务环境，同私有 ASR edge、教研员和审核员密钥均不同。专用 Caddy 路由仅在 OCR capability 和具体 OCR 页路径覆盖此请求头，其余路径剥离；不要传到浏览器。应用仅信任真实反代地址的 forwarded scheme（例如在同宿主 loopback 绑定的 Uvicorn 指定 `--forwarded-allow-ips=127.0.0.1`），不开放内部端口。实际外部监听、访问控制、真实证书和宿主仍需单独授权/验收。
+- 迁移 039 后，私有 OCR 每家庭滚动 24 小时最多 60 次尝试，整个试点最多 240 次；认证、明确目的地和原页范围通过后，忙碌/失败也计入以防不断重试。仅保存家庭 ID 和尝试时间，过期行在下次尝试时清理，不记录原页、识别文字或儿童身份。数据库非阻塞工作锁与本地原生 OCR 单槽共同防止同一试点数据库内多进程并行提取。授权失效、原件删除或配置关闭会拒绝迟到结果，人工输入校对仍可使用。
+
+默认 Compose 镜像当前没有配置 Tesseract、该密钥或此开关。上述配置经过独立 Linux **原生** FastAPI/PostgreSQL + Caddy 的实际回环 HTTPS 验证；不要理解为 Compose OCR 镜像、物理手机或公网上线已经验收。部署容器必须在专有环境另行安装并验证运行时、持久卷和代理信任范围，再验收。任何失败都保留人工校对，不退回外部模型。
+
+验证入口 `tests/pilot_private_ocr_browser.py`：与既有独立 Caddy 试点回归相同的 25592/sfb_native_test 环境及隔离数据目录，TLS 证书 SAN 包含 sfb-ocr.test 和 127.0.0.1，显式 `SFB_TEST_OCR_EXECUTABLE` / `SFB_TEST_OCR_MODEL` 指向本地 English Tesseract。只使用合成扫描学生用书、配套练习册和合成家庭，实际确认/取消、错误代理及其他家庭拒绝、识别草稿不自动保存、原书理解与原练习册分别验收。不开启儿童语音或外部提供方。

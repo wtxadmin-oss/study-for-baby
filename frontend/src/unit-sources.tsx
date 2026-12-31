@@ -1,3 +1,4 @@
+import {readerOcrTarget,ocrConsent,ocrRequest,ocrResponseMatches,type ReaderOcrTarget} from './reader-ocr-target';
 import {companionSteps,voiceRefs} from './unit-voice-series';
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
@@ -124,7 +125,7 @@ type FamilyAudio={id:string;name:string;mime:string;size:number};
 function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion,sourceLabel="练习册"}:{sourceLabel?:string;readerId:string;readerSha:string;page:number;onSelect:(label:string)=>void;region?:WorkbookRegion;onRegion:(region:WorkbookRegion|undefined)=>void}){
   const [opened,setOpened]=useState(false),[text,setText]=useState(''),[failed,setFailed]=useState(false),[selected,setSelected]=useState('');
   const [origin,setOrigin]=useState<'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'|null>(null);
-  const [draft,setDraft]=useState(''),[confirmed,setConfirmed]=useState(false),[ocr,setOcr]=useState(false),[loading,setLoading]=useState(false);
+  const [draft,setDraft]=useState(''),[confirmed,setConfirmed]=useState(false),[ocr,setOcr]=useState<ReaderOcrTarget|null>(null),[loading,setLoading]=useState(false);
   const [corner,setCorner]=useState<{x:number;y:number}|null>(null),[imageReady,setImageReady]=useState(false),[notice,setNotice]=useState('');
   const body=useRef<HTMLParagraphElement|null>(null);
   const prefix='family/library/readers/'+readerId;
@@ -136,7 +137,8 @@ function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion,s
     let live=true;
     void familyRequest<{text:string;origin?:'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'}>(prefix+'/text/'+page)
       .then(r=>{if(live){setText(r.text);setOrigin(r.origin||'pdf_text');setDraft(r.text);}}).catch(()=>{if(live)setFailed(true);});
-    void familyRequest<{available:boolean}>('family/library/readers/ocr-capability').then(r=>{if(live)setOcr(r.available);}).catch(()=>{if(live)setOcr(false);});
+    setOcr(null);
+    void familyRequest<{available:boolean;target?:unknown}>('family/library/readers/ocr-capability').then(r=>{if(live)setOcr(readerOcrTarget(r));}).catch(()=>{if(live)setOcr(null);});
     return()=>{live=false;};
   },[opened,readerId,page]);
   useEffect(()=>{
@@ -154,11 +156,12 @@ function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion,s
   // Local OCR/edit may outlive a page change; discard any late result.
   const identity=useRef(prefix+':'+page);identity.current=prefix+':'+page;
   async function scanAction(save:boolean){
-    if(loading)return;
+    if(loading||(!save&&(!ocr||!ocrConsent(ocr,page))))return;
     const current=identity.current;setLoading(true);setNotice('');
     try{
-      const data=save?await familyRequest<{text:string;page:number;source_sha256:string}>(prefix+'/scan-text/'+page,'PUT',{text:draft,confirm:true}):
-        await familyRequest<{text:string;page:number;source_sha256:string;requires_review:boolean}>(prefix+'/ocr/'+page,'POST',{confirm:true});
+      const data=await familyRequest<{text:string;page:number;source_sha256:string;requires_review?:boolean;target?:unknown}>(
+        prefix+(save?'/scan-text/':'/ocr/')+page,save?'PUT':'POST',save?{text:draft,confirm:true}:ocrRequest(ocr!));
+      if(!save&&(!data.requires_review||!ocrResponseMatches(ocr!,data)))throw new Error('409');
       if(identity.current!==current||data.page!==page||data.source_sha256!==readerSha)return;
       setDraft(data.text);setConfirmed(false);onRegion(undefined);setCorner(null);
       if(save){setText(data.text);setOrigin('guardian_reviewed_scan');setSelected('');onRegion(undefined);setCorner(null);setNotice('校对文字已保存。请选择原题短语，并在原图标记题目区域。');}
@@ -186,7 +189,8 @@ function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion,s
     </div>
       {scanned&&<div className="sfb-form">
         <p>扫描页：每页仅选一道原题。对照原图校对文字，然后在图片上点两个对角标记原题范围（不按 OCR 文字次序推断布局）。</p>
-        {ocr&&<button type="button" className="secondary" disabled={loading} onClick={()=>void scanAction(false)}>本机识别{sourceLabel}英文</button>}
+        {ocr==='private_server'&&<p>私有试点服务器离线识别 · 非手机本地 · 不发送外部模型。</p>}
+      {ocr&&<button type="button" className="secondary" disabled={loading} onClick={()=>void scanAction(false)}>{ocr==='private_server'?'私有试点服务器识别':'本机识别'}{sourceLabel}英文</button>}
         <label>扫描{sourceLabel}校对文字<textarea maxLength={1800} disabled={loading} value={draft} onChange={e=>{setDraft(e.target.value);setConfirmed(false);onRegion(undefined);setCorner(null);}}/></label>
         <label className="sfb-check"><input type="checkbox" checked={confirmed} disabled={loading} onChange={e=>setConfirmed(e.target.checked)}/>我已对照{sourceLabel}原页校对文字。</label>
         <button type="button" disabled={loading||!confirmed||!draft.trim()} onClick={()=>void scanAction(true)}>保存{sourceLabel}校对文字</button>

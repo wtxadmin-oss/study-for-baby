@@ -780,7 +780,8 @@ def install_private_reading(router,database,guardian):
             raise HTTPException(404,"Family reader not found.")
         return row
 
-    from reader_ocr import OCRRequest, ScanReview, configuration as ocr_config, extract as ocr_extract, reviewed_text
+    from reader_ocr import (OCRRequest, ScanReview, configuration as ocr_config, private_configuration as private_ocr_config,
+                            reserve_private_attempt, private_work_slot, extract as ocr_extract, reviewed_text)
     def scan_pages(reader_id,fid,first,last):
         with database.transaction() as db:
             rows=db.execute("""SELECT t.page,t.text FROM family_reader_scan_texts t
@@ -799,19 +800,39 @@ def install_private_reading(router,database,guardian):
         return row,data
 
     @router.get("/library/readers/ocr-capability")
-    def ocr_capability(fid:UUID=Depends(guardian)):
-        return {"available":ocr_config() is not None,"language":"eng","max_characters":1800}
+    def ocr_capability(request:Request,fid:UUID=Depends(guardian)):
+        private=private_ocr_config(request)
+        return {"available":private is not None or ocr_config() is not None,"language":"eng","max_characters":1800,
+                **({"target":"private_server"} if private else {})}
 
     @router.post("/library/readers/{reader_id}/ocr/{page}")
-    def ocr(reader_id:UUID,page:int,body:OCRRequest,fid:UUID=Depends(guardian)):
-        row,data=scan_page(reader_id,page,fid)
+    def ocr(reader_id:UUID,page:int,body:OCRRequest,request:Request,fid:UUID=Depends(guardian)):
+        # Authenticate and check the owned page before any OCR work. Hosted
+        # requests cannot silently downgrade to the local-computer destination.
+        row=owned(reader_id,fid)
+        if not 1<=page<=row["page_count"]:
+            raise HTTPException(404,"Reader page not found.")
         if not body.confirm:
-            raise HTTPException(403,"Confirm local OCR for this original page.")
-        config=ocr_config()
+            raise HTTPException(403,"Confirm OCR for this original page.")
+        private=private_ocr_config(request)
+        config=private or ocr_config()
         if not config:
-            raise HTTPException(503,"Local OCR is not enabled. Review and enter the original text manually.")
-        text=ocr_extract(data,page,config)
-        return {"text":text,"page":page,"source_sha256":row["sha256"],"requires_review":True}
+            raise HTTPException(503,"OCR is not enabled for this request. Review and enter the original text manually.")
+        if (private and body.target!="private_server") or (not private and body.target=="private_server"):
+            raise HTTPException(403,"Confirm the current OCR processing destination.")
+        if private:
+            reserve_private_attempt(database,fid)
+            with private_work_slot(database):
+                row,data=scan_page(reader_id,page,fid)
+                text=ocr_extract(data,page,config)
+            # A stale login/configuration or deleted source cannot return a draft.
+            if guardian(request)!=fid or private_ocr_config(request)!=private or owned(reader_id,fid)["sha256"]!=row["sha256"]:
+                raise HTTPException(403,"Private OCR authorization changed; review the original manually.")
+        else:
+            row,data=scan_page(reader_id,page,fid)
+            text=ocr_extract(data,page,config)
+        return {"text":text,"page":page,"source_sha256":row["sha256"],"requires_review":True,
+                **({"target":"private_server"} if private else {})}
 
     @router.put("/library/readers/{reader_id}/scan-text/{page}")
     def review_scan(reader_id:UUID,page:int,body:ScanReview,fid:UUID=Depends(guardian)):

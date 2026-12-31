@@ -1,4 +1,4 @@
-"""Explicit local-only OCR of a bounded original PDF page.
+"""Explicit native OCR of a bounded guardian-owned original PDF page.
 
 OCR is a draft, not proof of correct transcription. No media or text is sent
 to a model. A guardian may correct/enter text after inspecting the original.
@@ -8,9 +8,12 @@ import hmac
 import json
 import os
 from pathlib import Path
+from contextlib import contextmanager
 import re
 import subprocess
 from threading import BoundedSemaphore
+from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -31,9 +34,12 @@ def reviewed_text(value):
 class OCRRequest(BaseModel):
     model_config=ConfigDict(extra="forbid")
     confirm:StrictBool
+    target:Literal["own_computer","private_server"]|None=None
 
 
-class ScanReview(OCRRequest):
+class ScanReview(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    confirm:StrictBool
     text:str=Field(min_length=1,max_length=MAX_PAGE_TEXT)
 
 
@@ -41,6 +47,10 @@ def configuration():
     if (os.getenv("STUDY_LOCAL_READER_OCR")!="1" or os.getenv("STUDY_PILOT_MODE")=="1"
             or os.getenv("STUDY_PUBLIC_ORIGIN")):
         return None
+    return runtime_configuration()
+
+
+def runtime_configuration():
     lock=os.getenv("STUDY_LOCAL_OCR_LOCK")
     lock_digest=os.getenv("STUDY_LOCAL_OCR_LOCK_SHA256","")
     if bool(lock)!=bool(lock_digest) or (lock and (
@@ -62,6 +72,59 @@ def configuration():
     if result[1][0].name!="eng.traineddata":
         return None
     return tuple(result)
+
+
+def private_configuration(request):
+    """Separate opt-in for guardian source preparation, never for child capture."""
+    if (os.getenv("STUDY_PILOT_MODE")!="1" or os.getenv("STUDY_REQUIRE_REVIEW")!="1"
+            or os.getenv("STUDY_PILOT_PRIVATE_READER_OCR")!="1"):
+        return None
+    origin=os.getenv("STUDY_PUBLIC_ORIGIN","")
+    try:
+        parsed=urlsplit(origin)
+    except ValueError:
+        return None
+    key=os.getenv("SFB_PRIVATE_OCR_EDGE_KEY","")
+    supplied=request.headers.getlist("x-sfb-private-ocr-edge")
+    origins=request.headers.getlist("origin")
+    same_origin=(origins==[origin] if request.method not in {"GET","HEAD"} else origins in ([],[origin]))
+    if not (parsed.scheme=="https" and parsed.hostname
+            and not (parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment)
+            and origin=="https://"+request.url.netloc and request.url.scheme=="https"
+            and same_origin and re.fullmatch(r"[A-Za-z0-9_-]{43,128}",key)
+            and all(key!=os.getenv(name,"") for name in ("SFB_PRIVATE_ASR_EDGE_KEY","STUDY_EDITOR_KEY","STUDY_REVIEWER_KEY"))
+            and len(supplied)==1 and hmac.compare_digest(supplied[0].encode("utf-8"),key.encode("ascii"))):
+        return None
+    return runtime_configuration()
+
+
+# Count attempts rather than successful pages, including failed/busy operations.
+# A database-wide transaction lock makes both rolling budgets safe across workers.
+PRIVATE_FAMILY_LIMIT=60
+PRIVATE_PILOT_LIMIT=240
+PRIVATE_OCR_LOCK=0x5346424f4352
+PRIVATE_OCR_WORK_LOCK=0x5346424f4353
+
+
+def reserve_private_attempt(database,fid):
+    with database.transaction() as db:
+        db.execute("SELECT pg_advisory_xact_lock(%s)",(PRIVATE_OCR_LOCK,))
+        db.execute("DELETE FROM family_reader_ocr_attempts WHERE attempted_at<=now()-interval '24 hours'")
+        counts=db.execute("""SELECT count(*) AS total,count(*) FILTER (WHERE family_id=%s) AS own
+            FROM family_reader_ocr_attempts""",(fid,)).fetchone()
+        if counts["own"]>=PRIVATE_FAMILY_LIMIT or counts["total"]>=PRIVATE_PILOT_LIMIT:
+            raise HTTPException(429,"Private OCR daily attempt limit reached. Enter reviewed text manually or try later.")
+        db.execute("INSERT INTO family_reader_ocr_attempts(family_id) VALUES (%s)",(fid,))
+
+
+@contextmanager
+def private_work_slot(database):
+    # The native semaphore is process-local. A nonblocking PostgreSQL lock
+    # also limits the invited pilot across multiple app processes.
+    with database.transaction() as db:
+        if not db.execute("SELECT pg_try_advisory_xact_lock(%s) AS acquired",(PRIVATE_OCR_WORK_LOCK,)).fetchone()["acquired"]:
+            raise HTTPException(429,"Another private OCR operation is in progress.")
+        yield
 
 
 def verified(configured):

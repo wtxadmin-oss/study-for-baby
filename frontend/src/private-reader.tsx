@@ -1,3 +1,4 @@
+import {readerOcrTarget,ocrConsent,ocrRequest,ocrResponseMatches,type ReaderOcrTarget} from './reader-ocr-target';
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitSources} from './unit-sources';
@@ -32,7 +33,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   const [preview,setPreview]=useState(1),[excerpt,setExcerpt]=useState('');
   const [textOrigin,setTextOrigin]=useState<'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'|null>(null);
   const [scanDraft,setScanDraft]=useState(''),[scanReviewed,setScanReviewed]=useState(false);
-  const [ocrAvailable,setOcrAvailable]=useState(false);
+  const [ocrTarget,setOcrTarget]=useState<ReaderOcrTarget|null>(null);
   const reader=readers.find(x=>x.id===selected);
   const checksOrdered=readingChecksInOrder(checks,first,last);
   const prepareKey=reader?'sfb-reader-prepare:'+reader.id+':'+reader.sha256:null;
@@ -139,7 +140,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   useEffect(()=>{void load().catch(()=>setError('暂时无法读取原书列表。'));
     void familyRequest<{available:boolean;scope:'local'|'hosted'|null;daily_limit:number}>(root+'/suggestion-capability')
       .then(r=>{setSuggestionScope(r.available?r.scope:null);setDailySuggestions(r.daily_limit);}).catch(()=>setSuggestionScope(null));
-    void familyRequest<{available:boolean}>(root+'/ocr-capability').then(r=>setOcrAvailable(r.available)).catch(()=>setOcrAvailable(false));
+    void familyRequest<{available:boolean;target?:unknown}>(root+'/ocr-capability').then(r=>setOcrTarget(readerOcrTarget(r))).catch(()=>setOcrTarget(null));
   },[]);
   function applySavedDraft(source:Reader,selectedRange:DraftRange,receipt:ReaderDraftReceipt){
     if(!readerDraftReceiptMatches(receipt,source,selectedRange))throw new Error('409');
@@ -234,7 +235,7 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
   async function run(fn:()=>Promise<void>){if(busy)return;setBusy(true);setError('');
     try{await fn();}catch(e){const code=e instanceof Error?e.message:'';
       setError(code==='422'?'请核对 PDF、完整单元范围、原页证据和不同的题目（理解题按原页顺序）。扫描页须逐页校对，超长页面暂不支持共读。':
-               code==='413'?'PDF 最大 8 MB。':code==='429'?'家庭资料、课程或每日 AI 建议数量已达上限，或有建议请求正在处理。':
+               code==='413'?'PDF 最大 8 MB。':code==='429'?'家庭资料、课程或每日解析/建议数量已达上限，或有请求正在处理。':
                code==='409'?'原书版本文件缺失或损坏，请恢复相同原件。':
                code==='503'?'当前环境的 AI 建议或本地 OCR 未启用，可继续手动准备。':
                code==='502'?'AI 的题目未通过原页证据验证。请手动核对并填写。':'操作未完成，请重试。');
@@ -265,12 +266,14 @@ export function PrivateReader({onQueued,manifestSelection}:{onQueued:()=>Promise
         {(textOrigin==='scan_unreviewed'||textOrigin==='guardian_reviewed_scan')&&<section className="sfb-form" aria-label="扫描页文字校对">
           <p>{textOrigin==='guardian_reviewed_scan'?'此页已保存家长校对的文字。修改仅用于此后新建的课程。':'此页没有 PDF 文字层。先对照原页校对文字，再用于完整单元共读。'}</p>
           <p>OCR 草稿可能有误；不支持图画理解。原页和校对文字不会通过此功能发送到外部模型。</p>
-          {ocrAvailable&&<button type="button" className="secondary" disabled={busy} onClick={()=>void run(async()=>{
-            const draft=await familyRequest<{text:string;page:number;source_sha256:string;requires_review:boolean}>(
-              root+'/'+reader.id+'/ocr/'+preview,'POST',{confirm:true});
-            if(draft.page!==preview||draft.source_sha256!==reader.sha256||!draft.requires_review)throw new Error('409');
+          {ocrTarget==='private_server'&&<p>私有试点服务器离线识别 · 非手机本地 · 仅当前家庭上传原页。</p>}
+          {ocrTarget&&<button type="button" className="secondary" disabled={busy} onClick={()=>{
+            if(!ocrConsent(ocrTarget,preview))return;void run(async()=>{
+            const draft=await familyRequest<{text:string;page:number;source_sha256:string;requires_review:boolean;target?:unknown}>(
+              root+'/'+reader.id+'/ocr/'+preview,'POST',ocrRequest(ocrTarget));
+            if(draft.page!==preview||draft.source_sha256!==reader.sha256||!draft.requires_review||!ocrResponseMatches(ocrTarget,draft))throw new Error('409');
             setScanDraft(draft.text);setScanReviewed(false);setReviewed(false);
-          })}>本机识别英文</button>}
+          });}}>{ocrTarget==='private_server'?'私有试点服务器识别英文':'本机识别英文'}</button>}
           <label>扫描页校对文字<textarea maxLength={1800} disabled={busy} value={scanDraft} onChange={e=>{setScanDraft(e.target.value);setScanReviewed(false);setReviewed(false);}}/></label>
           <label className="sfb-check"><input type="checkbox" disabled={busy} checked={scanReviewed} onChange={e=>setScanReviewed(e.target.checked)}/>我已逐字对照原页并确认此文字。</label>
           <button type="button" disabled={busy||!scanReviewed||!scanDraft.trim()} onClick={()=>void run(async()=>{

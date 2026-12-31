@@ -262,6 +262,12 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with db.transaction() as connection:
         owner_id = connection.execute("SELECT family_id FROM family_readers WHERE id=%s", (private["id"],)).fetchone()["family_id"]
         other_id = connection.execute("SELECT family_id FROM family_readers WHERE id=%s", (private_copy["id"],)).fetchone()["family_id"]
+    # Restoring a pilot must not reset private OCR's rolling attempt budget.
+    from reader_ocr import reserve_private_attempt
+    reserve_private_attempt(db,owner_id)
+    with db.transaction() as connection:
+        ocr_attempt=connection.execute("SELECT family_id,attempted_at FROM family_reader_ocr_attempts").fetchone()
+        assert ocr_attempt["family_id"]==owner_id
     private_path = source / "open-readers" / "private" / owner_id.hex / (private["sha256"] + ".pdf")
     other_private_path = source / "open-readers" / "private" / other_id.hex / (private["sha256"] + ".pdf")
     # A reviewed raster page is private persistent metadata and original bytes.
@@ -913,6 +919,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         con.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_db)))
     assert restore(bundle, dest, target_pg, quiesced=True) == manifest
     restored_db=PostgreSQL(target_dsn)
+    with restored_db.transaction() as connection:
+        assert connection.execute("SELECT family_id,attempted_at FROM family_reader_ocr_attempts").fetchall()==[ocr_attempt]
     assert staff.session(restored_db,"reviewer",revoked_token) is None
     with restored_db.transaction() as conn:
         account=conn.execute("SELECT credential_hash,revoked_at FROM staff_accounts WHERE id=%s",(named_reviewer["id"],)).fetchone()
