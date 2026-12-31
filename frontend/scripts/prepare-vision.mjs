@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {copyFile, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
+import {build} from 'vite';
 
 const publicRoot = new URL('../public/vendor/', import.meta.url);
 const modelFile = new URL('ball-detector.tflite', publicRoot);
@@ -16,6 +17,15 @@ for (const variant of ['internal', 'nosimd_internal']) {
     await copyFile(wasm(file), new URL(`wasm/${file}`, publicRoot));
   }
 }
+// A classic IIFE is required by the pinned WASM importScripts loader.
+// Build once for both Vite dev and production; no ESM imports in the worker.
+await build({
+  configFile:false,publicDir:false,
+  build:{outDir:fileURLToPath(publicRoot),emptyOutDir:false,
+    lib:{entry:fileURLToPath(new URL('../src/vision-worker.ts',import.meta.url)),name:'LocalVisionWorker',formats:['iife'],fileName:()=> 'vision-worker.js'},
+    minify:true,reportCompressedSize:false},
+  logLevel:'warn',
+});
 const existing = await readFile(modelFile).catch(error => {
   if (error.code === 'ENOENT') return null;
   throw error;

@@ -110,22 +110,28 @@ try:
         # Bench-only instrumentation wraps the *real* pinned detector;
         # record durations, capture gaps and category confidence buckets for
         # this CC0 fixture, never camera pixels or account data.
-        module="/assets/"+next((root/"frontend/dist/assets").glob("vision_bundle-*.js")).name
-        page.evaluate("""async path=>{
-          const {ObjectDetector}=await import(path);
-          const original=ObjectDetector.prototype.detectForVideo;
-          const state=visionFixture;state.samples=[];
-          ObjectDetector.prototype.detectForVideo=function(video,at){
-            const start=performance.now(), result=original.call(this,video,at), end=performance.now();
-            const score=Math.max(0,...result.detections.flatMap(d=>d.categories).filter(c=>c.categoryName==='sports ball').map(c=>c.score));
-            if(state.samples.length<96){
-              const last=state.samples.at(-1);
-              state.samples.push({scene:state.scene,duration:end-start,gap:last?at-last.at:null,at,
-                label:score>=.65?'strong':score>0?'weak':'no-target'});
+        # Observe only actual worker result metadata and capture times.
+        # A test-side subclass preserves real worker transfer and inference.
+        page.evaluate("""()=>{
+          const Original=window.Worker,state=visionFixture;state.samples=[];
+          window.Worker=class extends Original{
+            constructor(...args){
+              super(...args);this.scenes=new Map();
+              this.addEventListener('message',({data})=>{
+                if(data.kind!=='result')return;
+                const score=Math.max(0,...data.detections.flatMap(d=>d.categories).filter(c=>c.categoryName==='sports ball').map(c=>c.score));
+                const last=state.samples.at(-1);
+                if(state.samples.length<96)state.samples.push({scene:this.scenes.get(data.sequence),duration:data.duration,gap:last?data.at-last.at:null,at:data.at,
+                  label:score>=.65?'strong':score>0?'weak':'no-target'});
+                this.scenes.delete(data.sequence);
+              });
             }
-            return result;
+            postMessage(data,...rest){
+              if(data.kind==='frame')this.scenes.set(data.sequence,state.scene);
+              super.postMessage(data,...rest);
+            }
           };
-        }""",module)
+        }""")
         page.get_by_role("button",name="打开摄像头",exact=True).click()
         expect(page.locator(".camera-guide")).to_be_visible()
         assert page.evaluate("visionFixture.requested.audio") is False
@@ -174,7 +180,7 @@ try:
         # The samples are taken before reload because the bench data lives
         # only in the current page. Never extrapolate to a real handset.
         print("PASS real pinned WASM model, small edge and actual uncertain CC0 ball, no false physical score, picture fallback, no frame or external request, refresh retained in PostgreSQL")
-        print("Windows controlled-object bench only:",json.dumps(summary,ensure_ascii=False))
+        print("Controlled-object browser bench only:",json.dumps(summary,ensure_ascii=False))
         ctx.close()
 
         # The detector can see a cup in a simulated display without proving

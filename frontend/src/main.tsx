@@ -1,7 +1,7 @@
 import './classroom-layout.css';
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
-import type {ObjectDetector} from '@mediapipe/tasks-vision';
+import {LocalVisionWorker} from './vision-worker-client';
 import {ApiError, getStudioSession, restore, listCourses, start, submit, type Classroom, type Attempt, type CourseSummary} from './api';
 import {Studio} from './studio';
 import {Family,FamilyProvision} from './family';
@@ -151,7 +151,8 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
   const [restoring, setRestoring] = useState(!initialRoom);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream|null>(null);
-  const detector = useRef<ObjectDetector|null>(null);
+  const detector = useRef<LocalVisionWorker|null>(null);
+  const cameraDeadlineTimer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>|null>(null);
   const generation = useRef(0);
   const cameraRequested = useRef(false);
@@ -165,11 +166,13 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     setCameraGuide('');setOtherReady(false);cameraAlternative.current=null;
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
+    if(cameraDeadlineTimer.current!==null)clearTimeout(cameraDeadlineTimer.current);
+    cameraDeadlineTimer.current=null;
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
     const previousDetector = detector.current; detector.current = null;
-    try {previousDetector?.close();} catch { /* Video and tracks are already released. */ }
+    try {previousDetector?.stop();} catch { /* Video and tracks are already released. */ }
   };
   function accessGone(error:unknown){return error instanceof ApiError&&[401,403,404,410].includes(error.status);}
   function restoreFailure(error: unknown) {
@@ -207,6 +210,9 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     const pauseWhenHidden = () => {if (document.hidden) pause();};
     document.addEventListener('visibilitychange', pauseWhenHidden);
     window.addEventListener('pagehide', pause);
+    // Same-document history traversal can leave this room before React's
+    // effect cleanup. Invalidate its camera synchronously with navigation.
+    window.addEventListener('popstate',pause);
     const openNewInvite = () => {
       // Opening a second fragment on this tab does not load a new document.
       if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) window.location.reload();
@@ -216,6 +222,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       alive = false;mounted.current=false;
       document.removeEventListener('visibilitychange', pauseWhenHidden);
       window.removeEventListener('pagehide', pause);
+      window.removeEventListener('popstate',pause);
       window.removeEventListener('hashchange', openNewInvite);
       stopCamera();
     };
@@ -458,7 +465,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     }
     const token = ++generation.current;
     setCamera(true); setStatus(room.activity?.unit_object?'请允许本地摄像头，画面不会上传；也可以跳过。':'请允许使用摄像头，也可以直接用图片继续。');
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.Worker || !window.createImageBitmap) {
       await record('camera_unavailable'); return;
     }
     try {
@@ -489,18 +496,15 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       v.srcObject = selected;
       await v.play();
       if (!startupCurrent()) return;
-      const sdk = await import('@mediapipe/tasks-vision');
-      if (!startupCurrent()) return;
-      const files = await sdk.FilesetResolver.forVisionTasks(wasmURL);
-      if (!startupCurrent()) return;
-      const model = await sdk.ObjectDetector.createFromOptions(files, {
-        baseOptions:{modelAssetPath:modelURL,delegate:'CPU'}, runningMode:'VIDEO',
-        maxResults:4,scoreThreshold:.4
-      });
-      if (!startupCurrent()) {model.close(); return;}
-      if (timer.current !== null) clearTimeout(timer.current);
-      timer.current = null;
-      detector.current = model;
+      const absoluteModel=new URL(modelURL,location.href);
+      const absoluteWasm=new URL(wasmURL,location.href);
+      if(absoluteModel.origin!==location.origin||absoluteWasm.origin!==location.origin)throw new Error('Local assets must be same-origin');
+      const model=new LocalVisionWorker(new URL(import.meta.env.BASE_URL+'vendor/vision-worker.js',location.href).href);
+      detector.current=model;
+      await model.start(absoluteModel.href,absoluteWasm.href);
+      if(!startupCurrent())return;
+      if(timer.current!==null)clearTimeout(timer.current);
+      timer.current=null;
       setCameraReady(true);
       // The child's answer window begins only after the detector is ready.
       setStatus('把'+visionTargets[target].label+'举到镜头前。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以随时切到图片。'));
@@ -514,7 +518,12 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         else void record('timeout');
       };
       const slowGuide='设备识别较慢，Momo 暂时没看清。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以用图片继续。');
-      const sample=()=>{
+      // This deadline is independent of the worker and the frame-capture
+      // promise. A stalled inference must never prolong the camera session.
+      cameraDeadlineTimer.current=setTimeout(()=>{
+        if(token===generation.current)finishUnverified();
+      },Math.max(0,deadline-performance.now()));
+      const sample=async()=>{
         if(token!==generation.current)return;
         const now=performance.now();
         if(now>=deadline){finishUnverified();return;}
@@ -523,14 +532,26 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           if(v.readyState>=2&&v.currentTime>lastFrame&&(presented===undefined||presented>lastPresented)){
             const gap=now-lastFreshAt;
             lastFrame=v.currentTime;lastPresented=presented??lastPresented;lastFreshAt=now;
-            const detections=model.detectForVideo(v,now).detections;
+            // One snapshot in flight. Capture time (not worker wall clock)
+            // is the evidence time; close an orphaned snapshot on cancellation.
+            const bitmap=await createImageBitmap(v);
+            if(token!==generation.current){bitmap.close();return;}
+            const captured=visionTiming(now,performance.now(),deadline);
+            if(captured.kind==='deadline'){bitmap.close();finishUnverified();return;}
+            if(captured.kind==='stale'){
+              bitmap.close();hold=null;resetAlternative();setCameraGuide(slowGuide);
+              timer.current=setTimeout(sample,captured.delayMs);return;
+            }
+            const width=bitmap.width,height=bitmap.height;
+            const {detections}=await model.detect(bitmap,now);
+            if(token!==generation.current)return;
             const timing=visionTiming(now,performance.now(),deadline);
             if(timing.kind==='deadline'){finishUnverified();return;}
             if(timing.kind==='stale'){
               hold=null;resetAlternative();setCameraGuide(slowGuide);
               timer.current=setTimeout(sample,timing.delayMs);return;
             }
-            const frame=observeVisionFrame(detections,target,Boolean(room.course.customized&&!room.activity?.unit_object),v.videoWidth,v.videoHeight);
+            const frame=observeVisionFrame(detections,target,Boolean(room.course.customized&&!room.activity?.unit_object),width,height);
             const classified=visionTiming(now,performance.now(),deadline);
             if(classified.kind==='deadline'){finishUnverified();return;}
             if(classified.kind==='stale'){
@@ -556,7 +577,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           const timing=visionTiming(now,performance.now(),deadline);
           if(timing.kind==='deadline'){finishUnverified();return;}
           timer.current=setTimeout(sample,timing.delayMs);
-        } catch {void record('camera_unavailable');}
+        } catch {if(token===generation.current)void record('camera_unavailable');}
       };
       sample();
     } catch {if (token === generation.current) void record('camera_unavailable');}
@@ -569,7 +590,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>:null;
 
   return <main className="classroom-page">
-    <header><span className="class-brand">STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family" onClick={e=>{e.preventDefault();onFamily();}}>家长端</a></nav></header>
+    <header><span className="class-brand">STUDY FOR BABY</span><nav><a href="?mode=studio">教研工作台</a> · <a href="?mode=family" onClick={e=>{e.preventDefault();stopCamera();setCamera(false);onFamily();}}>家长端</a></nav></header>
     <section className="card class-surface">
       <div className="class-banner"><div><span className="class-kicker">{room ? (room.phase==='done' ? '课堂回顾' : '英语练习') : '英语小课堂'}</span>
       <h1>{room?.course.title ?? (room ? 'My Toys' : invitation || pilot ? '课堂入口' : '选一节课')}</h1>{!room && <p>听一听、看一看，选一节课开始吧。</p>}</div>

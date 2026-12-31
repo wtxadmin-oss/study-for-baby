@@ -69,7 +69,7 @@ npm.cmd run dev
 
 后端测试：安装 `backend/requirements-test.txt`，设置 `STUDY_TEST_DATABASE_URL` 指向**测试库**后执行 `python -m pytest -q`。测试用随机临时 schema，不修改正式 schema。前端：`npm ci && npm run build`。
 
-摄像头需要 HTTPS 或 localhost、且需要手动授权；移动端优先后置镜头。只有点击后才开启，不申请麦克风。构建或开发启动时从已锁定的 npm 依赖复制 WASM，并准备固定版本的检测模型；课中从同一站点加载这些文件。离线构建可用 `STUDY_DETECTOR_MODEL_FILE` 提供相同模型，必须通过固定摘要校验。`STUDY_REQUIRE_VISION=1` 可在视觉资源准备失败时阻止构建；否则图卡回退仍可用。受控环境可通过 `VITE_DETECTOR_MODEL_URL` 和 `VITE_VISION_WASM_URL` 指向自管同源资产。原 My Toys V2 保持只用球做实物确认的规则；新建快照也可以记录稳定识别的部分其他物体。不确定、权限拒绝、超时或模型不可用时不声称实物找对。
+摄像头需要 HTTPS 或 localhost、且需要手动授权；移动端优先后置镜头。只有点击后才开启，不申请麦克风。构建或开发启动时从已锁定的 npm 依赖复制 WASM、打包独立本地识别 Worker，并准备固定版本的检测模型；课中从同一站点加载这些文件。识别每次仅传递一帧至设备本地 Worker，退出、跳过和超时独立于推理线程。设备不支持 Worker 或 ImageBitmap 时走未验证/图卡回退。离线构建可用 `STUDY_DETECTOR_MODEL_FILE` 提供相同模型，必须通过固定摘要校验。`STUDY_REQUIRE_VISION=1` 可在视觉资源准备失败时阻止构建；否则图卡回退仍可用。受控环境可通过 `VITE_DETECTOR_MODEL_URL` 和 `VITE_VISION_WASM_URL` 指向自管同源资产。原 My Toys V2 保持只用球做实物确认的规则；新建快照也可以记录稳定识别的部分其他物体。不确定、权限拒绝、超时或模型不可用时不声称实物找对。
 
 `frontend/public/audio/` 含六条本地合成的短台词（FFmpeg / Flite）。台词和音频 ID 必须精确匹配。更新台词时清除不匹配的录音，改用可用的本机英语语音或文字；修改音频或图卡需要新的资源 ID，不能覆盖旧版所引用的资源。托管走 HTTPS 时，按部署方式传递受信协议或设 `STUDY_SECURE_COOKIE=1`。
 

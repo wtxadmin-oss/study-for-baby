@@ -1,4 +1,4 @@
-"""Production React bundle, 390px Chromium, synthetic camera/SDK and rooms.
+"""Production React bundle, 390px Chromium, synthetic camera/worker transport and rooms.
 
 Exercise the permission, startup and answer clocks independently. This
 does not test a real phone camera or real MediaPipe inference.
@@ -17,23 +17,6 @@ sid = "00000000-0000-4000-8000-000000000001"
 course = {"course_id":"my-toys","title":"My Toys","version":1,"step_id":"S04",
           "prompt":"Show me the ball.", "flow":"full","timeout_seconds":5}
 vision = {"session_id":sid,"course":course,"phase":"vision","result":None,"evidence":[]}
-sdk = """
-export const FilesetResolver = {forVisionTasks: async () => ({})};
-export const ObjectDetector = {createFromOptions: () => new Promise(resolve => {
-  window.cameraTest.finishModel = () => resolve({
-    detectForVideo: (_video,at) => {
-      const state=window.cameraTest;
-      if(state.timing){
-        state.startTimes.push(at);
-        state.inferenceOffset+=state.inferenceCost;
-        state.finishTimes.push(performance.now());
-      }
-      return {detections:state.detections || []};
-    },
-    close: () => window.cameraTest.closedModels++
-  });
-})};
-"""
 init = """
 (() => {
   const state = window.cameraTest = {stream:null, closedModels:0, grant:null, finishModel:null};
@@ -50,6 +33,32 @@ init = """
     });
   }});
   HTMLVideoElement.prototype.play=()=>state.stallVideo ? new Promise(resolve => {state.finishVideo=resolve;}) : Promise.resolve();
+  // Virtual-clock controller tests use a deterministic worker transport.
+  // Real ImageBitmap transfer and actual inference are covered by the
+  // separate local_vision/unit_object/responsiveness browser tests.
+  window.createImageBitmap=async video=>{
+    const bitmap={width:video.videoWidth,height:video.videoHeight,close(){state.closedBitmaps=(state.closedBitmaps||0)+1;}};
+    if(state.stallCapture)return new Promise(resolve=>{state.finishCapture=()=>resolve(bitmap);});
+    return bitmap;
+  };
+  window.Worker=class {
+    postMessage(data){
+      if(data.kind==='init'){
+        state.finishModel=()=>this.onmessage?.({data:{kind:'ready'}});
+        return;
+      }
+      state.postedFrames=(state.postedFrames||0)+1;
+      const at=data.at;
+      if(state.timing){
+        state.startTimes.push(at);state.inferenceOffset+=state.inferenceCost;
+        state.finishTimes.push(performance.now());
+      }
+      data.bitmap.close();
+      const result={kind:'result',sequence:data.sequence,at,detections:state.detections||[],duration:state.inferenceCost||0};
+      queueMicrotask(()=>this.onmessage?.({data:result}));
+    }
+    terminate(){state.closedModels++;}
+  };
   sessionStorage.setItem('study-for-baby-s04', '""" + sid + """');
 })()
 """
@@ -96,7 +105,6 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
             page=ctx.new_page()
             page.clock.install()
             page.route("**/api/**",api)
-            page.route("**/assets/vision_bundle-*.js",lambda route:route.fulfill(status=200,content_type="text/javascript",body=sdk))
             page.goto(origin)
             page.get_by_role("button",name="打开摄像头").click()
             page.wait_for_function("typeof cameraTest.grant === 'function'")
@@ -134,7 +142,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         ctx.close()
 
         # The startup deadline releases the camera and records an unavailable
-        # observation, not a wrong answer. A late detector must close exactly once.
+        # observation, not a wrong answer. The stalled worker must terminate exactly once; late replies are ignored.
         ctx,page,events=scenario()
         grant(page)
         page.clock.fast_forward(21_000)
@@ -148,7 +156,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         ctx.close()
 
         # A stalled video.play after permission is bounded by the same
-        # startup deadline, even before the SDK is imported.
+        # startup deadline, even before the worker is created.
         ctx,page,events=scenario()
         page.evaluate("cameraTest.stallVideo=true;cameraTest.grant()")
         page.wait_for_function("typeof cameraTest.finishVideo === 'function'")
@@ -185,8 +193,32 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         page.clock.fast_forward(30_000)
         assert events==["camera_unavailable"]
         ctx.close()
+        # A pending bitmap conversion cannot outlive the camera generation.
+        # Even if the promise eventually returns, close before transferring.
+        ctx,page,events=scenario(custom=True)
+        grant(page)
+        page.evaluate("cameraTest.stallCapture=true;cameraTest.finishModel()")
+        page.wait_for_function("typeof cameraTest.finishCapture==='function'")
+        page.get_by_role("button",name="停止摄像头",exact=True).click()
+        released(page)
+        page.evaluate("cameraTest.finishCapture()")
+        page.wait_for_function("cameraTest.closedBitmaps===1")
+        assert not events and page.evaluate("!cameraTest.postedFrames && cameraTest.closedModels===1")
+        ctx.close()
+        # A hung capture must also obey the independent response deadline,
+        # without waiting for the snapshot's Promise to resolve.
+        ctx,page,events=scenario(custom=True,timeout=1)
+        grant(page)
+        page.evaluate("cameraTest.stallCapture=true;cameraTest.finishModel()")
+        page.wait_for_function("typeof cameraTest.finishCapture==='function'")
+        advance_to_event(page,1500)
+        released(page)
+        page.evaluate("cameraTest.finishCapture()")
+        page.wait_for_function("cameraTest.closedBitmaps===1")
+        assert len(events)==1 and events[0]["kind"]=="timeout" and page.evaluate("!cameraTest.postedFrames")
+        ctx.close()
         # Continuous high-confidence background distractor must not submit a wrong answer.
-        # Samples are generated by the controlled SDK and video timing, not a model accuracy test.
+        # Samples are generated by the controlled worker transport and video timing, not a model accuracy test.
         def detections(page, category, box=(200,120,240,240), score=.93):
             x,y,w,h=box
             page.evaluate("(d)=>cameraTest.detections=d", [{"categories":[{"categoryName":category,"score":score}],"boundingBox":{"originX":x,"originY":y,"width":w,"height":h}}])
@@ -329,7 +361,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         assert len(events)==1 and events[0]["kind"]=="timeout",events
         released(page);ctx.close()
         browser.close()
-    print("PASS camera startup, framing, fresh/stale alternatives, frozen decoder, simulated 400ms acceptance, 600ms stale, late deadline and expired confirmation, no duplicate events")
+    print("PASS camera startup, framing, fresh/stale alternatives, frozen decoder, 400ms acceptance, 600ms stale, late deadline, expired confirmation, canceled and stalled frame capture, no duplicate events")
 finally:
     http.shutdown()
     thread.join(5)

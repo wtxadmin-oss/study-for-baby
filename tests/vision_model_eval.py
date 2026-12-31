@@ -41,7 +41,7 @@ rules=subprocess.check_output([os.environ.get("SFB_NODE","node"),"-e",
     "process.stdout.write(ts.transpileModule(fs.readFileSync('src/vision-targets.ts','utf8'),"
     "{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText)"],
     cwd=FRONT)
-bundle=next((DIST/"assets").glob("vision_bundle-*.js"))
+bundle=FRONT/"node_modules/@mediapipe/tasks-vision/vision_bundle.mjs"
 assets={"/":(b"<!doctype html><meta charset=utf-8><title>Offline vision evaluation</title>","text/html"),
         "/vision.js":(bundle.read_bytes(),"text/javascript"),"/rules.js":(rules,"text/javascript")}
 for path in sorted((DIST/"vendor/wasm").glob("*")):

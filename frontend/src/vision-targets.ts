@@ -30,7 +30,7 @@ export function classifyVisionFrame(categories: readonly Category[], target:Visi
 // The media dimensions and bounding boxes are detector coordinates, not CSS
 // pixels. Only one complete, sufficiently large central object is a candidate.
 type Box={originX:number;originY:number;width:number;height:number};
-type Detection={categories:readonly Category[];boundingBox?:Box};
+export type Detection={categories:readonly Category[];boundingBox?:Box};
 type Rect={left:number;top:number;right:number;bottom:number};
 type Candidate={kind:'candidate';choice:VisionTarget|'other';category:string;confidence:number;box:Rect};
 export type VisionFrame=Candidate|{kind:'guide';reason:'search'|'move'|'one'|'clear';weak:number};
@@ -78,7 +78,7 @@ const minimumYieldMs=40;
 export type VisionTiming={kind:'fresh'|'stale';delayMs:number}|{kind:'deadline'};
 
 // The freshness budget applies to a captured frame, not just the time before
-// the synchronous model ran. Avoid adding a full 180ms to every inference.
+// the local model ran. Avoid adding a full 180ms to every inference.
 export function visionTiming(started:number,finished:number,deadline:number):VisionTiming{
   if(finished>=deadline)return {kind:'deadline'};
   const duration=finished-started;

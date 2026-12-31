@@ -3,6 +3,9 @@ import base64
 import hashlib
 import json
 import os
+import secrets
+import ssl
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -69,7 +72,19 @@ media_runtime._request=forbidden
 
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
 schema="unit_object_browser_"+uuid4().hex
-origin="http://127.0.0.1:18093"
+tls=os.getenv("SFB_UNIT_OBJECT_TLS")=="1"
+origin="https://127.0.0.1:18443" if tls else "http://127.0.0.1:18093"
+proxy=None
+if tls:
+    work=Path(os.environ["SFB_PILOT_WORK"]).resolve(strict=True)
+    cert=work/"tls-cert.pem";keyfile=work/"tls-key.pem"
+    os.environ.update(STUDY_PILOT_MODE="1",STUDY_SECURE_COOKIE="1",STUDY_PUBLIC_ORIGIN=origin,
+        STUDY_EDITOR_KEY=secrets.token_urlsafe(32),SFB_HTTP_PORT="18093",NODE_EXTRA_CA_CERTS=str(cert))
+    openssl=os.environ["SFB_PILOT_OPENSSL"]
+    pub=subprocess.check_output([openssl,"x509","-in",str(cert),"-pubkey","-noout"])
+    der=subprocess.check_output([openssl,"pkey","-pubin","-outform","DER"],input=pub)
+    pin=base64.b64encode(hashlib.sha256(der).digest()).decode()
+    verify=ssl.create_default_context(cafile=str(cert))
 with psycopg.connect(dsn) as conn:
     conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
 server=thread=None
@@ -77,17 +92,27 @@ try:
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["STUDY_READING_STORAGE"]=tmp
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(Path(tmp)/"owned-media")
+        if tls:
+            cfg=Path(tmp)/"Caddyfile"
+            cfg.write_text("{\n admin off\n auto_https off\n}\n"+origin+" {\n bind 127.0.0.1\n tls \""+
+                cert.as_posix()+"\" \""+keyfile.as_posix()+"\"\n import \""+
+                (root/"deploy/Caddyfile.pilot-routes").as_posix()+"\"\n}\n",encoding="utf-8")
+            caddy=os.environ["SFB_PILOT_CADDY"]
+            subprocess.run([caddy,"validate","--config",str(cfg),"--adapter","caddyfile"],check=True,capture_output=True)
+            proxy=subprocess.Popen([caddy,"run","--config",str(cfg),"--adapter","caddyfile"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         db=PostgreSQL(dsn,schema);db.migrate()
         server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18093,log_level="warning",access_log=False))
         thread=threading.Thread(target=server.run,daemon=True);thread.start()
         for _ in range(100):
             try:
-                if urlopen(origin+"/api/health",timeout=1).status==200:break
+                if urlopen(origin+"/api/health",timeout=1,context=verify if tls else None).status==200:break
             except OSError:time.sleep(.1)
         else:raise RuntimeError("API failed to start.")
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=["--no-sandbox"])
-            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+            args=["--no-sandbox"]+(["--ignore-certificate-errors-spki-list="+pin,"--disable-background-networking"] if tls else [])
+            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=args)
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,
+                **({"extra_http_headers":{"Origin":origin}} if tls else {}))
             ctx.add_init_script(init)
             external=[];writes=[];assets=[];sockets=[]
             def gate(route):
@@ -103,8 +128,17 @@ try:
             page.on("response",lambda r:assets.append((r.url,r.status)) if "/vendor/" in r.url else None)
             base=origin+"/api/family/library"
             def click(name):page.get_by_role("button",name=name,exact=True).click()
-            key=ctx.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
-            page.goto(origin+"/?mode=family")
+            if tls:
+                editor=browser.new_context(extra_http_headers={"Origin":origin})
+                signed=editor.request.post(origin+"/api/studio/login",data={"key":os.environ["STUDY_EDITOR_KEY"]})
+                assert signed.ok,signed.status
+                key=editor.request.post(origin+"/api/studio/families").json()["key"]
+                editor.close()
+            else:
+                key=ctx.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
+            response=page.goto(origin+"/?mode=family")
+            assert page.evaluate("isSecureContext")
+            if tls:assert response.header_value("permissions-policy")=="camera=(self), microphone=()"
             page.get_by_label("家长凭证").fill(key);click("家长登录")
             expect(page.get_by_role("region",name="家庭教材架")).to_be_visible()
             def upload_reader(title,lines):
@@ -221,6 +255,7 @@ try:
             assert [e["result"] for e in ctx.request.get(url).json()["evidence"]]==["reading_viewed","unit_object_observed","reading_viewed","comprehension_correct","unit_object_unverified","workbook_attempted"]
             progress=ctx.request.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"][0]["unit_progress"]
             assert progress["objects"]=={"total":2,"observed":1,"unverified":1} and progress["understanding"]["correct"]==1
+            assert any("/vendor/vision-worker.js" in u and code==200 for u,code in assets)
             assert any("/ball-detector.tflite" in u and code==200 for u,code in assets)
             assert any(".wasm" in u and code==200 for u,code in assets)
             vision=[event for event in writes if event["kind"]=="vision"]
@@ -233,8 +268,10 @@ try:
             if profile.get_attribute("aria-pressed")!="true":profile.click()
             expect(page.get_by_role("region",name="原书单元学习证据")).to_contain_text("原页实物互动：1 / 2 项镜头匹配，1 项未验证")
             browser.close()
-            print("PASS real pinned camera detector observed cup on controlled 2D display; exact original page targets, explicit draft and restore, local-only structured evidence, skip second, 390/320, independent understanding and workbook, parent record.")
+            print(("HTTPS pilot: " if tls else "localhost: ")+"PASS real pinned camera detector observed cup on controlled 2D display; exact original page targets, explicit draft and restore, local-only structured evidence, skip second, 390/320, independent understanding and workbook, parent record.")
 finally:
+    if proxy:
+        proxy.terminate();proxy.wait(timeout=10)
     if server:
         server.should_exit=True;thread.join(10)
     with psycopg.connect(dsn) as conn:
