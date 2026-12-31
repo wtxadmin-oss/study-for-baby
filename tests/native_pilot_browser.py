@@ -29,13 +29,33 @@ from test_transcript_windows import original_windows
 from test_reader_ocr import scan_pdf_bytes
 
 launcher=[sys.executable,str(repo/"scripts/native_pilot.py")]
-origin="https://127.0.0.1:18443"
+standard=os.getenv("SFB_NATIVE_STANDARD_HTTPS")=="1"
+origin="https://sfb-pilot.test" if standard else "https://127.0.0.1:18443"
+wire_origin="https://127.0.0.1:18443"
+authority="sfb-pilot.test" if standard else "127.0.0.1:18443"
 ports=[25593,18093,18443]
+browser_args=["--disable-background-networking","--no-proxy-server"]
+# This is an isolated loopback fixture. Do not send the test-only domain to
+# an inherited proxy; browser routing below permits only this test origin.
+browser_env={k:v for k,v in os.environ.items() if "proxy" not in k.lower()}
+sys.path.insert(0,str(repo/"scripts"))
+from native_pilot import origin_details,listener_port,PilotError
+assert origin_details("https://sfb-pilot.test")==("sfb-pilot.test",443)
+assert listener_port({"origin":"https://127.0.0.1:18443"})==18443
+assert listener_port({"origin":"https://sfb-pilot.test","edge_port":18443})==18443
+for invalid in ("https://sfb-pilot.test:443","https://SFB-pilot.test","https://sfb-pilot.test/",
+                "https://sfb-pilot.test:0443","http://sfb-pilot.test"):
+    try:origin_details(invalid);raise AssertionError("Noncanonical origin accepted")
+    except PilotError:pass
+if standard:
+    # Real Chromium logically requests the ordinary portless HTTPS origin.
+    # Only DNS/connect routing is disposable; Origin/Host are not rewritten.
+    browser_args.append("--host-resolver-rules=MAP sfb-pilot.test:443 127.0.0.1:18443, MAP * ~NOTFOUND")
 root=work/"native-deployment"
 cert,key=work/"native-cert.pem",work/"native-key.pem"
 assert not root.exists()
 subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),
-    "-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1"],
+    "-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1,DNS:sfb-pilot.test"],
     check=True,capture_output=True,timeout=30)
 key.chmod(0o600)
 context=ssl.create_default_context(cafile=str(cert))
@@ -62,6 +82,7 @@ def init(path=root,extra=()):
     args=["--revision",revision,"--origin",origin,"--pg-port",str(ports[0]),"--http-port",str(ports[1]),
           "--pg-bin",os.environ["SFB_NATIVE_PG_BIN"],"--caddy",os.environ["SFB_PILOT_CADDY"],
           "--cert",str(cert),"--key",str(key),"--ca",str(cert),"--confirm-new-independent-pilot"]
+    if standard:args.extend(["--edge-port",str(ports[2])])
     for lib in os.environ.get("SFB_NATIVE_PG_LIBRARIES","").split(os.pathsep):
         if lib:args.extend(["--pg-library-path",lib])
     return launch("init",path,*args,*extra)
@@ -75,7 +96,7 @@ def start(path=root):
                 if proc.poll() is not None:
                     raise AssertionError("Native launcher exited: "+proc.stdout.read()[-1200:])
                 try:
-                    r=client.get(origin+"/api/health",timeout=.8)
+                    r=client.get(wire_origin+"/api/health",headers={"Host":authority},timeout=.8)
                     if r.status_code==200 and r.headers["cache-control"]=="no-store":
                         assert launch("status",path).returncode==0
                         return proc
@@ -95,7 +116,7 @@ def stop(proc):
     if proc:assert proc.returncode==0,proc.stdout.read()[-1200:]
 
 def client():
-    return httpx.Client(base_url=origin,verify=context,trust_env=False,headers={"Origin":origin},timeout=30)
+    return httpx.Client(base_url=wire_origin,verify=context,trust_env=False,headers={"Origin":origin,"Host":authority},timeout=30)
 
 def ok(response,status=200):
     assert response.status_code==status,(response.status_code,response.text[:200])
@@ -115,11 +136,16 @@ def provision(path=root):
 def login(page,secret):
     page.goto(origin+"/?mode=family")
     page.get_by_label("家长凭证").fill(secret)
-    page.get_by_role("button",name="家长登录",exact=True).click()
+    with page.expect_request(lambda r:r.url==origin+"/api/family/login" and r.method=="POST") as req:
+        page.get_by_role("button",name="家长登录",exact=True).click()
+    assert req.value.all_headers().get("origin")==origin
+    assert page.evaluate("location.origin")==origin
     expect(page.get_by_role("region",name="家庭教材架")).to_be_visible(timeout=20000)
 
 assert all(port_closed(p) for p in ports)
 init()
+config=json.loads((root/"pilot.json").read_text())
+assert config["origin"]==origin and config["edge_port"]==ports[2]
 assert all(port_closed(p) for p in ports)
 assert launch("check").returncode==0
 # An existing application listener is never overwritten or stopped.
@@ -140,6 +166,10 @@ try:
     proc=start()
     family,foreign=provision()
     with client() as a,client() as b:
+        # A green health response alone would miss the default-port bug.
+        assert a.post("/api/family/login",headers={"Origin":"https://other.invalid"},json={"key":family}).status_code==403
+        with httpx.Client(base_url=wire_origin,verify=context,trust_env=False,headers={"Host":authority}) as missing:
+            assert missing.post("/api/family/login",json={"key":family}).status_code==403
         ok(a.post("/api/family/login",json={"key":family}));ok(b.post("/api/family/login",json={"key":foreign}))
         assert not a.get("/api/family/library/private-unit-voice-capability").json()["available"]
         assert not a.get("/api/family/library/readers/ocr-capability").json()["available"]
@@ -160,7 +190,7 @@ try:
     # TLS certificate; no external browser request is allowed.
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=[
-            "--no-sandbox","--ignore-certificate-errors-spki-list="+pin,"--disable-background-networking","--no-proxy-server"])
+            "--no-sandbox","--ignore-certificate-errors-spki-list="+pin,*browser_args],env=browser_env)
         ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
         ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
         ctx.add_init_script("""(()=>{window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
@@ -244,7 +274,7 @@ if os.getenv("SFB_NATIVE_OPTIONAL")=="1":
                 "model":str(m),"model_sha256":hashlib.sha256(m.read_bytes()).hexdigest()}
     cfg=work/"optional-native.json"
     cfg.write_text(json.dumps({"ocr":pinned(os.environ["SFB_TEST_OCR_EXECUTABLE"],os.environ["SFB_TEST_OCR_MODEL"]),
-        "source_asr":True,"child_asr":False,"asr":pinned(os.environ["STUDY_LOCAL_ASR_EXECUTABLE"],model)}))
+        "source_asr":True,"child_asr":standard,"asr":pinned(os.environ["STUDY_LOCAL_ASR_EXECUTABLE"],model)}))
     cfg.chmod(0o600)
     init(alt,("--offline-config",str(cfg)))
     proc=None
@@ -254,7 +284,7 @@ if os.getenv("SFB_NATIVE_OPTIONAL")=="1":
             ok(a.post("/api/family/login",json={"key":family}))
             assert ok(a.get("/api/family/library/private-unit-voice-capability"))["available"]
             assert ok(a.get("/api/family/library/readers/ocr-capability"))["available"]
-            assert a.get("/api/health").headers["permissions-policy"]=="camera=(self), microphone=()"
+            assert a.get("/api/health").headers["permissions-policy"]==("camera=(self), microphone=(self)" if standard else "camera=(self), microphone=()")
             scan=ok(a.post("/api/family/library/readers",data={"title":"Synthetic scan","rights":"true"},
                     files={"file":("scan.pdf",scan_pdf_bytes(["The book is on the table."]),"application/pdf")}),201)
             ocr=ok(a.post("/api/family/library/readers/"+scan["id"]+"/ocr/1",json={"confirm":True,"target":"private_server"}))
@@ -268,6 +298,76 @@ if os.getenv("SFB_NATIVE_OPTIONAL")=="1":
             reviewed=ok(a.post(route+"/private-unit-voice-review",json={"confirm_reviewed":True,"target":"private_server",
                         "receipt":data["receipt"],"indexes":[data["cues"][0]["index"]]}),201)
             assert a.get(route+"/unit-voice/"+reviewed["id"]+"/audio?digest="+reviewed["digest"]).content.startswith(b"RIFF")
+            if standard:
+                # Exercise the *same portless origin* for actual WSS, independent
+                # guardian grant, one-use ticket, and synthetic adult voice.
+                pair,brief,*_=fixture(a)
+                ok(a.post("/api/family/paired-reader-authoring-jobs",json=brief),202)
+                job="/api/family/authoring-jobs/"+brief["request_id"]
+                for _ in range(100):
+                    result=ok(a.get(job))
+                    if result.get("status")=="succeeded":break
+                    assert result.get("status")!="failed"
+                    time.sleep(.3)
+                else:raise AssertionError("Optional paired preparation did not finish.")
+                ok(a.post(job+"/approve"))
+                learner=ok(a.post("/api/family/learners",json={"label":"Synthetic voice test","consent":True}),201)["id"]
+                learner_path="/api/family/learners/"+learner
+        if standard:
+            audiofile=work/"canonical-ws.webm"
+            subprocess.run(["ffmpeg","-v","error","-nostdin","-i",str(wav),"-t","5","-map_metadata","-1",
+                            "-ac","1","-c:a","libopus",str(audiofile)],check=True,timeout=30)
+            payload=base64.b64encode(audiofile.read_bytes()).decode()
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=[
+                    "--no-sandbox","--ignore-certificate-errors-spki-list="+pin,*browser_args],env=browser_env)
+                ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
+                ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
+                ctx.add_init_script("""(()=>{window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
+                    Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],
+                    cancel(){},speak(line){line.onstart?.();setTimeout(()=>line.onend?.(),10);}}});})()""")
+                p=ctx.new_page();p.set_default_timeout(30000);login(p,family)
+                p.get_by_label("课程来源").select_option("reader")
+                p.get_by_role("button",name="开始上课",exact=True).click()
+                expect(p.get_by_role("button",name="读完这一页，继续")).to_be_enabled()
+                sid=p.evaluate("sessionStorage.getItem('study-for-baby-s04')")
+                room_path="/api/classrooms/"+sid
+                def call(path,method="GET",body=None):
+                    return p.evaluate("""async ({path,method,body})=>{const r=await fetch(path,{method,cache:'no-store',
+                      ...(body===null?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+                      return {status:r.status,data:await r.json()};}""",dict(path=path,method=method,body=body))
+                before=call(room_path)["data"];activity=before["activity"]["id"]
+                media_path=room_path+"/media"
+                ticket_path="/api/family/classrooms/"+sid+"/private-speech-ticket"
+                assert not call(media_path)["data"]["local_speech"]
+                assert call(ticket_path,"POST",{"activity_id":activity})["status"]==403
+                assert call(learner_path+"/private-speech-consent","PUT",{"consent":True})["status"]==200
+                assert call(media_path)["data"]["local_speech_target"]=="private_server"
+                ticket_result=call(ticket_path,"POST",{"activity_id":activity})
+                assert ticket_result["status"]==200
+                message={"kind":"speech","consent":True,"activity_id":activity,"private_ticket":ticket_result["data"]["ticket"],
+                         "mime":"audio/webm","payload":payload}
+                def speech_ws():
+                    return p.evaluate("""async ({path,body})=>await new Promise(resolve=>{
+                        const w=new WebSocket(location.origin.replace('https:','wss:')+path);
+                        const timer=setTimeout(()=>{w.close();resolve({status:'timeout'})},35000);
+                        const done=value=>{clearTimeout(timer);resolve(value);w.close()};
+                        w.onopen=()=>w.send(JSON.stringify(body));
+                        w.onmessage=e=>done(JSON.parse(e.data));w.onerror=()=>done({status:'denied'});
+                        w.onclose=()=>done({status:'closed'});
+                    })""",dict(path=media_path+"/local-speech",body=message))
+                received=speech_ws()
+                assert received["status"]=="draft" and "ball" in received["text"].lower(),received
+                assert speech_ws()["status"]=="unverified"
+                assert call(room_path)["data"]==before  # no scored or speech evidence written
+                cookie=next(c for c in ctx.cookies() if c["name"].startswith("sfb_classroom_"))
+                with httpx.Client(base_url=wire_origin,verify=context,trust_env=False,timeout=10) as wrong:
+                    rejected=wrong.get(media_path+"/local-speech",headers={"Host":authority,"Origin":"https://other.invalid",
+                        "Cookie":cookie["name"]+"="+cookie["value"],"Connection":"Upgrade","Upgrade":"websocket",
+                        "Sec-WebSocket-Version":"13","Sec-WebSocket-Key":base64.b64encode(os.urandom(16)).decode()})
+                    assert rejected.status_code==403
+                browser.close()
+                print("PASS canonical portless real WSS, private grant/ticket, actual synthetic recognition, replay and wrong Origin denied.",flush=True)
     finally:
         if proc:stop(proc)
-print("PASS new sealed native launch, named staff, synthetic paired private lesson, physical process restart and backup, disabled inherited providers, tamper/lock refusal, optional actual OCR and ASR if selected.")
+print(f"PASS origin={origin}, actual new sealed native launch, named staff, synthetic paired private lesson, physical process restart and backup, disabled inherited providers, tamper/lock refusal, optional actual OCR and ASR if selected.")

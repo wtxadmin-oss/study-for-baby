@@ -95,14 +95,25 @@ def port(value):
 
 
 def origin_details(origin):
+    """Browser-facing origin, not the local TLS listener address."""
     try:
         u=urlsplit(origin)
-        require(u.scheme=="https" and u.hostname and re.fullmatch(r"[A-Za-z0-9.-]+",u.hostname)
-                and u.port and not (u.username or u.password or u.path or u.query or u.fragment)
-                and origin=="https://"+u.netloc, "Origin must be exact https://hostname:port (no path).")
-        return u.hostname, port(u.port)
+        require(u.scheme=="https" and u.hostname and re.fullmatch(r"[a-z0-9.-]+",u.hostname)
+                and not (u.username or u.password or u.path or u.query or u.fragment),
+                "Origin must be a canonical HTTPS origin without a path.")
+        external=443 if u.port is None else u.port
+        canonical="https://"+u.hostname+(":"+str(external) if external!=443 else "")
+        require(1<=external<=65535 and origin==canonical,
+                "Use the exact browser HTTPS origin (omit the default :443).")
+        return u.hostname,external
     except ValueError as e:
         raise PilotError("Invalid dedicated HTTPS origin.") from e
+
+
+def listener_port(c):
+    # Existing initialized non-default-port pilots have no edge_port field.
+    _,external=origin_details(c["origin"])
+    return port(c.get("edge_port",external))
 
 
 def free_port(number):
@@ -209,7 +220,7 @@ def verify_config(root,c):
     require(c["format"]==FORMAT and re.fullmatch(r"[0-9a-f]{40}",c["revision"]) and
             SHA.fullmatch(c["release_digest"]) and re.fullmatch(r"[0-9]{10,30}",c["cluster_id"]),
             "Invalid initialized pilot metadata.")
-    _,edge=origin_details(c["origin"])
+    edge=listener_port(c)
     require(len({port(c["pg_port"]),port(c["http_port"]),edge})==3,"Pilot ports must be distinct.")
     values=[c[k] for k in ("app_password","admin_password","editor_key","reviewer_key")]+list(c["edge_keys"].values())
     require(set(c["edge_keys"])=={"ocr","child_asr","source_asr"} and all(TOKEN.fullmatch(x) for x in values)
@@ -352,7 +363,8 @@ def init(args):
     require(not root.exists(),"Initialize a new private root; existing paths are never adopted.")
     require(root!=REPO and REPO not in root.parents and root not in REPO.parents,
             "Pilot runtime and source checkout must be separate trees.")
-    _,edge=origin_details(args.origin)
+    _,external=origin_details(args.origin)
+    edge=port(args.edge_port if args.edge_port is not None else (8443 if external==443 else external))
     require(len({port(args.pg_port),port(args.http_port),edge})==3,"Pilot ports must be distinct.")
     for p in (args.pg_port,args.http_port,edge):free_port(p)
     require(re.fullmatch(r"[0-9a-f]{40}",args.revision) and
@@ -402,7 +414,7 @@ def init(args):
     shutil.copytree(REPO/"frontend/dist",root/"release/web")
     require((root/"release/web/index.html").is_file(),"Frontend build did not produce index.html.")
     c={"format":FORMAT,"revision":args.revision,"release_digest":tree_digest(root/"release"),
-       "origin":args.origin,"pg_port":args.pg_port,"http_port":args.http_port,"pg_bin":str(pg_bin),
+       "origin":args.origin,"edge_port":edge,"pg_port":args.pg_port,"http_port":args.http_port,"pg_bin":str(pg_bin),
        "pg_library_path":libs,"caddy":caddy,"tls":tls,"offline":off,
        **{k:secrets.token_urlsafe(32) for k in ("app_password","admin_password","editor_key","reviewer_key")},
        "edge_keys":{k:secrets.token_urlsafe(32) for k in ("ocr","child_asr","source_asr")}}
@@ -427,11 +439,13 @@ def init(args):
 
 
 def health(root,c):
-    host,edge=origin_details(c["origin"])
+    host,_=origin_details(c["origin"])
+    edge=listener_port(c)
+    authority=urlsplit(c["origin"]).netloc
     context=ssl.create_default_context(cafile=str(root/"tls/ca.pem") if "ca.pem" in c["tls"] else None)
     with socket.create_connection(("127.0.0.1",edge),timeout=2) as raw:
         with context.wrap_socket(raw,server_hostname=host) as sock:
-            sock.sendall(f"GET /api/health HTTP/1.1\r\nHost: {host}:{edge}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            sock.sendall(f"GET /api/health HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n".encode("ascii"))
             response=http.client.HTTPResponse(sock);response.begin()
             require(response.status==200 and response.getheader("Cache-Control")=="no-store"
                     and json.loads(response.read(2048))=={"status":"ok"},"TLS application health failed.")
@@ -440,13 +454,15 @@ def health(root,c):
 def caddyfile(root,c):
     # A new per-run file in the owned root. Never modify machine-level Caddy.
     def quote(p):return json.dumps(str(p))
-    return ("{\n admin off\n auto_https off\n}\n"+c["origin"]+" {\n bind 127.0.0.1\n tls "+
+    host,_=origin_details(c["origin"])
+    site=f"https://{host}:{listener_port(c)}"
+    return ("{\n admin off\n auto_https off\n}\n"+site+" {\n bind 127.0.0.1\n tls "+
             quote(root/"tls/cert.pem")+" "+quote(root/"tls/key.pem")+"\n import "+
             quote(root/"release/deploy/Caddyfile.pilot-routes")+"\n}\n")
 
 
 def serve(root,c):
-    _,edge=origin_details(c["origin"])
+    edge=listener_port(c)
     with lock(root):
         free_port(c["http_port"]);free_port(edge)
         cfg=root/"tmp"/("Caddyfile-"+secrets.token_hex(8))
@@ -471,7 +487,7 @@ def serve(root,c):
                         try:health(root,c);break
                         except (OSError,PilotError):time.sleep(.25)
                     else:raise PilotError("Verified HTTPS health did not become ready.")
-                    print(f"READY {c['origin']} (loopback only), revision {c['revision']}, ledger {ledger}",flush=True)
+                    print(f"READY origin {c['origin']}; loopback TLS 127.0.0.1:{edge} (not public); revision {c['revision']}, ledger {ledger}",flush=True)
                     while not interrupted:
                         require(database_process.poll() is None and api.poll() is None and proxy.poll() is None,"Pilot process exited; stop both services.")
                         time.sleep(.3)
@@ -503,6 +519,7 @@ def main():
     for name in ("root","revision","origin","pg-bin","caddy","cert","key"):
         create.add_argument("--"+name,required=True)
     create.add_argument("--pg-port",type=int,required=True);create.add_argument("--http-port",type=int,required=True)
+    create.add_argument("--edge-port",type=int,help="Separate nonprivileged loopback TLS port (default 8443 for standard HTTPS)")
     create.add_argument("--ca");create.add_argument("--pg-library-path",action="append",default=[])
     create.add_argument("--offline-config")
     create.add_argument("--confirm-new-independent-pilot",action="store_true",required=True)

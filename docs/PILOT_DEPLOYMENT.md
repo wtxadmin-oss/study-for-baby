@@ -214,3 +214,12 @@ python scripts/native_pilot.py serve --root /srv/sfb-pilot
 backup 必须持有独占运行锁：若服务已运行直接拒绝，不自动停止它。仅启动自己的数据库，验证 cluster/ledger，核对原件引用、完整五类资产和 PG dump 的摘要；输出到根目录的全新 `backups/<name>`，验证后关闭数据库。备份敏感，只在专用私有存储保留并管理 retention。升级或恢复到新 release **必须另建独立恢复库和空资产根**，按 RECOVERY.md 验证完整备份、在独立环境演练升级及回滚，复核撤回授权和会话后才切换真实入口；启动器不进行原地迁移、自动切换或公共暴露。pilot.json、私有 TLS 及运维密钥不在数据备份内，需独立加密保存/按运维方案轮换。
 
 验收入口 `tests/native_pilot_browser.py` 只允许显式一次性独立测试目录和端口（25593、18093、18443），新建集群、编译并封存开发快照、真实 TLS Chromium 390px、两独立家庭和教研/审核账号、合成配对原书与练习册、原步骤证据、重新启动 PostgreSQL/API/Caddy、复习数据以及实际备份。还测试运行时备份拒绝、篡改拒绝、继承模型/DB 配置不生效；可选 `SFB_NATIVE_OPTIONAL=1` 用独立固定的 OCR/ASR 文件实际识别合成扫描页与短原音。完整备份独立恢复、旧版回滚另由既有回归覆盖。外部端口、公网证书、实际手机真机和授权出版社材料仍是独立验收门槛。
+
+
+### 标准 HTTPS 域名与本地端口必须分开
+
+手机/浏览器的规范 Origin 是用户最终访问的地址：标准 HTTPS 443 必须写成 `--origin https://pilot.example.com`（不写 `:443`，无斜杠）；原生试点的 TLS 监听仍然只能为本机非特权端口，例如 `--edge-port 18443`。标准 Origin 未指定本地端口时默认为 8443；旧的非标准 HTTPS 地址如 `https://127.0.0.1:18443` 未指定监听端口时沿用 18443，已初始化的旧非标准端口配置也继续兼容。显式 `:443`、非规范大小写及尾斜杠拒绝初始化。三个本机监听端口仍必须各异且未被占用。
+
+此设计不改变认证或授权：FastAPI 只接收真实规范 Origin，私有 OCR、ASR 与 WebSocket 还要校验真实 Host、HTTPS/WSS scheme 和专用边缘凭证。健康探针连接本机 TLS 端口，使用外部规范主机名作为 SNI 和 Host，完整验证证书；不把本机端口伪装成浏览器 Origin，也不改写浏览器发来的 Origin/Host。真实外部入口仍需独立批准并配置 TLS（例如将专用域名的 443 安全地转发到本机 TLS 端口，保留原始规范 Host、Origin 和 WSS）。原生启动器本身不会监听公网或绑定 443，不会自动发布域名。
+
+额外验收 `SFB_NATIVE_STANDARD_HTTPS=1 python tests/native_pilot_browser.py`：独立测试域名 `https://sfb-pilot.test`，Chromium 仅将该域名的 443 连接路由到临时 Caddy 18443；浏览器地址、实际登录请求 Origin 与 WSS 保持标准端口省略。完整私有配对课堂真实登录、写入、重启恢复、独立复习和备份，并拒绝错误/缺失 Origin；与原非标准端口用例分别验证。另开 `SFB_NATIVE_OPTIONAL=1` 配置经校验离线运行时，验证实际 OCR、家长原音以及独立儿童语音授权的一次性 WSS 票据和合成成人英文录音（无真实孩子，无外部模型），错误 Origin 和重放拒绝，语音草稿不产生评分。这不是外部公网/真机验收，实际入口需另行验证后才能给用户链接。
