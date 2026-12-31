@@ -39,3 +39,15 @@ export function addCandidates(exercises:Exercise[],receipt:WorkbookCandidateRece
   const changedPages=new Set(additions.map(e=>e.page));
   return [...existing,...additions].sort((a,b)=>a.page-b.page||(changedPages.has(a.page)?position(a)-position(b):0));
 }
+
+
+// Printed pupil-book activities initially exclude potentially audio-dependent
+// instructions. They never inherit workbook draft wiring or source identity.
+export function eligiblePupilCandidates(exercises:Exercise[],receipt:WorkbookCandidateReceipt):Candidate[]{
+  return eligibleCandidates(exercises,receipt).filter(c=>!c.audio_may_be_required);
+}
+export function addPupilCandidates(exercises:Exercise[],receipt:WorkbookCandidateReceipt,selected:Set<string>):Exercise[]{
+  const allowed=eligiblePupilCandidates(exercises,receipt).filter(c=>selected.has(candidateKey(c)));
+  if(allowed.length!==selected.size)return exercises;
+  return addCandidates(exercises,receipt,new Set(allowed.map(candidateKey)));
+}

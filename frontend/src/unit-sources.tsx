@@ -120,7 +120,7 @@ export function UnitSources({readers,onQueued,manifestSelection}:{readers:Reader
 
 type FamilyAudio={id:string;name:string;mime:string;size:number};
 
-function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:{readerId:string;readerSha:string;page:number;onSelect:(label:string)=>void;region?:WorkbookRegion;onRegion:(region:WorkbookRegion|undefined)=>void}){
+function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion,sourceLabel="练习册"}:{sourceLabel?:string;readerId:string;readerSha:string;page:number;onSelect:(label:string)=>void;region?:WorkbookRegion;onRegion:(region:WorkbookRegion|undefined)=>void}){
   const [opened,setOpened]=useState(false),[text,setText]=useState(''),[failed,setFailed]=useState(false),[selected,setSelected]=useState('');
   const [origin,setOrigin]=useState<'pdf_text'|'scan_unreviewed'|'guardian_reviewed_scan'|null>(null);
   const [draft,setDraft]=useState(''),[confirmed,setConfirmed]=useState(false),[ocr,setOcr]=useState(false),[loading,setLoading]=useState(false);
@@ -174,9 +174,9 @@ function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:
     if(next.right-next.left<10||next.bottom-next.top<10){setNotice('请圈选可见的题目区域，再点另一个角。');return;}
     onRegion(next);setCorner(null);setNotice('题目位置已选定。请再次核对原题及提示。');
   }
-  return <details onToggle={e=>setOpened(e.currentTarget.open)}><summary>查看原练习册活动页</summary>
+  return <details onToggle={e=>setOpened(e.currentTarget.open)}><summary>查看原{sourceLabel}活动页</summary>
     {opened&&<><div style={{position:'relative',display:'inline-block',maxWidth:'100%',lineHeight:0}}>
-      <img key={prefix+page} loading="lazy" src={'/api/'+prefix+'/page/'+page} alt="原练习册活动页"
+      <img key={prefix+page} loading="lazy" src={'/api/'+prefix+'/page/'+page} alt={"原"+sourceLabel+"活动页"}
         onLoad={e=>setImageReady(e.currentTarget.naturalWidth>0)} onError={()=>setImageReady(false)} onClick={mark}
         style={{display:'block',maxWidth:'100%',maxHeight:'48vh',width:'auto',height:'auto',cursor:savedScan?'crosshair':'default'}}/>
       {scanned&&imageReady&&region&&<span aria-label="已框选原题区域" style={{position:'absolute',pointerEvents:'none',boxSizing:'border-box',border:'3px solid #e89b15',background:'#f5b83b22',
@@ -185,10 +185,10 @@ function WorkbookPagePreview({readerId,readerSha,page,onSelect,region,onRegion}:
     </div>
       {scanned&&<div className="sfb-form">
         <p>扫描页：每页仅选一道原题。对照原图校对文字，然后在图片上点两个对角标记原题范围（不按 OCR 文字次序推断布局）。</p>
-        {ocr&&<button type="button" className="secondary" disabled={loading} onClick={()=>void scanAction(false)}>本机识别练习册英文</button>}
-        <label>扫描练习册校对文字<textarea maxLength={1800} disabled={loading} value={draft} onChange={e=>{setDraft(e.target.value);setConfirmed(false);onRegion(undefined);setCorner(null);}}/></label>
-        <label className="sfb-check"><input type="checkbox" checked={confirmed} disabled={loading} onChange={e=>setConfirmed(e.target.checked)}/>我已对照练习册原页校对文字。</label>
-        <button type="button" disabled={loading||!confirmed||!draft.trim()} onClick={()=>void scanAction(true)}>保存练习册校对文字</button>
+        {ocr&&<button type="button" className="secondary" disabled={loading} onClick={()=>void scanAction(false)}>本机识别{sourceLabel}英文</button>}
+        <label>扫描{sourceLabel}校对文字<textarea maxLength={1800} disabled={loading} value={draft} onChange={e=>{setDraft(e.target.value);setConfirmed(false);onRegion(undefined);setCorner(null);}}/></label>
+        <label className="sfb-check"><input type="checkbox" checked={confirmed} disabled={loading} onChange={e=>setConfirmed(e.target.checked)}/>我已对照{sourceLabel}原页校对文字。</label>
+        <button type="button" disabled={loading||!confirmed||!draft.trim()} onClick={()=>void scanAction(true)}>保存{sourceLabel}校对文字</button>
         <p>{!savedScan?'请先保存校对文字。':corner?'请点题目区域的另一个角。':region?'已标记一道原题。':'请在原图上点出题目区域。'}</p>
         <button type="button" className="secondary" onClick={()=>{onRegion(undefined);setCorner(null);}}>清除题目区域</button>
         {notice&&<p role="status">{notice}</p>}
@@ -206,6 +206,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [objective,setObjective]=useState('');
   const [checks,setChecks]=useState<ReadingCheckDraft[]>(()=>[newReadingCheck(pupil.first_page)]);
   const [exercises,setExercises]=useState<Exercise[]>(()=>[newExercise(workbook.first_page)]);
+  const [pupilExercises,setPupilExercises]=useState<Exercise[]>([]);
   const [busy,setBusy]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [suggestionScope,setSuggestionScope]=useState<'local'|'hosted'|null>(null),[suggestionCount,setSuggestionCount]=useState(1),[sharing,setSharing]=useState(false);
   const [dailySuggestions,setDailySuggestions]=useState(3);
@@ -228,7 +229,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [draftNotice,setDraftNotice]=useState('');
   const [draftConflict,setDraftConflict]=useState(false);
   const draftUrl=root+'/'+detail.id+'/draft';
-  const packet=pairedDraftPayload(objective,checks,exercises,pupilAudio,unitMedia,vocabulary,unitObjects);
+  const packet=pairedDraftPayload(objective,checks,exercises,pupilAudio,unitMedia,vocabulary,unitObjects,pupilExercises);
   const signature=JSON.stringify(packet);
   const dirty=signature!==savedSignature;
   const prepareKey=prepareLocatorKey(detail.id,detail.digest);
@@ -242,7 +243,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const formRef=useRef<HTMLFormElement|null>(null);
   const headingRef=useRef<HTMLHeadingElement|null>(null);
   const focusStep=useRef(false);
-  const issues=prepIssues(packet,exercises,pupil,workbook);
+  const issues=prepIssues(packet,exercises,pupil,workbook,pupilExercises);
   const complete=prepComplete(issues);
   const editingBlocked=busy||mediaResolving;
   function navigate(next:PrepStep){
@@ -302,10 +303,10 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   function applySaved(receipt:DraftReceipt){
     validateReceipt(receipt);
     const restored=receipt.draft?restorePairedDraft(receipt.draft):{
-      objective:'',checks:[newReadingCheck(pupil.first_page)],exercises:[newExercise(workbook.first_page)],pupilAudio:{},unitMedia:[],vocabulary:[],unitObjects:[]};
-    setObjective(restored.objective);setChecks(restored.checks);setExercises(restored.exercises);setPupilAudio(restored.pupilAudio);setUnitMedia(restored.unitMedia);setVocabulary(restored.vocabulary);setUnitObjects(restored.unitObjects);
+      objective:'',checks:[newReadingCheck(pupil.first_page)],exercises:[newExercise(workbook.first_page)],pupilAudio:{},unitMedia:[],vocabulary:[],unitObjects:[],pupilExercises:[]};
+    setObjective(restored.objective);setChecks(restored.checks);setExercises(restored.exercises);setPupilExercises(restored.pupilExercises);setPupilAudio(restored.pupilAudio);setUnitMedia(restored.unitMedia);setVocabulary(restored.vocabulary);setUnitObjects(restored.unitObjects);
     setReviewed(false);setSharing(false);setDraftConflict(false);setDraftRevision(receipt.revision);
-    setSavedSignature(JSON.stringify(pairedDraftPayload(restored.objective,restored.checks,restored.exercises,restored.pupilAudio,restored.unitMedia,restored.vocabulary,restored.unitObjects)));
+    setSavedSignature(JSON.stringify(pairedDraftPayload(restored.objective,restored.checks,restored.exercises,restored.pupilAudio,restored.unitMedia,restored.vocabulary,restored.unitObjects,restored.pupilExercises)));
     setDraftNotice(receipt.draft?'已读取保存的备课草稿。请重新核对原题与课程内容，尚未准备或发布课程。':'此配对还没有保存的备课草稿。');
   }
   useEffect(()=>{
@@ -373,6 +374,10 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   function confirmExercise(key:string,value:boolean){setExercises(v=>v.map(x=>x.key===key?{...x,confirm_reviewed:value}:x));setReviewed(false);}
   function addExercise(){setExercises(v=>v.length<12?[...v,newExercise(v[v.length-1].page)]:v);setReviewed(false);}
   function removeExercise(key:string){setExercises(v=>v.length>1?v.filter(x=>x.key!==key):v);setReviewed(false);}
+  function changePupilExercise(key:string,change:Partial<Exercise>){
+    setPupilExercises(old=>old.map(exercise=>exercise.key===key?{...exercise,...change,confirm_reviewed:false}:exercise));
+    setReviewed(false);
+  }
   const stripKey=({key,...value}:Exercise)=>value;
   async function prepare(){
     if(busy||mediaResolving||preparing.current||!complete||draftConflict||!reviewed||!visible('review'))return;
@@ -400,6 +405,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         const job=await familyRequest<{id:string;status:string}>('family/paired-reader-authoring-jobs','POST',
           {request_id:op.id,manifest_id:detail.id,objective,...readingCheckPayload(checks),
             ...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),
+            ...(pupilExercises.length?{pupil_exercises:pupilExercises.map(stripKey)}:{}),
             ...(packet.unit_media?{unit_media:packet.unit_media}:{}),
             ...(packet.reader_vocabulary?{reader_vocabulary:packet.reader_vocabulary}:{}),
             ...(packet.unit_objects?{unit_objects:packet.unit_objects}:{}),
@@ -412,7 +418,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         // the locator for correction. An ambiguous attempt keeps its identity.
         if(first&&state==='missing'&&['422','409','404','403','429'].includes(code)){
           clearOperation(op);setPrepareNotice('');
-          setError(code==='422'?'请核对理解题页码、各自的原页证据和不同问题。原练习册多道题必须按原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':
+          setError(code==='422'?'请核对理解题页码、各自的原页证据和不同问题。学生用书课堂原题及原练习册多道题必须按各自原页出现顺序，各题短语在同一页唯一且不重复；扫描页须保存校对文字并框选原题，每页仅一道。听音题还需与原页音轨标识一致。':
             code==='409'?'原页版本缺失或变化，请核验固定版本。':
             code==='429'?'当前准备队列或每日额度已满，请稍后再试。':'当前来源或权限不可用，请重新核对。');
         }
@@ -449,8 +455,8 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <small>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 原题不自动评分。</small>
     <UnitPrepPreview key={detail.id+detail.digest} manifestId={detail.id} digest={detail.digest} pupil={pupil} workbook={workbook}
       unit={detail.manifest.unit_number} title={detail.manifest.unit_title} draftIdentity={String(draftRevision)+':'+signature}
-      objective={objective} checks={checks} exercises={exercises} disabled={editingBlocked||draftConflict||draftRevision===null}
-      onApply={next=>{setObjective(next.objective);setChecks(next.checks);setExercises(next.exercises);setReviewed(false);setSharing(false);}}/>
+      objective={objective} checks={checks} exercises={exercises} pupilExercises={pupilExercises} disabled={editingBlocked||draftConflict||draftRevision===null}
+      onApply={next=>{setObjective(next.objective);setChecks(next.checks);setExercises(next.exercises);setPupilExercises(next.pupilExercises);setReviewed(false);setSharing(false);}}/>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
     <button type="button" className="secondary" disabled={editingBlocked||!!objective.trim()} onClick={()=>{setObjective(unitReadingGoal(detail.manifest.unit_number,detail.manifest.unit_title));setReviewed(false);}}>填写通用带读目标（草稿，非出版社目标）</button>
     <details open={showAll||undefined}><summary>学生用书 AI 辅助备课（可选）</summary>
@@ -480,6 +486,20 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     </fieldset>)}
     <button type="button" className="secondary" disabled={busy||checks.length>=MAX_READING_CHECKS} onClick={addCheck}>添加理解检查</button>
     <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
+    <details><summary>学生用书课堂原题（可选，{pupilExercises.length} 道）</summary>
+      <p>选择学生用书中真实的纸面活动。带读对应原页后、理解检查前由 Momo 陪做，不作为课后练习册，不自动评分。本次仅编排无需原音的活动；听音题暂不要加入此处。</p>
+      {pupilExercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
+        <legend>学生用书课堂原题 {index+1}</legend>
+        <label>课堂原题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} value={exercise.page} onChange={e=>changePupilExercise(exercise.key,{page:Number(e.target.value),scan_region:undefined})}/></label>
+        <label>课堂原题印刷页码（如有）<input type="number" min={1} max={9999} value={exercise.printed_page??''} onChange={e=>changePupilExercise(exercise.key,{printed_page:e.target.value?Number(e.target.value):null})}/></label>
+        <WorkbookPagePreview sourceLabel="学生用书" readerId={pupil.reader_id} readerSha={pupil.sha256} page={exercise.page} onSelect={label=>changePupilExercise(exercise.key,{label})} region={exercise.scan_region} onRegion={scan_region=>changePupilExercise(exercise.key,{scan_region})}/>
+        <label>课堂原题编号与短语<input maxLength={160} value={exercise.label} onChange={e=>changePupilExercise(exercise.key,{label:e.target.value})}/></label>
+        <label>课堂原题 Momo 英语提示<textarea maxLength={160} value={exercise.hint} onChange={e=>changePupilExercise(exercise.key,{hint:e.target.value})}/></label>
+        <label className="sfb-check"><input type="checkbox" checked={exercise.confirm_reviewed} onChange={e=>{setPupilExercises(old=>old.map(item=>item.key===exercise.key?{...item,confirm_reviewed:e.target.checked}:item));setReviewed(false);}}/>我已核对这道无需原音的课堂原题及提示。</label>
+        <button type="button" className="secondary" onClick={()=>{setPupilExercises(old=>old.filter(item=>item.key!==exercise.key));setReviewed(false);}}>移除课堂原题 {index+1}</button>
+      </fieldset>)}
+      <button type="button" className="secondary" disabled={busy||pupilExercises.length>=12} onClick={()=>{setPupilExercises(old=>[...old,newExercise(old.at(-1)?.page??pupil.first_page)]);setReviewed(false);}}>添加学生用书课堂原题</button>
+    </details>
     <details><summary>原书词汇讲解（可选，{vocabulary.length} 条）</summary>
       <p>选择学生用书实际出现的词或短语，填写家长核对的简短英语解释。孩子只在这张原页请 Momo 讲解，不改变原书、题目或成绩。</p>
       {vocabulary.map((note,index)=><fieldset key={index} className="sfb-form" disabled={busy}><legend>词汇 {index+1}</legend>
@@ -556,6 +576,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         <ol>
           <li><strong>原书共读 · {pupil.last_page-pupil.first_page+1} 页</strong><small>按固定 PDF 页码顺序；{pupil.coverage==='partial'?'部分范围':'家长核对的范围'}。学生用书原音 {Object.keys(pupilAudio).length} 项（未提供原音可跳过）。</small></li>
           {vocabulary.length>0&&<li><strong>原书词汇讲解 · {vocabulary.length} 条</strong><small>在对应原页按需讲解，不计分。</small></li>}
+          {!!pupilExercises.length&&<li><strong>学生用书课堂原题 · {pupilExercises.length} 道</strong><small>每页带读之后、理解检查之前；原题尝试不计分。</small></li>}
           <li><strong>阅读理解 · {checks.length} 道</strong><small>在对应原页带读之后穿插独立选择题，依据仍需核对。</small></li>
           {!!unitObjects.length&&<li><strong>原书实物互动 · {unitObjects.length} 项</strong><small>本地设备看见目标的独立观察，不计分，不上传画面。</small></li>}
           <li><strong>家庭补充素材 · {unitMedia.length} 项</strong><small>在指定原页及其理解题之后查看/播放，不是出版社原题、不计分。</small></li>
@@ -566,6 +587,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
             <strong>PDF {page} · 原书共读</strong>
             {pupilAudio[page]&&<small>学生用书原音：{pupilAudio[page].track_label||'待填写'}{pupilAudio[page].media_id?'':'（未提供）'}</small>}
             {vocabulary.filter(n=>n.page===page).map((n,i)=><div key={'vocab-'+i} className="sfb-prep-timeline-item"><strong>原页词汇：{n.phrase||'尚未填写'}</strong><p lang="en">{n.explanation||'尚未填写解释'}</p></div>)}
+            {pupilExercises.filter(exercise=>exercise.page===page).map(exercise=><div key={exercise.key} className="sfb-prep-timeline-item"><strong>学生用书课堂原题（未评分）</strong><p lang="en">{exercise.label||"尚未填写原题"}</p><small>提示：{exercise.hint||"未填"} · {exercise.confirm_reviewed?"本次已核对":"尚未核对"}</small></div>)}
             {checks.map((check,index)=>check.page===page&&<div className="sfb-prep-timeline-item" key={check.key}>
               <strong>理解题 {index+1}</strong><p lang="en">{check.question||'尚未填写问题'}</p>
               <small>正确：{check.correct||'未填'} · 其他：{check.alternate||'未填'} · 原页证据：{check.evidence||'未填'}</small>
@@ -585,6 +607,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         })}</div>}
       </div>
       <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
+    {!!pupilExercises.length&&<small>同时确认学生用书课堂原题无需原音；仅记录纸面尝试，不作为理解题或课后原练习册成绩。</small>}
     {vocabulary.length>0&&<small>同时确认这些词汇确实位于所选原页；英语解释是家长审核的补充内容，不是出版社原文或标准答案。</small>}
     {unitObjects.length>0&&<small>同时确认原页实物词；孩子可选择本地摄像头，不上传画面、随时跳过。</small>}
     {unitMedia.length>0&&<small>同时确认有权使用所选家庭补充素材，并核对插入原页及 Momo 提示；不将其作为出版社原件或计分题。</small>}

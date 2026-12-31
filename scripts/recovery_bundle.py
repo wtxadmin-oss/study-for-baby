@@ -366,7 +366,7 @@ class Postgres:
         for reader_id, digest, owner, snapshot_owner, snapshot_sha in rows["readers"]:
             if reader_id == "i-like-to-read":
                 candidates = (f"open-readers/licensed/{digest}.pdf", "open-readers/i-like-to-read.pdf")
-            elif reader_id in {"family-pdf","family-workbook"} and owner and owner == snapshot_owner and digest == snapshot_sha:
+            elif reader_id in {"family-pdf","family-workbook","family-pupil-activity"} and owner and owner == snapshot_owner and digest == snapshot_sha:
                 candidates = (f"open-readers/private/{owner.replace('-', '')}/{digest}.pdf",)
             else:
                 raise RecoveryError("A pinned reader has no valid source ownership.")

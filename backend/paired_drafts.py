@@ -10,7 +10,7 @@ from fastapi import Depends, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from curriculum import MAX_READER_CHECKS,MAX_UNIT_OBJECT_STEPS
+from curriculum import MAX_READER_CHECKS,MAX_UNIT_OBJECT_STEPS,MAX_PUPIL_ACTIVITY_STEPS
 from family_unit_sources import _digest
 from private_reading import ScanRegion
 from reader_storage import MAX_PAGES
@@ -45,13 +45,16 @@ class DraftPupilAudio(DraftAudio):
     page: Page
 
 
-class DraftExercise(BaseModel):
+class DraftPupilExercise(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: Page
     printed_page: int | None = Field(default=None, ge=1, le=9999, strict=True)
     label: Text
     hint: Text
     scan_region: ScanRegion | None = None
+
+
+class DraftExercise(DraftPupilExercise):
     audio: DraftAudio | None = None
 
 
@@ -60,6 +63,7 @@ class PairedDraft(BaseModel):
     objective: Text
     checks: list[DraftCheck] = Field(min_length=1, max_length=MAX_READER_CHECKS)
     exercises: list[DraftExercise] = Field(min_length=1, max_length=12)
+    pupil_exercises: list[DraftPupilExercise] = Field(default_factory=list,max_length=MAX_PUPIL_ACTIVITY_STEPS)
     pupil_audio: list[DraftPupilAudio] = Field(default_factory=list, max_length=MAX_PAGES)
     unit_media: list[UnitMedia] = Field(default_factory=list, max_length=MAX_COMPANIONS)
     reader_vocabulary: list[DraftVocabulary] = Field(default_factory=list, max_length=MAX_VOCABULARY)
@@ -88,7 +92,7 @@ def owned_manifest(db, fid, manifest_id, *, lock=False):
 def validate_draft(db, fid, draft, manifest):
     pupil, workbook = manifest["pupil_book"], manifest["activity_book"]
     if (
-        any(not pupil["first_page"] <= x.page <= pupil["last_page"] for x in (*draft.checks, *draft.pupil_audio, *draft.reader_vocabulary))
+        any(not pupil["first_page"] <= x.page <= pupil["last_page"] for x in (*draft.checks, *draft.pupil_audio, *draft.reader_vocabulary, *draft.pupil_exercises))
         or any(not workbook["first_page"] <= x.page <= workbook["last_page"] for x in draft.exercises)
         or len({x.page for x in draft.pupil_audio}) != len(draft.pupil_audio)
         or any(n>MAX_PER_PAGE for n in Counter(x.page for x in draft.reader_vocabulary).values())
@@ -141,7 +145,7 @@ def install_paired_drafts(router, database, guardian):
             saved = read_saved(db, manifest_id)
             current = response(manifest, saved)
             revision = current["revision"]
-            payload = body.draft.model_dump(mode="json",exclude={key for key in ("unit_media","reader_vocabulary","unit_objects") if not getattr(body.draft,key)})
+            payload = body.draft.model_dump(mode="json",exclude={key for key in ("unit_media","reader_vocabulary","unit_objects","pupil_exercises") if not getattr(body.draft,key)})
             # Same-content save, including retry of a committed request whose
             # response was lost, is idempotent. Never overwrite newer content.
             if saved and saved["draft"] == payload and body.expected_revision in (revision, revision-1):

@@ -13,7 +13,7 @@ const ordered=(items:{page:number}[])=>items.every((item,i)=>i===0||items[i-1].p
 
 /** Local completeness only. Exact original text, authorization, audio locator,
  * media bytes and source order are still independently verified by the server. */
-export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,workbook:Range):PrepIssues{
+export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,workbook:Range,pupilExercises:Exercise[]=[]):PrepIssues{
   const issues:PrepIssues={goal:[],reading:[],workbook:[]};
   if(!text(packet.objective))issues.goal.push('填写本单元学习目标。');
   const checks=packet.checks;
@@ -25,6 +25,11 @@ export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,w
     issues.reading.push('理解题问题不能重复。');
   if(packet.pupil_audio.some(a=>!inRange(a.page,pupil)||!text(a.track_label,80)))
     issues.reading.push('填写已选择的学生用书印刷音轨标识。');
+  if(pupilExercises.length>12||!ordered(pupilExercises)||pupilExercises.some(e=>!inRange(e.page,pupil)||
+    !text(e.label)||e.label.trim().split(/\s+/).length<2||!text(e.hint)||!e.confirm_reviewed||!!e.audio||/\b(?:listen|chant|sing|recording|audio|track)\b/i.test(e.label)||
+    e.printed_page!==null&&(!Number.isInteger(e.printed_page)||e.printed_page<1||e.printed_page>9999))||
+    new Set(pupilExercises.map(e=>e.page+':'+normalized(e.label))).size!==pupilExercises.length)
+    issues.reading.push('逐道核对学生用书纸面原题、原页顺序及提示；本次仅支持无需原音的题。');
   const vocabulary=packet.reader_vocabulary??[];
   if(vocabulary.length>20||!ordered(vocabulary)||new Set(vocabulary.map(n=>n.page+':'+normalized(n.phrase))).size!==vocabulary.length||
     vocabulary.some(n=>!inRange(n.page,pupil)||!text(n.phrase,64)||!text(n.explanation)||!/^[A-Za-z]+(?:[ '\-][A-Za-z]+)*$/.test(normalized(n.phrase))||

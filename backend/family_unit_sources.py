@@ -161,7 +161,11 @@ def _release_status(db,fid,row,source,availability,audio_cache=None,*,resume_exi
     if not availability["paired_available"]:
         return "source_unavailable"
     try:
-        from private_reading import workbook_bindings,validate_workbook_audio_pins,checked_workbook_audio
+        from private_reading import workbook_bindings,validate_workbook_audio_pins,checked_workbook_audio,checked_pupil_exercises
+        if source.get("pupil_exercises"):
+            from reader_storage import inspect_pdf,read_revision
+            _,data=read_revision(pupil["sha256"],fid)
+            checked_pupil_exercises(source,inspect_pdf(data))
         bindings=workbook_bindings(source)
         validate_workbook_audio_pins(source,bindings)
         from family_media import PinnedMediaAbsent

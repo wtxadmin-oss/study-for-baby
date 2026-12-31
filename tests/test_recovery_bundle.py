@@ -458,6 +458,32 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     scan_workbook_png=owner.get(scan_workbook_url).content
     assert scan_workbook_png.startswith(b"\x89PNG")
     assert owner.put(scan_review,json={"text":"Later correction of editable transcription.","confirm":True}).status_code==200
+    # A separate printed pupil activity resumes at its exact original page,
+    # with its own attempted count independent from the final workbook.
+    from test_pupil_activities import paired as pupil_activity_pair
+    _,printed_brief,_,_,_=pupil_activity_pair(owner)
+    assert owner.post(family+"/paired-reader-authoring-jobs",json=printed_brief).status_code==202
+    printed_job=queue.claim(allow_model=False)
+    queue.succeed(printed_job,prepare_family(printed_job["request"]),[])
+    printed_course=owner.post(job_path+"/"+printed_brief["request_id"]+"/approve")
+    assert printed_course.status_code==200,printed_course.text
+    printed_room=owner.post(family+"/learners/"+child["id"]+"/classrooms",json={"course_id":printed_course.json()["course_id"]}).json()
+    printed_url="/api/classrooms/"+printed_room["session_id"]
+    for phase,kind in (("w-read-1","continue"),("w-read-2","continue"),("w-pupil-activity-1","pupil_activity_attempt")):
+        resp=owner.post(printed_url+"/events",json={"event_id":str(uuid4()),"activity_id":phase,"kind":kind})
+        assert resp.status_code==200,resp.text
+        printed_room=resp.json()
+    assert printed_room["phase"]=="w-pupil-activity-2"
+    assert printed_room["pupil_activity_progress"]["attempted"]==1 and printed_room["workbook_progress"]["attempted"]==0
+    printed_page=printed_url+"/pupil-activity-page/2"
+    printed_png=owner.get(printed_page).content
+    assert printed_png.startswith(b"\x89PNG")
+    assert other.get(printed_page).status_code==404
+    # This fixture represents an older course, so the additional recovery
+    # example must not consume today's six-job authoring budget. Do not
+    # relax rate limits in production or alter its learning evidence.
+    with db.transaction() as connection:
+        connection.execute("UPDATE authoring_jobs SET created_at=now()-interval '25 hours' WHERE id=%s",(printed_brief["request_id"],))
     # Original audio is independently pinned, including playback observation.
     from test_workbook_audio import make_audio_pair
     voice_brief=make_audio_pair(owner)
@@ -816,6 +842,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(private_page_url).status_code == 409
         assert negative.get(private_room_page).status_code == 409
         assert negative.get(workbook_url).status_code==409
+        assert negative.get(printed_page).status_code==409
         assert negative.get(companion_replay).status_code==409
         if unit_caption_room:
             assert negative.get(unit_caption_url).status_code==409
@@ -884,6 +911,12 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             assert recovered.get(scene_url+"/source-scene/1").status_code==404
         assert recovered.get(paired_url).json()==paired_room
         assert recovered.get(workbook_url).content==workbook_png
+        assert recovered.get(printed_url).json()==printed_room
+        assert recovered.get(printed_page).content==printed_png
+        printed_skip=recovered.post(printed_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-pupil-activity-2","kind":"pupil_activity_skip"}).json()
+        assert printed_skip["phase"]=="w-understanding" and printed_skip["pupil_activity_progress"]["unverified"]==1
+        assert printed_skip["workbook_progress"]["attempted"]==0
+        assert recovered.get(printed_page).status_code==404
         assert recovered.get(companion_url).json()==companion_room
         assert recovered.get(companion_replay).content==companion_bytes
         if unit_voice_room:
@@ -955,6 +988,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(page_url).status_code == recovered.get(media).status_code == 404
         assert recovered.get(private_page_url).status_code == recovered.get(private_room_page).status_code == 404
         assert recovered.get(workbook_url).status_code==recovered.get(pair_url).status_code==404
+        assert recovered.get(printed_url).status_code==recovered.get(printed_page).status_code==404
         assert recovered.get(companion_replay).status_code==404
         assert recovered.get(draft_url).status_code==404
         assert recovered.get(reader_draft_url).status_code==404

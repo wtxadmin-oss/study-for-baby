@@ -11,7 +11,7 @@ from fastapi import Depends,File,Form,HTTPException,UploadFile,Response,Request
 from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,model_validator
 
 from authoring_queue import AuthoringQueue
-from curriculum import Draft,validate_course_template,MAX_READER_CHECKS,MAX_UNIT_OBJECT_STEPS,unit_object_id,object_prompt
+from curriculum import Draft,validate_course_template,MAX_READER_CHECKS,MAX_UNIT_OBJECT_STEPS,MAX_PUPIL_ACTIVITY_STEPS,unit_object_id,object_prompt
 from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection, bindings as unit_media_bindings, verify_worker_teaching, media_kind
 from reader_vocabulary import ReaderVocabulary, MAX_VOCABULARY, check_vocabulary
 from unit_objects import UnitObject,check_objects
@@ -106,7 +106,7 @@ class WorkbookAudio(BaseModel):
     media_id:UUID|None=None
 
 
-class WorkbookExercise(BaseModel):
+class PupilExercise(BaseModel):
     model_config=ConfigDict(extra="forbid")
     page:int=Field(ge=1,le=MAX_PAGES)
     printed_page:int|None=Field(default=None,ge=1,le=9999)
@@ -114,13 +114,16 @@ class WorkbookExercise(BaseModel):
     hint:Short
     confirm_reviewed:StrictBool
     scan_region:ScanRegion|None=None
-    audio:WorkbookAudio|None=None
 
     @model_validator(mode="after")
     def review(self):
         if not self.confirm_reviewed or len(self.label.split())<2:
             raise ValueError("Review the actual exercise label and hint.")
         return self
+
+
+class WorkbookExercise(PupilExercise):
+    audio:WorkbookAudio|None=None
 
 
 class PupilAudio(WorkbookAudio):
@@ -134,6 +137,7 @@ class PairedUnitBrief(ReadingChecksBrief):
     objective:Short
     workbook:WorkbookExercise|None=None
     workbook_exercises:list[WorkbookExercise]|None=Field(default=None,min_length=2,max_length=12)
+    pupil_exercises:list[PupilExercise]=Field(default_factory=list,max_length=MAX_PUPIL_ACTIVITY_STEPS)
     pupil_audio:list[PupilAudio]=Field(default_factory=list,max_length=MAX_PAGES)
     unit_media:list[UnitMedia]=Field(default_factory=list,max_length=MAX_COMPANIONS)
     reader_vocabulary:list[ReaderVocabulary]=Field(default_factory=list,max_length=MAX_VOCABULARY)
@@ -181,7 +185,7 @@ def workbook_binding(source,step_id):
 
 
 def _check_track_label(exercise,text):
-    if exercise.audio:
+    if getattr(exercise,"audio",None):
         from family_caption import contains_phrase
         if not contains_phrase(text," ".join(exercise.audio.track_label.split())):
             raise HTTPException(422,"The printed audio locator must appear on the selected original page.")
@@ -235,6 +239,50 @@ def checked_workbook_exercises(source,brief):
         previous_page,previous_end=exercise.page,location[1] if location else None
     validate_workbook_audio_pins(source,bindings)
     return bindings
+
+
+def pupil_exercise_bindings(source):
+    items=source.get("pupil_exercises",[])
+    if not isinstance(items,list) or len(items)>MAX_PUPIL_ACTIVITY_STEPS or (items and not source.get("workbook")):
+        raise HTTPException(422,"Invalid original pupil activities.")
+    return [(f"w-pupil-activity-{i}",PupilExercise.model_validate(item))
+            for i,item in enumerate(items,1)]
+
+
+def checked_pupil_exercises(source,reader,brief=None):
+    bindings=pupil_exercise_bindings(source)
+    if brief is not None and [e for _,e in bindings]!=brief.pupil_exercises:
+        raise HTTPException(422,"Pupil activities do not match the reviewed original.")
+    previous_page,previous_end=0,0
+    for _,exercise in bindings:
+        from workbook_candidates import AUDIO
+        if AUDIO.search(exercise.label):
+            raise HTTPException(422,"Original pupil audio activities require an explicit audio binding; not supported by this printed lane.")
+        location=_workbook_label_location(source,reader,exercise,unique=True)
+        if exercise.page<previous_page or (exercise.page==previous_page and
+                (location is None or previous_end is None or location[0]<previous_end)):
+            raise HTTPException(422,"Select pupil activities in original page order; one per scanned page.")
+        previous_page,previous_end=exercise.page,location[1] if location else None
+    return bindings
+
+
+def pupil_exercise_binding(source,step_id):
+    return next((exercise for key,exercise in pupil_exercise_bindings(source) if key==step_id),None)
+
+
+def checked_pupil_exercise_step(source,step):
+    if not source or source.get("source_kind")!="private-reader":
+        raise HTTPException(409,"Original pupil source unavailable.")
+    exercise=pupil_exercise_binding(source,step.id)
+    if (not exercise or step.reader_id!="family-pupil-activity" or step.reader_sha!=source.get("reader_sha")
+            or (step.reader_page,step.prompt,step.workbook_hint,step.printed_page)!=(exercise.page,exercise.label,exercise.hint,exercise.printed_page)):
+        raise HTTPException(409,"Original pupil activity no longer matches the reviewed source.")
+    _,data=read_revision(step.reader_sha,UUID(source["reader_owner"]))
+    from workbook_candidates import AUDIO
+    if AUDIO.search(exercise.label):
+        raise HTTPException(409,"Original pupil activity requires an audio binding.")
+    _workbook_label_location(source,inspect_pdf(data),exercise,unique=True)
+    return exercise
 
 
 def validate_workbook_audio_pins(source,bindings):
@@ -576,6 +624,7 @@ def prepare_private_reader(request:dict):
     digest=source["reader_sha"]
     _,data=read_revision(digest,owner)
     workbook=None
+    pupil_exercises=[]
     companions={}
     objects={}
     if source.get("workbook"):
@@ -591,6 +640,7 @@ def prepare_private_reader(request:dict):
         objects={item.page:item for item in brief.unit_objects}
         check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
+        pupil_exercises=checked_pupil_exercises(source,inspect_pdf(data),brief)
         companions=unit_media_bindings(source,brief.unit_media)
         verify_worker_teaching(source,companions)
         title=source["unit_label"]
@@ -613,6 +663,12 @@ def prepare_private_reader(request:dict):
             "reader_sha":digest,"reader_text":text,"prompt":"Read the original page with Momo.",
             "teacher_note":("Guardian-reviewed scan transcription. Compare with the original page."
                 if str(n) in (source.get("scan_texts") or {}) else "Read along, then tell me what you understood."),"teacher_action":"show"})
+        for step_id,exercise in pupil_exercises:
+            if exercise.page==n:
+                workflow.append({"id":step_id,"kind":"pupil_activity","reader_id":"family-pupil-activity",
+                    "reader_sha":digest,"reader_page":n,"printed_page":exercise.printed_page,
+                    "prompt":exercise.label,"workbook_hint":exercise.hint,"teacher_action":"show",
+                    "teacher_note":"Try this activity on the pupil-book page with Momo. No automatic grading."})
         for index,check in enumerate(checks,1):
             if check.page==n:
                 step_id="w-understanding" if len(checks)==1 else f"w-understanding-{index}"
@@ -646,7 +702,8 @@ def prepare_private_reader(request:dict):
     return {"draft":draft.model_dump(mode="json"),"source":source,"target":"private-reading",
             "mode":"template","voice_ready":0,"voice_total":len(workflow),
             "checks_kind":((("guardian-reviewed reading check" if len(checks)==1 else
-                              "guardian-reviewed ordered reading checks")+"; original workbook companion, ungraded")
+                              "guardian-reviewed ordered reading checks")+"; original workbook companion, ungraded"
+                             +("; original pupil activities, ungraded" if pupil_exercises else ""))
                 if workbook else "guardian-reviewed supplemental exercises; not publisher workbook answers")}
 
 def authorized_room_revision(database,room,digest,page,*,role="pupil_book"):
@@ -661,6 +718,17 @@ def authorized_room_revision(database,room,digest,page,*,role="pupil_book"):
     source=row["source_snapshot"]
     bound=(role=="pupil_book" and source.get("reader_sha")==digest
            and source.get("first_page",0)<=page<=source.get("last_page",-1))
+    if role=="pupil_activity":
+        activity=room.get("activity") or {}
+        try:
+            exercise=pupil_exercise_binding(source,activity.get("id"))
+            bound=(exercise is not None and activity.get("kind")=="pupil_activity"
+                   and source.get("reader_sha")==digest and exercise.page==page
+                   and exercise.label==activity.get("prompt") and exercise.hint==activity.get("workbook_hint")
+                   and exercise.printed_page==activity.get("printed_page")
+                   and source["first_page"]<=page<=source["last_page"])
+        except (HTTPException,KeyError,ValueError,TypeError):
+            bound=False
     if role=="activity_book":
         workbook=source.get("workbook") or {}
         activity=room.get("activity") or {}
@@ -886,6 +954,7 @@ def install_private_reading(router,database,guardian):
         (pupil,pupil_data),(workbook,workbook_data)=fixed_pair_candidates(manifest_id,manifest_digest,fid)
         return {"manifest_id":str(manifest_id),"manifest_digest":manifest_digest,"requires_review":True,
                 "reading":fixed_candidate_pages(manifest_id,manifest_digest,fid,pupil,pupil_data,collect_reading),
+                "pupil_activities":fixed_candidate_pages(manifest_id,manifest_digest,fid,pupil,pupil_data,collect_workbook),
                 "workbook":fixed_candidate_pages(manifest_id,manifest_digest,fid,workbook,workbook_data,collect_workbook)}
 
     @router.post("/library/unit-sources/{manifest_id}/suggestions")
@@ -952,6 +1021,9 @@ def install_private_reading(router,database,guardian):
             workbook["first_page"],workbook["last_page"]).items() if page in selected_pages}
         if workbook_scans:
             source["workbook"]["scan_texts"]=workbook_scans
+        if brief.pupil_exercises:
+            source["pupil_exercises"]=[e.model_dump(mode="json",exclude_none=True) for e in brief.pupil_exercises]
+            source["summary"]+=" Original printed pupil-book classroom activities are separately selected and ungraded."
         if brief.reader_vocabulary:
             source["reader_vocabulary"]=[note.model_dump(mode="json") for note in brief.reader_vocabulary]
         if brief.unit_objects:
@@ -972,6 +1044,8 @@ def install_private_reading(router,database,guardian):
             unit["workbook_exercises"]=[workbook_dump(e) for e in brief.selected_exercises()]
         request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
             "source":source,"mode":"template","unit":unit}
+        if not brief.pupil_exercises:
+            unit.pop("pupil_exercises",None)
         if not brief.pupil_audio:
             unit.pop("pupil_audio",None)
         if not brief.unit_media:

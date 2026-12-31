@@ -2,7 +2,7 @@
  * sent to a model, or used to determine correctness or workflow progression. */
 export type CoachAction='repeat'|'slow'|'help'|'wait'|'ready'|'skip'|'greeting'|'other';
 export type CoachPace='normal'|'slow';
-export type SourceCoachMode='reading'|'workbook';
+export type SourceCoachMode='reading'|'workbook'|'pupil_activity';
 export type CoachReply={text:string;pace:CoachPace;speak:boolean;action:CoachAction|'vocabulary'};
 export type VocabularyCue={phrase:string;explanation:string};
 

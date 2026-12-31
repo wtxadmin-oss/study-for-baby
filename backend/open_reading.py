@@ -206,6 +206,17 @@ def install_open_reader(app,database,cookie_name):
         return Response(render_page(path,page),media_type="image/png",headers={"Cache-Control":"private, no-store"})
 
 
+    @app.get("/api/classrooms/{sid}/pupil-activity-page/{page}")
+    def pupil_activity_page(sid:UUID,page:int,request:ApiRequest):
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        activity=room.get("activity") or {}
+        if (activity.get("kind")!="pupil_activity" or activity.get("reader_id")!="family-pupil-activity"
+                or activity.get("reader_page")!=page):
+            raise HTTPException(404,"Page not in the current pupil activity.")
+        from private_reading import authorized_room_revision
+        path=authorized_room_revision(database,room,activity.get("reader_sha"),page,role="pupil_activity")
+        return Response(render_page(path,page),media_type="image/png",headers={"Cache-Control":"private, no-store"})
+
     @app.get("/api/classrooms/{sid}/workbook-page/{page}")
     def workbook_page(sid:UUID,page:int,request:ApiRequest):
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)

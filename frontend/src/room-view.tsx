@@ -52,8 +52,8 @@ function LessonImage({room,id,editorKey}: {room:Classroom;id:string;editorKey?:s
 }
 export function readerPageUrl(room:Classroom) {
   const kind=room.activity?.kind;
-  return (kind==='reading'||kind==='workbook')&&room.activity?.reader_page
-    ? '/api/classrooms/'+encodeURIComponent(room.session_id)+(kind==='workbook'?'/workbook-page/':'/reader-page/')+room.activity.reader_page : null;
+  return (kind==='reading'||kind==='workbook'||kind==='pupil_activity')&&room.activity?.reader_page
+    ? '/api/classrooms/'+encodeURIComponent(room.session_id)+(kind==='workbook'?'/workbook-page/':kind==='pupil_activity'?'/pupil-activity-page/':'/reader-page/')+room.activity.reader_page : null;
 }
 
 export function readerPageIdentity(room:Classroom) {
@@ -74,11 +74,11 @@ function OriginalPage({room,src,onReaderStatus}: {room:Classroom;src:string;onRe
   const fail=()=>report('failed');
   const retry=()=>{report('loading');setAttempt(n=>n+1);};
   const page=room.activity!.reader_page;
-  const workbook=room.activity?.kind==="workbook",label=workbook?"原练习册":"原书";
-  const region=workbook?room.activity?.workbook_region:undefined;
+  const workbook=room.activity?.kind==="workbook",pupil=room.activity?.kind==="pupil_activity",label=workbook?"原练习册":pupil?"学生用书课堂原题":"原书";
+  const region=workbook||pupil?room.activity?.workbook_region:undefined;
   return <figure style={{margin:'12px 0',width:'100%'}}>
     <div style={{position:'relative',display:region?'inline-block':'block',maxWidth:'100%',lineHeight:0}}>
-    <img key={attempt} style={{display:'block',width:region?'auto':'100%',maxWidth:'100%',height:'auto',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
+    <img key={attempt} style={{display:state==='failed'?'none':'block',width:region?'auto':'100%',maxWidth:'100%',height:'auto',maxHeight:'60vh',objectFit:'contain',borderRadius:'12px'}}
       src={attempt?src+'?retry='+attempt:src} alt={label+'第 '+page+' 页'}
       onLoad={e=>{if(e.currentTarget.naturalWidth>0)report('ready');else fail();}}
       onError={fail}/>
@@ -87,9 +87,9 @@ function OriginalPage({room,src,onReaderStatus}: {room:Classroom;src:string;onRe
       width:(region.right-region.left)/10+'%',height:(region.bottom-region.top)/10+'%'}}/>}
     </div>
     {region&&state==='ready'&&<p>黄色框是家长核对的原练习位置。</p>}
-    <figcaption>{label}第 {page} 页 {workbook&&room.activity?.printed_page!=null&&<span>（印刷页 {room.activity.printed_page}）</span>} {room.activity?.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>
+    <figcaption>{label}第 {page} 页 {(workbook||pupil)&&room.activity?.printed_page!=null&&<span>（印刷页 {room.activity.printed_page}）</span>} {room.activity?.teacher_note&&<span>· Momo：{room.activity.teacher_note}</span>}</figcaption>
     {state==='loading'&&<p role="status">正在加载{label}页面…</p>}
-    {state==='failed'&&<div role="alert"><p>{label}页面暂不可用。请重试，或返回家长端恢复原文件；{workbook?"不会记录为已尝试。":"不会记录为已阅读。"}</p>
+    {state==='failed'&&<div role="alert"><p>{label}页面暂不可用。请重试，或返回家长端恢复原文件；{workbook||pupil?"不会记录为已尝试。":"不会记录为已阅读。"}</p>
       <button className="secondary" onClick={retry}>重试加载{label}页</button></div>}
     {state==='ready'&&room.activity?.reader_id==='family-pdf'&&room.activity.reader_text&&<p lang="en">{room.activity.reader_text}</p>}
   </figure>;

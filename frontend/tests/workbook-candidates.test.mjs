@@ -42,3 +42,16 @@ test('printed marker suggestions prefill only the locator, never an asset or rev
  const retained=addCandidates([revised],marked,keys);
  assert.equal(retained[2],revised);
 });
+
+test('pupil printed lane excludes audio candidates and never silently imports them',async()=>{
+ const {eligiblePupilCandidates,addPupilCandidates}=await import('../src/workbook-candidates.ts');
+ const data={...receipt,pages:[{page:1,printed_page:6,status:'candidates',candidates:[
+  {label:'1 Draw a chair.',position:0,audio_may_be_required:false},
+  {label:'2 Listen and point.',position:25,audio_may_be_required:true}
+ ]}]};
+ const eligible=eligiblePupilCandidates([],data);
+ assert.equal(eligible.length,1);
+ assert.deepEqual(addPupilCandidates([],data,new Set(['1:2 listen and point.'])),[]);
+ const added=addPupilCandidates([],data,new Set(eligible.map(candidateKey)));
+ assert.equal(added.length,1);assert.equal(added[0].audio,undefined);assert.equal(added[0].confirm_reviewed,false);
+});

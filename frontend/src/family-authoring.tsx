@@ -174,6 +174,7 @@ export function FamilyCourseAuthoring({books,bookSelection,manifestSelection,job
           const sourcePage=job.result?.draft.workflow.find(step=>step.id===s.review_source_step)?.reader_page;
           const label=job.request.target!=='private-reading'?null:
             s.kind==='reading'?'原书第 '+s.reader_page+' 页 · 带读':
+            s.kind==='pupil_activity'?'学生用书课堂原题第 '+s.reader_page+' 页 · 未评分':
             s.kind==='workbook'?'原练习册第 '+s.reader_page+' 页 · 未评分':
             sourcePage?(s.kind==='comprehension'?'理解检查':'补充练习')+' · 原书第 '+sourcePage+' 页':null;
           return <li key={s.id}>{label&&<><small>{label}</small><br/></>}<span>{s.prompt}</span></li>;

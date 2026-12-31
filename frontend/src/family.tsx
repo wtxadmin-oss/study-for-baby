@@ -16,6 +16,7 @@ type UnitProgress={series:string;edition:string;level:string;unit_number:string;
   review_comparisons?:UnitReviewComparison[];
   media?:{total:number;viewed:number;unverified:number};
   objects?:{total:number;observed:number;unverified:number};
+  pupil_activities?:{total:number;attempted:number;unverified:number};
   reading:{total:number;viewed:number;audio_played:number;audio_skipped:number};
   understanding:{total:number;correct:number;incorrect:number;unverified:number};
   workbook:{total:number;attempted:number;unverified:number;audio_played:number}};
@@ -76,6 +77,7 @@ function UnitProgressCard({unit}:{unit:UnitProgress}) {
       <div><small>原页共读</small><strong>{reading.viewed} / {reading.total} 页</strong><progress max={Math.max(1,reading.total)} value={reading.viewed} aria-label="原页浏览"/></div>
       <div><small>独立理解题</small><strong>{understanding.correct} / {understanding.total} 题答对</strong>
         <p>答错 {understanding.incorrect} · 未验证 {understanding.unverified} · 未答 {pendingChecks}</p></div>
+      {unit.pupil_activities&&<div><small>学生用书课堂原题</small><strong>{unit.pupil_activities.attempted} / {unit.pupil_activities.total} 道尝试（未评分）</strong><p>未验证 {unit.pupil_activities.unverified} · 未尝试 {unit.pupil_activities.total-unit.pupil_activities.attempted-unit.pupil_activities.unverified}</p></div>}
       <div><small>原练习册</small><strong>{workbook.attempted} / {workbook.total} 道尝试（未评分）</strong>
         <p>未验证 {workbook.unverified} · 未尝试 {pendingWorkbook}</p></div>
     </div>

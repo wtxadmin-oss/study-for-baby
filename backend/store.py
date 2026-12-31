@@ -265,6 +265,18 @@ class PostgreSQL:
                 activity["pupil_audio"]={"track_label":audio.track_label,"available":available,
                     "played":available and "pupil_audio_completed" in results,
                     "skipped":"pupil_audio_unavailable" in results}
+        pupil_steps=[step.id for step in draft.workflow or [] if step.kind=="pupil_activity"]
+        pupil_activity_progress=None
+        if pupil_steps:
+            if activity.get("kind")=="pupil_activity" and source:
+                from private_reading import pupil_exercise_binding
+                binding=pupil_exercise_binding(source,activity["id"])
+                if binding and binding.scan_region:
+                    activity["workbook_region"]=binding.scan_region.model_dump()
+            pupil_activity_progress={"total":len(pupil_steps),
+                "index":pupil_steps.index(row["phase"])+1 if row["phase"] in pupil_steps else None,
+                "attempted":sum(e["stage"] in pupil_steps and e["result"]=="pupil_activity_attempted" for e in evidence),
+                "unverified":sum(e["stage"] in pupil_steps and e["result"]=="pupil_activity_unavailable" for e in evidence)}
         workbook_steps=[step.id for step in draft.workflow or [] if step.kind=="workbook"]
         workbook_progress=None
         if workbook_steps and source and source.get("workbook"):
@@ -327,6 +339,7 @@ class PostgreSQL:
                 **({"narration_local_only":True} if local_narration else {}),
                 **({"review_guidance":guidance} if guidance else {}),
                 **({"review_coaching":coaching} if coaching else {}),
+                **({"pupil_activity_progress":pupil_activity_progress} if pupil_activity_progress else {}),
                 **({"workbook_course":True,"workbook_progress":workbook_progress} if workbook_progress else {}),
                 **({"reading_check_progress":understanding_progress} if understanding_progress else {}),
                 **({"caption_review":caption_review} if caption_review else {}),
@@ -521,6 +534,12 @@ class PostgreSQL:
                     available=self._caption_source_available(db,source)
                 if not available:
                     phase,result="done","media_unavailable"
+            if step and step.kind=="pupil_activity" and result=="pupil_activity_attempted":
+                from private_reading import checked_pupil_exercise_step
+                try:
+                    checked_pupil_exercise_step(source,step)
+                except (HTTPException,KeyError,ValueError,TypeError):
+                    result="pupil_activity_unavailable"
             if step and step.kind=="workbook" and result in {"workbook_attempted","workbook_audio_completed"}:
                 from private_reading import checked_workbook_step,checked_workbook_audio
                 try:

@@ -78,3 +78,13 @@ test('optional unit object practice preserves source-page order and rejects unsu
     [...objects,{page:5,target:'ball'}]])
     assert.equal(prepComplete(prepIssues(packet(invalid),[exercise],pupil,workbook)),false);
 });
+
+test('printed classroom activities are source-scoped, ordered, reviewed, and independent from homework',()=>{
+  const original={key:'p',page:4,printed_page:8,label:'1 Circle the book.',hint:'Find the book.',confirm_reviewed:true};
+  function packet(values){return pairedDraftPayload('Learn',[check],[exercise],{},[],[],[],values);}
+  assert.deepEqual(packet([original]).pupil_exercises,[{page:4,printed_page:8,label:original.label,hint:original.hint,scan_region:null}]);
+  assert.equal(prepComplete(prepIssues(packet([original]),[exercise],pupil,workbook,[original])),true);
+  for(const values of [[{...original,page:7}],[{...original,confirm_reviewed:false}],[{...original,label:'2 Listen and point.'}],
+    [original,{...original,key:'p2'}],[original,{...original,page:3,label:'2 Draw a chair.'}]])
+    assert.equal(prepComplete(prepIssues(packet(values),[exercise],pupil,workbook,values)),false);
+});

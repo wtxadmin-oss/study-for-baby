@@ -7,7 +7,7 @@ from fastapi import Depends, Query
 # A detector sees a target in 2D imagery, not independent recall or a real object.
 CORRECT={"listening_correct","picture_correct","transfer_correct","letter_correct","comprehension_correct","exercise_correct"}
 INCORRECT={"listening_other","picture_other","transfer_other","letter_other","comprehension_other","exercise_other"}
-OBSERVATION={"physical_correct","unit_object_observed","demo_viewed","audio_played","reading_viewed","media_viewed","workbook_attempted","workbook_audio_completed","pupil_audio_completed"}
+OBSERVATION={"physical_correct","unit_object_observed","demo_viewed","audio_played","reading_viewed","media_viewed","workbook_attempted","pupil_activity_attempted","workbook_audio_completed","pupil_audio_completed"}
 
 
 def classify(result):

@@ -306,7 +306,7 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                 if source.get("reader_owner")!=str(fid):
                     raise HTTPException(409,"Private reader source owner does not match.")
                 expected=prepare_private_reader(job["request"])
-                reviewed_notes=source.get("reader_vocabulary") or source.get("unit_objects") or any(pin.get("captions") or pin.get("transcript")
+                reviewed_notes=any(step.kind=="pupil_activity" for step in draft.workflow or []) or source.get("pupil_exercises") or source.get("reader_vocabulary") or source.get("unit_objects") or any(pin.get("captions") or pin.get("transcript")
                     for pin in source.get("unit_media_pins",{}).values())
                 if (Draft.model_validate(expected["draft"])!=draft or
                         (reviewed_notes and job["result"].get("source")!=source)):
@@ -324,7 +324,7 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                     from unit_media import checked_companion
                     for companion in (step for step in draft.workflow or [] if step.kind=="media"):
                         checked_companion(db,source,companion.id,companion.media_sha,companion.media_kind,companion.prompt)
-            elif any(step.kind=="workbook" for step in draft.workflow or []):
+            elif any(step.kind in {"workbook","pupil_activity"} for step in draft.workflow or []):
                 raise HTTPException(409,"Workbook source binding is unavailable.")
             step=draft.workflow[0] if draft.workflow and draft.workflow[0].kind=="media" else None
             if bool(step)!=bool(source.get("media_sha")):

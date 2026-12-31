@@ -123,7 +123,7 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
             return False
         room=await current_room(sid,request)
         activity=(room or {}).get("activity") or {}
-        return bool(activity.get("kind") in {"speaking","reading","workbook"} and room["phase"]==activity.get("id")
+        return bool(activity.get("kind") in {"speaking","reading","workbook","pupil_activity"} and room["phase"]==activity.get("id")
                     and (activity_id is None or activity_id==activity["id"])
                     and await permitted(sid,request,"private_speech" if actual=="private_server" else "local_speech"))
 

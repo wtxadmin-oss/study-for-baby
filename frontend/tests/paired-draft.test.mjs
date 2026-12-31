@@ -32,3 +32,15 @@ test('companion draft binds exact original revision, sorted page placement, no a
   assert.deepEqual(restored.unitMedia,packet.unit_media);
   assert.equal('unit_media' in pairedDraftPayload('',[],[],{}),false);
 });
+
+test('original printed classroom activities survive saves separately, but require fresh review',()=>{
+  const original={key:'p',page:3,printed_page:7,label:'1 Circle the book.',hint:'Find the book.',confirm_reviewed:true,scan_region:{left:10,top:20,right:300,bottom:400}};
+  const packet=pairedDraftPayload('',[],[],{},[],[],[],[original]);
+  assert.equal(packet.pupil_exercises[0].confirm_reviewed,undefined);
+  assert.equal(packet.pupil_exercises[0].audio,undefined);
+  const restored=restorePairedDraft(packet);
+  assert.equal(restored.pupilExercises[0].confirm_reviewed,false);
+  assert.notEqual(restored.pupilExercises[0].key,original.key);
+  assert.deepEqual(pairedDraftPayload('',[],[],{},[],[],[],restored.pupilExercises),packet);
+  assert.equal('pupil_exercises' in pairedDraftPayload('',[],[],{}),false);
+});

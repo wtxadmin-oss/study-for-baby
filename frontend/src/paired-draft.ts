@@ -22,16 +22,17 @@ export type UnitMedia={page:number;media_id:string;sha256:string;label:string;sc
 export type VocabularyNote=ReaderVocabulary&{page:number};
 export type UnitObject={page:number;target:VisionTarget};
 export const unitObjectWords:Record<VisionTarget,string>={ball:'ball',book:'book',cup:'cup',bottle:'bottle','teddy-bear':'teddy bear'};
-export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_audio:(AudioRequirement&{page:number})[];unit_media?:UnitMedia[];reader_vocabulary?:VocabularyNote[];unit_objects?:UnitObject[]};
+export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_exercises?:Omit<SavedExercise,"audio">[];pupil_audio:(AudioRequirement&{page:number})[];unit_media?:UnitMedia[];reader_vocabulary?:VocabularyNote[];unit_objects?:UnitObject[]};
 export type DraftReceipt={manifest_id:string;manifest_digest:string;revision:number;draft:PairedDraft|null;updated_at:string|null};
 
 /** Save unfinished form content only. Keys, review approvals and per-request
  * model consent are session-local and never part of the durable draft. */
-export function pairedDraftPayload(objective:string,checks:ReadingCheckDraft[],exercises:Exercise[],pupilAudio:Record<number,AudioRequirement>,unitMedia:UnitMedia[]=[],vocabulary:VocabularyNote[]=[],unitObjects:UnitObject[]=[]):PairedDraft{
+export function pairedDraftPayload(objective:string,checks:ReadingCheckDraft[],exercises:Exercise[],pupilAudio:Record<number,AudioRequirement>,unitMedia:UnitMedia[]=[],vocabulary:VocabularyNote[]=[],unitObjects:UnitObject[]=[],pupilExercises:Exercise[]=[]):PairedDraft{
   return {objective,checks:checks.map(({page,question,correct,alternate,evidence})=>({page,question,correct,alternate,evidence})),
     exercises:exercises.map(({page,printed_page,label,hint,scan_region,audio})=>({page,printed_page,label,hint,
       scan_region:scan_region?{left:scan_region.left,top:scan_region.top,right:scan_region.right,bottom:scan_region.bottom}:null,
       audio:audio?{track_label:audio.track_label,media_id:audio.media_id}:null})),
+    ...(pupilExercises.length?{pupil_exercises:pupilExercises.map(({page,printed_page,label,hint,scan_region})=>({page,printed_page,label,hint,scan_region:scan_region??null}))}:{}),
     pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),track_label:a.track_label,media_id:a.media_id}))
       .sort((a,b)=>a.page-b.page),...(unitMedia.length?{unit_media:[...unitMedia].sort((a,b)=>a.page-b.page)}:{}),
     ...(vocabulary.length?{reader_vocabulary:vocabulary.map(({page,phrase,explanation})=>({page,phrase,explanation})).sort((a,b)=>a.page-b.page)}:{}),
@@ -42,6 +43,7 @@ export function restorePairedDraft(draft:PairedDraft){
   return {objective:draft.objective,checks:draft.checks.map(({page,question,correct,alternate,evidence})=>({key:crypto.randomUUID(),page,question,correct,alternate,evidence})),
     exercises:draft.exercises.map(({page,printed_page,label,hint,scan_region,audio})=>({key:crypto.randomUUID(),page,printed_page,label,hint,
       confirm_reviewed:false,...(scan_region?{scan_region:{...scan_region}}:{}),...(audio?{audio:{...audio}}:{})})),
+    pupilExercises:(draft.pupil_exercises??[]).map(({page,printed_page,label,hint,scan_region})=>({key:crypto.randomUUID(),page,printed_page,label,hint,confirm_reviewed:false,...(scan_region?{scan_region:{...scan_region}}:{})})),
     unitMedia:draft.unit_media??[],vocabulary:draft.reader_vocabulary??[],unitObjects:draft.unit_objects??[],
     pupilAudio:Object.fromEntries(draft.pupil_audio.map(({page,track_label,media_id})=>[page,{track_label,media_id}])) as Record<number,AudioRequirement>};
 }

@@ -34,3 +34,12 @@ test('both exact-source receipts independently reject swapped revision or malfor
  assert.ok(!workbookReceiptMatches({...workbook,manifest_digest:'stale'},'pair','fixed','workbook',1,1));
  assert.ok(!workbookReceiptMatches({...workbook,pages:[{page:1,candidates:[{...workbook.pages[0].candidates[0],track_locator_suggestion:'1.99'}]}]},'pair','fixed','workbook',1,1));
 });
+
+test('third source-role selection is bounded independently and excludes unknown pupil activities',()=>{
+ const expanded={...available,pupil:['p1','p2'],pupilCapacity:1};
+ const s=defaultPreviewSelection(expanded);
+ assert.deepEqual([...s.pupil],['p1']);
+ assert.ok(validPreviewSelection(s,expanded));
+ assert.ok(!validPreviewSelection(togglePreviewCandidate(s,'pupil','p2',true),expanded));
+ assert.ok(!validPreviewSelection({...s,pupil:new Set(['workbook'])},expanded));
+});

@@ -16,6 +16,7 @@ def summarize_unit(workflow, events):
         by_step[event["stage"]].add(event["result"])
     reading = {"total": 0, "viewed": 0, "audio_played": 0, "audio_skipped": 0}
     understanding = {"total": 0, "correct": 0, "incorrect": 0, "unverified": 0}
+    pupil_activities = {"total": 0, "attempted": 0, "unverified": 0}
     workbook = {"total": 0, "attempted": 0, "unverified": 0, "audio_played": 0}
     media = {"total": 0, "viewed": 0, "unverified": 0}
     objects = {"total": 0, "observed": 0, "unverified": 0}
@@ -50,6 +51,13 @@ def summarize_unit(workflow, events):
                 objects["observed"] += 1
             elif terminal:
                 objects["unverified"] += 1
+        elif step["kind"] == "pupil_activity":
+            pupil_activities["total"] += 1
+            terminal=results & {"pupil_activity_attempted","pupil_activity_unavailable"}
+            if terminal=={"pupil_activity_attempted"}:
+                pupil_activities["attempted"] += 1
+            elif terminal:
+                pupil_activities["unverified"] += 1
         elif step["kind"] == "workbook":
             workbook["total"] += 1
             terminal = results & {"workbook_attempted", "workbook_unavailable"}
@@ -59,6 +67,7 @@ def summarize_unit(workflow, events):
                 workbook["unverified"] += 1
             workbook["audio_played"] += int("workbook_audio_completed" in results)
     return {"reading": reading, "understanding": understanding, "workbook": workbook,
+            **({"pupil_activities":pupil_activities} if pupil_activities["total"] else {}),
             **({"media": media} if media["total"] else {}),
             **({"objects": objects} if objects["total"] else {})}
 

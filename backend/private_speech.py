@@ -82,7 +82,7 @@ def issue_ticket(database,sid,activity_id,fid,guardian_cookie,*,choice=False):
                 (sid,)).fetchone())
             eligible=choice_activity(activity) and not missing
         else:
-            eligible=activity.get("kind") in {"speaking","reading","workbook"}
+            eligible=activity.get("kind") in {"speaking","reading","workbook","pupil_activity"}
         if activity.get("id")!=activity_id or not eligible:
             raise HTTPException(403,"Private speech requires a current eligible activity.")
         db.execute(f"DELETE FROM {table} WHERE expires_at<=now()")
