@@ -114,8 +114,14 @@ def install_classroom_media(app,database,cookie_name):
             if source.get("source_kind")=="private-reader" and source.get("reader_owner")==str(owner["family_id"]):
                 if step_id!=activity["id"]:
                     raise HTTPException(404,"No companion in the requested activity.")
-                from unit_media import checked_companion
+                from unit_media import checked_companion,bindings
                 path,mime=checked_companion(db,source,activity["id"],activity["media_sha"],activity["media_kind"],activity["prompt"],verify_teaching=False)
+                pin=bindings(source)[step_id]
+                if pin.get("transcript"):
+                    from unit_voice import verify_pcm
+                    data=verify_pcm(path,mime,pin["transcript_snapshot"])
+                    checked_media(owner["family_id"],{"id":UUID(pin["media_id"]),"size":pin["size"],"mime":mime},pin["sha256"])
+                    return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
                 return FileResponse(path,media_type=mime,content_disposition_type="inline",
                                     headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
             if source.get("transcript_windows"):
@@ -135,11 +141,21 @@ def install_classroom_media(app,database,cookie_name):
 
     @app.get("/api/classrooms/{sid}/source-unit-captions/{step_id}")
     def unit_captions(sid:UUID,step_id:str,request:Request,response:Response):
+        return unit_timed_notes(sid,step_id,request,response,voice=False)
+
+    @app.get("/api/classrooms/{sid}/source-unit-voice/{step_id}")
+    def unit_voice(sid:UUID,step_id:str,request:Request,response:Response):
+        return unit_timed_notes(sid,step_id,request,response,voice=True)
+
+    def unit_timed_notes(sid,step_id,request,response,*,voice):
         from unit_media import checked_companion,bindings
+        from unit_voice import public_voice
+        count="unit_voice_count" if voice else "unit_caption_count"
+        mode="transcript" if voice else "captions"
         room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
         activity=room.get("activity") or {}
         if (not activity.get("unit_companion") or activity.get("id")!=step_id
-                or not activity.get("unit_caption_count")):
+                or not activity.get(count)):
             raise HTTPException(404,"No reviewed companion subtitle for this activity.")
         with database.transaction() as db:
             owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
@@ -150,11 +166,11 @@ def install_classroom_media(app,database,cookie_name):
                 raise HTTPException(404,"No reviewed companion subtitle for this activity.")
             source=owner["source_snapshot"]
             pin=bindings(source).get(step_id,{})
-            if source.get("reader_owner")!=str(owner["family_id"]) or not pin.get("captions"):
+            if source.get("reader_owner")!=str(owner["family_id"]) or not pin.get(mode):
                 raise HTTPException(404,"No reviewed companion subtitle for this activity.")
             checked_companion(db,source,step_id,activity["media_sha"],activity["media_kind"],activity["prompt"])
         response.headers["Cache-Control"]="private, no-store"
-        return {"cues":pin["captions"]["cues"]}
+        return public_voice(pin["transcript_snapshot"]) if voice else {"cues":pin["captions"]["cues"]}
 
     @app.get("/api/classrooms/{sid}/source-unit-scene/{step_id}/{index}")
     def unit_scene(sid: UUID, step_id: str, index: int, request: Request):

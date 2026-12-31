@@ -271,7 +271,7 @@ class Postgres:
                     raise RecoveryError("A private unit media draft has invalid source identity.")
                 if registered is None:
                     continue
-                if mime not in {"video/mp4","video/webm","image/jpeg","image/png","image/webp"} or type(size) is not int:
+                if mime not in {"video/mp4","video/webm","audio/wav","audio/mpeg","image/jpeg","image/png","image/webp"} or type(size) is not int:
                     raise RecoveryError("A private unit media draft has invalid source type.")
                 key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
                 if files.get(key)!={"sha256":digest,"size":size}:
@@ -319,6 +319,21 @@ class Postgres:
                 key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
                 if files.get(key)!={"sha256":digest,"size":size}:
                     raise RecoveryError("A private transcript draft original revision is missing or damaged.")
+        if self.query("SELECT to_regclass('public.family_unit_voice') IS NOT NULL") == "t":
+            voice_rows=json.loads(self.query("""SELECT COALESCE(json_agg(json_build_array(
+                m.family_id,v.asset_id,v.source_sha256,m.size,m.mime,v.digest,v.snapshot)), '[]'::json)
+                FROM public.family_unit_voice v LEFT JOIN public.family_media m ON m.id=v.asset_id"""))
+            for owner,asset,digest,size,mime,review_digest,snapshot in voice_rows:
+                if (not owner or not asset or not digest or not re.fullmatch(r"[a-f0-9]{64}",digest)
+                        or type(size) is not int or mime not in {"audio/wav","audio/mpeg","video/mp4","video/webm"}
+                        or not review_digest or not re.fullmatch(r"[a-f0-9]{64}",review_digest)
+                        or not isinstance(snapshot,dict) or snapshot.get("owner")!=owner
+                        or snapshot.get("asset_id")!=asset or snapshot.get("source_sha256")!=digest
+                        or hashlib.sha256(json.dumps(snapshot,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()!=review_digest):
+                    raise RecoveryError("A private reviewed speech revision has invalid source identity.")
+                key=f"family-media/{owner.replace('-', '')}/{asset.replace('-', '')}"
+                if files.get(key)!={"sha256":digest,"size":size}:
+                    raise RecoveryError("A private reviewed speech original revision is missing or damaged.")
         for owner,snapshot_owner,asset,digest,size,mime,registered,registered_size,registered_mime in rows["workbook_audio"]:
             if owner!=snapshot_owner or not asset or not digest or type(size) is not int or mime not in {"audio/wav","audio/mpeg"}:
                 raise RecoveryError("A pinned workbook audio has no valid source ownership.")

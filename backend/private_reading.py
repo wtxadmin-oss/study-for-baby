@@ -12,7 +12,7 @@ from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,mod
 
 from authoring_queue import AuthoringQueue
 from curriculum import Draft,validate_course_template,MAX_READER_CHECKS
-from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection, bindings as unit_media_bindings, verify_worker_captions
+from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection, bindings as unit_media_bindings, verify_worker_teaching, media_kind
 from reader_vocabulary import ReaderVocabulary, MAX_VOCABULARY, check_vocabulary
 from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,native_text,write_revision,read_revision
 
@@ -585,7 +585,7 @@ def prepare_private_reader(request:dict):
         check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
         companions=unit_media_bindings(source,brief.unit_media)
-        verify_worker_captions(source,companions)
+        verify_worker_teaching(source,companions)
         title=source["unit_label"]
     else:
         brief=UnitBrief.model_validate(request["unit"])
@@ -612,7 +612,7 @@ def prepare_private_reader(request:dict):
                 workflow.append(question(step_id,"comprehension",check,index%2==0))
         step_id=f"w-unit-media-{n}"
         if pin:=companions.get(step_id):
-            workflow.append({"id":step_id,"kind":"media","media_kind":pin["mime"].split("/")[0],
+            workflow.append({"id":step_id,"kind":"media","media_kind":media_kind(pin),
                 "media_sha":pin["sha256"],"prompt":pin["label"],"teacher_action":"show",
                 "teacher_note":f"Family supplemental material after original PDF page {n}; not publisher content."})
     if workbook:

@@ -245,6 +245,8 @@ class PostgreSQL:
             if pin.get("captions"):
                 # Only a count is projected; verified cues use the phase-bound endpoint.
                 activity["unit_caption_count"]=len(pin["captions"]["cues"])
+            if pin.get("transcript") and pin.get("transcript_snapshot"):
+                activity["unit_voice_count"]=len(pin["transcript_snapshot"]["cues"])
         if activity.get("kind")=="reading" and source and source.get("reader_vocabulary"):
             from reader_vocabulary import public_notes
             if notes:=public_notes(source,activity):

@@ -551,6 +551,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
             </div>)}
             {unitMedia.filter(item=>item.page===page).map(item=><div className="sfb-prep-timeline-item" key={item.page}><strong>家庭补充素材</strong><p lang="en">{item.label}</p><small>固定版本 {item.sha256.slice(0,12)} · 不计分</small>
               {item.scenes?.map(scene=><p key={scene.frame_sha} lang="en">{(scene.at_ms/1000).toFixed(3)}s · {scene.description}</p>)}
+              {item.transcript&&<p>固定原音审核版本 {item.transcript.digest.slice(0,12)} · 只播放所选音轨片段，不计分</p>}
               {item.captions?.cues.map(c=><p key={c.index} lang="en">原字幕 {(c.start_ms/1000).toFixed(3)}–{(c.end_ms/1000).toFixed(3)}s · {c.text}</p>)}</div>)}
           </article>)}
           <h4>读完原书后 · 配套练习</h4>

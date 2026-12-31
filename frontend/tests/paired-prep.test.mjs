@@ -58,3 +58,13 @@ test('unit subtitle cues retain exact track identity and exclude mixed frames or
     {...pin,scenes:[{at_ms:20,frame_sha:'a'.repeat(64),description:'Frame.'}]}])
     assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[invalid])),false);
 });
+
+test('reviewed original speech keeps only its fixed reference and excludes mixed teaching modes',()=>{
+  const ref={id:'62fa7f62-ae8c-4b22-8f89-ea02c2fe28b3',digest:'4'.repeat(64)};
+  const pin={page:4,media_id:'media',sha256:'1'.repeat(64),label:'Listen.',transcript:ref};
+  assert.deepEqual(pairedDraftPayload('Learn',[check],[exercise],{},[pin]).unit_media,[pin]);
+  assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[pin])),true);
+  for(const invalid of [{...pin,transcript:{...ref,digest:'bad'}},{...pin,transcript:{...ref,id:'bad'}},
+    {...pin,scenes:[{at_ms:20,frame_sha:'a'.repeat(64),description:'Frame.'}]}])
+    assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[invalid])),false);
+});

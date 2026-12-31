@@ -1,0 +1,168 @@
+"""Real local ASR, exact reviewed original track and paired unit persistence."""
+from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+import os
+import subprocess
+import time
+from uuid import UUID, uuid4
+import wave
+
+import pytest
+from fastapi import HTTPException
+from psycopg.types.json import Jsonb
+from authoring_queue import AuthoringQueue
+from family import COOKIE,digest
+from family_authoring import prepare_family
+from family_media import object_path
+import family_transcript as asr
+from test_family_library import guardian_client
+from test_main import database
+from test_paired_drafts import draft_from
+from test_private_reading import private_env
+from test_private_reading_multi import event
+from test_transcript_windows import original_windows
+from test_workbook_companion import fixture,ROOT
+
+
+def two_track_speech(tmp_path):
+    source=original_windows(tmp_path)
+    path=tmp_path/"unit-voice.webm"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=128x96:r=5:d=10",
+        "-f","lavfi","-i","sine=frequency=523:duration=10:sample_rate=16000",
+        "-i",str(source),"-map","0:v","-map","1:a","-map","2:a","-t","10",
+        "-c:v","libvpx","-c:a","libopus","-threads","1",str(path)],check=True,timeout=20)
+    return path
+
+
+@pytest.mark.skipif(os.getenv("SFB_REAL_WINDOW_ASR")!="1",reason="Verified offline model required.")
+def test_unit_voice_actual_owner_review_track_and_classroom(database,monkeypatch,tmp_path):
+    private_env(monkeypatch,tmp_path)
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(tmp_path/"media"))
+    assert asr.configuration()
+    a,b=guardian_client(database),guardian_client(database)
+    pair,brief,*_=fixture(a)
+    video=two_track_speech(tmp_path)
+    data=video.read_bytes()
+    def upload(client,path,mime):
+        r=client.post(ROOT+"/library/media",files={"file":(path.name,path.read_bytes(),mime)})
+        assert r.status_code==201,r.text
+        return r.json()["id"]
+    asset,foreign=upload(a,video,"video/webm"),upload(b,video,"video/webm")
+    audio=upload(a,tmp_path/"selected-windows.wav","audio/wav")
+    route=ROOT+"/library/media/"+asset
+    r=a.post(route+"/transcriptions",json={"confirm":True,"track":2,"start_ms":0,"end_ms":5000})
+    assert r.status_code==200,r.text
+    transcription=r.json()
+    assert transcription["receipt"] and "ball" in " ".join(c["text"].lower() for c in transcription["cues"])
+    first=transcription["cues"][0]["index"]
+    preview_body={"receipt":transcription["receipt"],"index":0,"confirm":True}
+    preview=a.post(route+"/transcription-segment",json=preview_body)
+    assert preview.status_code==200,preview.text[:100] if preview.status_code!=200 else ""
+    pcm=asr.decode_audio(video,"video/webm",2,(0,5000))[1]
+    default=asr.decode_audio(video,"video/webm",1,(0,5000))[1]
+    assert pcm!=default
+    with wave.open(BytesIO(preview.content),"rb") as wav:
+        assert wav.readframes(wav.getnframes())==pcm
+    body={"receipt":transcription["receipt"],"confirm_reviewed":True,"indexes":[first],
+          "corrections":[{"cue_index":first,"text":"This is a ball. Listen carefully."}]}
+    endpoint=route+"/unit-voice"
+    assert b.post(endpoint,json=body).status_code==404
+    assert a.post(ROOT+"/library/media/"+audio+"/unit-voice",json=body).status_code==404
+    assert a.post(endpoint,json={**body,"confirm_reviewed":False}).status_code==422
+    assert a.post(endpoint,json={**body,"indexes":[first,first]}).status_code==422
+    assert a.post(endpoint,json={**body,"corrections":[{"cue_index":199,"text":"Other"}]}).status_code==422
+    result=a.post(endpoint,json=body)
+    assert result.status_code==201,result.text
+    review=result.json()
+    assert a.post(endpoint,json=body).json()==review
+    assert a.get(endpoint).json()=={"revisions":[review]}
+    assert b.get(endpoint).status_code==404
+    assert "receipt" not in review and "original" not in review
+    replay=endpoint+"/"+review["id"]+"/audio?digest="+review["digest"]
+    assert a.get(replay).content==preview.content
+    assert b.get(replay).status_code==404
+    with database.transaction() as db:
+        owner=db.execute("SELECT family_id FROM family_sessions WHERE token_hash=%s",(digest(a.cookies.get(COOKIE)),)).fetchone()["family_id"]
+        row=db.execute("SELECT snapshot FROM family_unit_voice WHERE id=%s",(review["id"],)).fetchone()
+        assert row["snapshot"]["cues"][0]["original"]==transcription["cues"][0]
+        assert row["snapshot"]["cues"][0]["reviewed"]["text"]==review["cues"][0]["text"]
+        assert "receipt" not in row["snapshot"]
+    # The already created artifact survives expiry and local ASR being disabled.
+    cfg=asr.configuration()
+    signed=asr.read_receipt(body["receipt"],cfg[2],owner,UUID(asset))
+    expired=asr.issue_receipt({**signed,"expires_at":int(time.time())-1},cfg[2])
+    assert a.post(endpoint,json={**body,"receipt":expired}).status_code==409
+    # A second real audio-only selected window is a distinct artifact.
+    audio_root=ROOT+"/library/media/"+audio
+    recorded=a.post(audio_root+"/transcriptions",json={"confirm":True,"track":0,"start_ms":95000,"end_ms":100000})
+    assert recorded.status_code==200,recorded.text
+    raw=recorded.json()
+    audio_review=a.post(audio_root+"/unit-voice",json={"receipt":raw["receipt"],"confirm_reviewed":True,"indexes":[0]})
+    assert audio_review.status_code==201,audio_review.text
+    audio_review=audio_review.json()
+    assert audio_review["start_ms"]==95000 and audio_review["cues"][0]["start_ms"]<5000
+    monkeypatch.setenv("STUDY_LOCAL_ASR_ENABLED","0")
+    assert a.get(replay).content==preview.content
+    assert a.get(endpoint).json()=={"revisions":[review]}
+    def pin(asset,review,page):
+        return {"page":page,"media_id":asset,"sha256":review["source_sha256"],"label":"Listen to the selected original.",
+                "transcript":{k:review[k] for k in ("id","digest")}}
+    first_pin,second_pin=pin(asset,review,1),pin(audio,audio_review,2)
+    brief["unit_media"]=[first_pin,second_pin]
+    queue_url=ROOT+"/paired-reader-authoring-jobs"
+    for bad,status in [({**first_pin,"media_id":foreign},404),({**first_pin,"transcript":{"id":review["id"],"digest":"0"*64}},404),
+        ({**first_pin,"scenes":[{"at_ms":100,"frame_sha":"0"*64,"description":"No"}]},422)]:
+        assert a.post(queue_url,json={**brief,"unit_media":[bad]}).status_code==status
+    draft_url=ROOT+"/library/unit-sources/"+pair["id"]+"/draft"
+    packet={"manifest_digest":pair["digest"],"expected_revision":0,"draft":{**draft_from(brief),"unit_media":brief["unit_media"]}}
+    saved=a.put(draft_url,json=packet)
+    assert saved.status_code==200,saved.text
+    assert saved.json()["draft"]["unit_media"]==brief["unit_media"] and "receipt" not in saved.text
+    assert a.get(draft_url).json()==saved.json()
+    queued=a.post(queue_url,json=brief);assert queued.status_code==202,queued.text
+    queue=AuthoringQueue(database);job=queue.claim(allow_model=False)
+    prepared=prepare_family(job["request"])
+    assert [s["media_kind"] for s in prepared["draft"]["workflow"] if s["kind"]=="media"]==["audio","audio"]
+    invalid=deepcopy(job["request"])
+    invalid["source"]["unit_media_pins"]["w-unit-media-1"]["transcript_snapshot"]["cues"][0]["reviewed"]["text"]="Forged"
+    with pytest.raises(HTTPException) as exc:
+        prepare_family(invalid)
+    assert exc.value.status_code==409
+    forged=deepcopy(prepared)
+    forged["source"]["unit_media_pins"]["w-unit-media-1"]["transcript_snapshot"]["cue_count"]=10
+    queue.succeed(job,forged,[])
+    approve=ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve"
+    assert a.post(approve).status_code==409
+    with database.transaction() as db:
+        db.execute("UPDATE authoring_jobs SET result=%s WHERE id=%s",(Jsonb(prepared),job["id"]))
+    assert a.post(approve).status_code==200
+    child=a.post(ROOT+"/learners",json={"label":"Synthetic voice learner","consent":True}).json()["id"]
+    course=a.post(approve).json()["course_id"]
+    room=a.post(ROOT+"/learners/"+child+"/classrooms",json={"course_id":course}).json()
+    base="/api/classrooms/"+room["session_id"]
+    cues=base+"/source-unit-voice/"
+    media=base+"/source-media?step_id="
+    assert a.get(cues+"w-unit-media-1").status_code==404
+    room=event(a,room,"continue")
+    assert room["phase"]=="w-unit-media-1" and room["activity"]["unit_voice_count"]==1
+    assert review["cues"][0]["text"] not in str(room) and asset not in str(room)
+    got=a.get(cues+"w-unit-media-1")
+    assert got.status_code==200 and got.json()["cues"]==review["cues"] and got.json()["track"]==2
+    assert a.get(media+"w-unit-media-1").content==preview.content
+    assert b.get(cues+"w-unit-media-1").status_code==404 and b.get(media+"w-unit-media-1").status_code==404
+    assert a.get(cues+"w-unit-media-2").status_code==404
+    assert a.get(base+"/source-unit-captions/w-unit-media-1").status_code==404
+    room=event(a,room,"continue")
+    assert room["result"]=="media_viewed" and room["phase"]=="w-read-2"
+    assert a.get(cues+"w-unit-media-1").status_code==404
+    room=event(a,room,"continue");room=event(a,room,"picture",choice="choice-a")
+    assert room["phase"]=="w-unit-media-2"
+    assert a.get(cues+"w-unit-media-2").json()["cues"]==audio_review["cues"]
+    original=object_path(owner,UUID(audio));media_bytes=original.read_bytes()
+    original.write_bytes(media_bytes[:-1]+bytes([media_bytes[-1]^1]))
+    assert a.get(cues+"w-unit-media-2").status_code==409
+    room=event(a,room,"continue")
+    assert room["phase"]=="w-workbook" and room["result"]=="media_unavailable"
+    room=event(a,room,"workbook_attempt")
+    assert [e["result"] for e in room["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","media_unavailable","workbook_attempted"]

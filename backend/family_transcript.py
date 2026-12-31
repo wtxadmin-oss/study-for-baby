@@ -483,6 +483,8 @@ def install_family_transcripts(router,database,guardian):
             signed=read_receipt(body.receipt,config[2],fid,asset_id)
             draft=signed["draft"]
             windows=draft.get("selected_windows",[])
+            if "selected_window" in draft:
+                windows=[{**draft["selected_window"],"audio_ms":draft["audio_ms"],"pcm_sha":draft["pcm_sha"]}]
             if body.index>=len(windows):
                 raise HTTPException(404,"Reviewed audio segment not found.")
             path,digest=checked_media(fid,row,signed["media_sha"])

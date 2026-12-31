@@ -509,6 +509,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     scene_room=None
     caption_draft_url=None
     transcript_draft_url=None
+    unit_voice_room=None
     from family_transcript import configuration
     if os.getenv("SFB_REAL_WINDOW_ASR")=="1" and configuration():
         from test_transcript_windows import original_windows
@@ -532,6 +533,49 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         saved_transcript_draft=saved.json()
         assert "proof" not in saved_transcript_draft and "receipt" not in saved_transcript_draft
         transcript_path=source/"family-media"/owner_id.hex/transcript_id.replace("-","")
+        # A reviewed voice revision also survives independently of any draft
+        # or the expiring recognition receipt.
+        uploaded_voice=owner.post(family+"/library/media",files={"file":("unit-voice.wav",transcript_bytes,"audio/wav")})
+        assert uploaded_voice.status_code==201,uploaded_voice.text
+        unit_voice_id=uploaded_voice.json()["id"]
+        unit_voice_root=family+"/library/media/"+unit_voice_id
+        voice_draft=owner.post(unit_voice_root+"/transcriptions",json=transcript_request).json()
+        reviewed_voice=owner.post(unit_voice_root+"/unit-voice",json={"receipt":voice_draft["receipt"],
+            "indexes":[0],"confirm_reviewed":True,"corrections":[{"cue_index":0,"text":"This is a ball."}]})
+        assert reviewed_voice.status_code==201,reviewed_voice.text
+        voice_revision=reviewed_voice.json()
+        unit_voice_list=unit_voice_root+"/unit-voice"
+        voice_original=unit_voice_list+"/"+voice_revision["id"]+"/audio?digest="+voice_revision["digest"]
+        voice_wav=owner.get(voice_original).content
+        assert voice_wav.startswith(b"RIFF")
+        unit_voice_path=source/"family-media"/owner_id.hex/unit_voice_id.replace("-","")
+        # Before the artifact is assigned to a course, its digest is already
+        # part of the complete backup (not just the media table's byte count).
+        unit_voice_path.write_bytes(transcript_bytes[:-1]+bytes([transcript_bytes[-1]^1]))
+        try:
+            with pytest.raises(RecoveryError,match="private reviewed speech original revision"):
+                snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+        finally:
+            unit_voice_path.write_bytes(transcript_bytes)
+        voice_brief={**paired_brief,"request_id":str(uuid4()),"unit_media":[{"page":1,"media_id":unit_voice_id,
+            "sha256":voice_revision["source_sha256"],"label":"Listen to the original audio.",
+            "transcript":{k:voice_revision[k] for k in ("id","digest")}}]}
+        with db.transaction() as connection:
+            connection.execute("UPDATE authoring_jobs SET created_at=now()-interval '25 hours' WHERE id=%s",(paired_brief["request_id"],))
+        queued_voice=owner.post(family+"/paired-reader-authoring-jobs",json=voice_brief)
+        assert queued_voice.status_code==202,queued_voice.text
+        prepared_voice=queue.claim(allow_model=False)
+        queue.succeed(prepared_voice,prepare_family(prepared_voice["request"]),[])
+        approved_voice=owner.post(job_path+"/"+voice_brief["request_id"]+"/approve")
+        assert approved_voice.status_code==200,approved_voice.text
+        voice_child=owner.post(family+"/learners",json={"label":"Synthetic original speech recovery","consent":True}).json()["id"]
+        unit_voice_room=owner.post(family+"/learners/"+voice_child+"/classrooms",json={"course_id":approved_voice.json()["course_id"]}).json()
+        unit_voice_base="/api/classrooms/"+unit_voice_room["session_id"]
+        unit_voice_room=owner.post(unit_voice_base+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()
+        unit_voice_cues=unit_voice_base+"/source-unit-voice/w-unit-media-1"
+        unit_voice_audio=unit_voice_base+"/source-media?step_id=w-unit-media-1"
+        assert owner.get(unit_voice_cues).json()["cues"]==voice_revision["cues"]
+        assert owner.get(unit_voice_audio).content==voice_wav
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         from test_family_caption import caption_fixture
         caption_file=caption_fixture(tmp_path)
@@ -745,6 +789,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(companion_replay).status_code==409
         if unit_caption_room:
             assert negative.get(unit_caption_url).status_code==409
+        if unit_voice_room:
+            assert negative.get(unit_voice_audio).status_code==409
+            assert negative.get(unit_voice_cues).status_code==409
+            assert negative.get(voice_original).status_code==409
         if companion_scenes:
             assert negative.get(companion_frames+"0").status_code==409
         assert negative.get(voice_audio_url).status_code==409
@@ -799,6 +847,12 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(workbook_url).content==workbook_png
         assert recovered.get(companion_url).json()==companion_room
         assert recovered.get(companion_replay).content==companion_bytes
+        if unit_voice_room:
+            assert recovered.get(unit_voice_base).json()==unit_voice_room
+            assert recovered.get(unit_voice_cues).json()["cues"]==voice_revision["cues"]
+            assert recovered.get(unit_voice_audio).content==voice_wav
+            assert recovered.get(unit_voice_list).json()=={"revisions":[voice_revision]}
+            assert recovered.get(voice_original).content==voice_wav
         if unit_caption_room:
             assert recovered.get(unit_caption_base).json()==unit_caption_room
             assert recovered.get(unit_caption_url).json()=={"cues":unit_caption_pin["captions"]["cues"]}
@@ -858,6 +912,10 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             assert recovered.get(caption_draft_url).status_code==404
         if transcript_draft_url:
             assert recovered.get(transcript_draft_url).status_code==404
+        if unit_voice_room:
+            assert recovered.get(unit_voice_list).status_code==404
+            assert recovered.get(voice_original).status_code==404
+            assert recovered.get(unit_voice_cues).status_code==404
         if scene_room:
             assert recovered.get(scene_draft_url).status_code==404
         assert recovered.get(voice_url).status_code==404

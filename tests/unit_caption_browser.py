@@ -187,7 +187,9 @@ try:
             page.wait_for_function("document.querySelector('video')?.currentTime>=1.99")
             expect(card.locator(".teacher-listen")).to_be_visible()
             click("听 Momo 读字幕");expect(card.locator(".teacher-speak")).to_be_visible()
-            player.evaluate("(el)=>{el.currentTime=0;el.playbackRate=8;el.play()}")
+            # Seeking directly to the late part is allowed. Completion is an
+            # observation that playback reached its end, not full coverage.
+            player.evaluate("(el)=>{el.currentTime=Math.max(0,el.duration-1);el.playbackRate=8;el.play()}")
             expect(card.locator(".teacher-listen")).to_be_visible()
             page.evaluate("window.finishSceneSpeech()")
             expect(card.locator(".teacher-listen")).to_be_visible()

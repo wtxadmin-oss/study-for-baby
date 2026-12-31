@@ -16,7 +16,9 @@ export function isUnitCaptionCue(value:unknown):value is UnitCaptionCue{
     typeof value.text==='string'&&!!value.text.trim()&&value.text.length<=600&&!/[<>\u0000-\u001f]|:\/\//.test(value.text);
 }
 export type UnitCaptionSelection={track:number;track_sha:string;cues:UnitCaptionCue[]};
-export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[];captions?:UnitCaptionSelection};
+export type UnitVoiceRef={id:string;digest:string};
+export type UnitVoiceRevision=UnitVoiceRef&{source_sha256:string;start_ms:number;end_ms:number;track:number;cues:UnitCaptionCue[]};
+export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[];captions?:UnitCaptionSelection;transcript?:UnitVoiceRef};
 export type VocabularyNote=ReaderVocabulary&{page:number};
 export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_audio:(AudioRequirement&{page:number})[];unit_media?:UnitMedia[];reader_vocabulary?:VocabularyNote[]};
 export type DraftReceipt={manifest_id:string;manifest_digest:string;revision:number;draft:PairedDraft|null;updated_at:string|null};

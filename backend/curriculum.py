@@ -169,7 +169,7 @@ class Draft(BaseModel):
                 for step in self.workflow:
                     if step.kind=="reading":
                         page=step.reader_page
-                    elif step.kind=="media" and (step.id!=f"w-unit-media-{page}" or step.media_kind not in {"image","video"}):
+                    elif step.kind=="media" and (step.id!=f"w-unit-media-{page}" or step.media_kind not in {"image","video","audio"}):
                         raise ValueError("Companions must follow their original pupil page.")
                 if not workbooks or len(media)>MAX_UNIT_MEDIA_STEPS:
                     raise ValueError("Up to four optional companions belong to a paired unit.")
