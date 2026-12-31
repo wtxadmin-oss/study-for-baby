@@ -657,13 +657,17 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
             <button className="secondary" disabled={busy||micBusy} onClick={()=>record('workbook_skip')}>跳过或无法打开（未验证）</button>
           </div>
         </section>}
-        {(room.workbook_course||room.reading_check_progress)&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
+        {(room.workbook_course||room.reading_check_progress)&&room.activity?.kind==='comprehension'&&!pending.current&&<button className="secondary" disabled={busy||micBusy} onClick={()=>record('comprehension_skip')}>暂不回答（未验证）</button>}
         {!room.caption_source_missing&&room.activity?.kind === 'exercise'&&<p>课后练习 · 根据故事回答</p>}
         {!room.caption_source_missing&&room.activity?.kind === 'comprehension'&&<p>{room.reading_check_progress?.index?'理解检查第 '+room.reading_check_progress.index+' / '+room.reading_check_progress.total+' 题':'理解检查'} · 想一想刚才读过的内容</p>}
         {room.review_guidance?.current_focus&&!pending.current&&!room.caption_source_missing&&
           <p role="status" className="class-feedback">Momo：这一步上次需要练习。慢慢想，先自己试一试，再一起核对。</p>}
         {!room.caption_source_missing&&(['picture','letter','comprehension','exercise'].includes(room.activity?.kind||'')) && room.phase !== 'picture' && room.phase !== 'transfer' && !pending.current &&
-          <Choices room={room} disabled={busy} choose={id=>record('picture',id)}/>}
+          <Choices room={room} disabled={busy||micBusy} choose={id=>record('picture',id)}/>}
+        {!room.caption_source_missing&&room.activity&&['comprehension','exercise'].includes(room.activity.kind||'')&&!pending.current&&
+          <SpeechPanel key={'choice-speech:'+room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
+            approvedPrompt={room.activity.prompt??''} choiceOptions={room.activity.options} onChoice={id=>record('picture',id)} disabled={busy}
+            onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>}
         {room.activity?.kind === 'speaking' && <div className="actions">
           <SpeechPanel key={room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id} approvedPrompt={room.activity.prompt??''} disabled={busy}
             onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}

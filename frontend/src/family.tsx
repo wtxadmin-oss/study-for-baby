@@ -8,7 +8,7 @@ import {FamilyMedia,TextbookShelf} from './family-library';
 const familyTabs={textbooks:'我的教材',media:'我的素材',learning:'学习记录'} as const;
 type FamilyTab=keyof typeof familyTabs;
 
-type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean;private_speech_consent?:boolean};
+type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean;private_speech_consent?:boolean;choice_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
 type UnitReviewComparison={stage:string;original_correct:boolean;previous_correct:boolean;current_correct:boolean;
   previous_is_original:boolean;previous_at:string;answered_at:string;elapsed_seconds:number;spaced:boolean};
@@ -377,6 +377,11 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
               if(local&&!confirm('允许这个档案在跟读、原书带读和原练习册互动中明确开始录音时，将最多 5 秒录音交给本机离线语音模型？录音和识别文字不保存为学习记录。'))return;
               void run(async()=>{await familyRequest(path+'/local-speech-consent','PUT',{consent:local});await load();});
             }}/>允许本机离线录音转写</label>
+            <label className="sfb-check"><input type="checkbox" checked={learner.choice_speech_consent===true} disabled={busy} onChange={e=>{
+              const allowed=e.target.checked;
+              if(allowed&&!confirm('允许这个档案在文字选择题中明确开始录音时，最多 5 秒录音交给自己的电脑离线转写？不外发、不保存录音或识别文字，不自动评分；只有孩子确认选项才提交答案。'))return;
+              void run(async()=>{await familyRequest(path+'/choice-speech-consent','PUT',{consent:allowed});await load();});
+            }}/>允许本机语音选择题确认</label>
             {(privateSpeechAvailable||learner.private_speech_consent===true)&&<>
               <p>私有试点服务器离线转写：与个人电脑本机录音分开授权。录音会经 HTTPS 发给私有试点服务器，不是手机本地识别，不发送给外部语音服务。</p>
               <label className="sfb-check"><input type="checkbox" checked={learner.private_speech_consent===true}

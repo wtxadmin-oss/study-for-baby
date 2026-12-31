@@ -31,6 +31,7 @@ def audio(client):
 
 def test_paired_draft_scope_revision_and_no_publication(database, monkeypatch, tmp_path):
     private_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(tmp_path/"family-media"))
     owner = TestClient(create_app(database))
     key = owner.post("/api/studio/families", headers=HEADERS).json()["key"]
     peer = TestClient(create_app(database))

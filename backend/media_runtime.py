@@ -127,6 +127,21 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                     and (activity_id is None or activity_id==activity["id"])
                     and await permitted(sid,request,"private_speech" if actual=="private_server" else "local_speech"))
 
+    async def choice_turn_allowed(sid, request, activity_id=None, mode=None):
+        # This is a separate opt-in. Never use private trial tickets, provider
+        # speech or the older ungraded-only guardian grant for a scored choice.
+        if native_mode(request)!="own_computer" or (mode is not None and mode!="own_computer"):
+            return False
+        room=await current_room(sid,request)
+        activity=(room or {}).get("activity") or {}
+        options=activity.get("options") or []
+        return bool(room and not room.get("caption_source_missing") and
+                    activity.get("kind") in {"comprehension","exercise"} and room["phase"]==activity.get("id")
+                    and (activity_id is None or activity_id==activity["id"])
+                    and len(options)>=2 and len({o["id"] for o in options})==len(options)
+                    and all(o.get("label") and o["label"].strip() for o in options)
+                    and await permitted(sid,request,"choice_speech"))
+
     @app.get("/api/classrooms/{sid}/media")
     async def capabilities(sid: UUID, request: Request):
         if not await current_room(sid,request):
@@ -135,14 +150,24 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
         result["local_speech"]=await local_turn_allowed(sid,request)
         if result["local_speech"] and native_mode(request)=="private_server":
             result["local_speech_target"]="private_server"
+        if await choice_turn_allowed(sid,request):
+            result["choice_speech"]=True
         return result
 
     @app.websocket("/api/classrooms/{sid}/media/local-speech")
     async def local_turn(socket:WebSocket,sid:UUID):
+        await native_turn(socket,sid,False)
+
+    @app.websocket("/api/classrooms/{sid}/media/choice-speech")
+    async def choice_turn(socket:WebSocket,sid:UUID):
+        await native_turn(socket,sid,True)
+
+    async def native_turn(socket:WebSocket,sid:UUID,choice:bool):
+        allowed=choice_turn_allowed if choice else local_turn_allowed
         scheme="https" if socket.url.scheme=="wss" else "http"
         expected=f"{scheme}://{socket.url.netloc}"
         mode=native_mode(socket)
-        if socket.headers.get("origin")!=expected or not mode or not await local_turn_allowed(sid,socket,mode=mode):
+        if socket.headers.get("origin")!=expected or not mode or not await allowed(sid,socket,mode=mode):
             await socket.close(code=1008)
             return
         await socket.accept()
@@ -154,8 +179,8 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 raise ValueError("Request too large.")
             item=LocalSpeechRequest.model_validate_json(raw)
             config=local_speech.private_configured() if mode=="private_server" else local_speech.configured()
-            if not config or not await local_turn_allowed(sid,socket,item.activity_id,mode):
-                raise ValueError("Current ungraded activity and permission required.")
+            if not config or not await allowed(sid,socket,item.activity_id,mode):
+                raise ValueError("Current activity and specific guardian permission required.")
             guardian_hash=None
             browser_cookie=socket.cookies.get(cookie_name(sid))
             if mode=="private_server":
@@ -174,7 +199,7 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 await worker
                 return
             result=worker.result()
-            if (not await local_turn_allowed(sid,socket,item.activity_id,mode) or
+            if (not await allowed(sid,socket,item.activity_id,mode) or
                 (mode=="private_server" and not await asyncio.to_thread(private_speech.still_authorized,database,sid,item.activity_id,guardian_hash,browser_cookie))):
                 result={"status":"unverified"}
             await socket.send_json(result)

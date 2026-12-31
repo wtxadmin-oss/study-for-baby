@@ -1,11 +1,13 @@
 import {useEffect,useRef,useState,useSyncExternalStore,type RefObject} from 'react';
 import {coachIntent,coachReply,sourceCoachReply,sourcePassages,sourceVoiceRequestIntent,guidedCoachIntent,guidedCoachReply,vocabularyIntent,vocabularyReply,type VocabularyCue,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
+import {spokenChoice} from './spoken-choice';
 import {teacherAudio} from './teacher-audio';
 import {TeacherAvatar} from './teacher-avatar';
 import {createNativeRecorder,nativeRecordingMime,supportedNativeFormats} from './native-recording-format';
 
 type SpeechPanelProps={
   sessionId:string;activityId:string;approvedPrompt:string;onTranscript?:(value:string)=>void;
+  choiceOptions?:readonly {id:string;label:string}[];onChoice?:(id:string)=>void;
   sourceMode?:SourceCoachMode;disabled?:boolean;initialGuided?:boolean;vocabulary?:readonly VocabularyCue[];
   onRead:(text:string,pace?:CoachPace)=>void;onStopRead:()=>void;onPauseTeacher:()=>void;onCaptureChange:(active:boolean)=>void
 };
@@ -31,7 +33,8 @@ export function SourceCoach(props:SpeechPanelProps & {sourceMode:SourceCoachMode
   </section>;
 }
 
-export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,disabled=false,initialGuided=false,vocabulary=[]}:SpeechPanelProps) {
+export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,choiceOptions,onChoice,disabled=false,initialGuided=false,vocabulary=[]}:SpeechPanelProps) {
+  const choiceMode=choiceOptions!==undefined;
   const passages=sourceMode==='reading'?sourcePassages(approvedPrompt):[];
   const [guideIndex,setGuideIndex]=useState<number|null>(()=>initialGuided&&passages.length>1?0:null);
   const currentPassage=guideIndex===null?null:passages[guideIndex]??null;
@@ -51,6 +54,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   const [feedback,setFeedback]=useState('');
   const [waiting,setWaiting]=useState(false);
   const [text,setText]=useState('');
+  const [choiceDraft,setChoiceDraft]=useState(false);
   const [notice,setNotice]=useState('');
   const run=useRef(0);
   const dialogueAbort=useRef<AbortController|null>(null);
@@ -79,21 +83,22 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   useEffect(()=>{
     let active=true;
     setSpeechMode(null);setSpeechTarget('own_computer');setCapabilityLoaded(false);
-    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean;local_speech_target?:string})=>{
+    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean;local_speech_target?:string;choice_speech?:boolean})=>{
       if(active){
+        if(choiceMode){setSpeechMode(x.choice_speech===true?'local':null);return;}
         setSpeechTarget(x.local_speech_target==='private_server'?'private_server':'own_computer');
         const recognizedTarget=x.local_speech_target===undefined||x.local_speech_target==='private_server';
         setSpeechMode(x.local_speech===true?(recognizedTarget?'local':null):!sourceMode&&x.speech===true?'provider':null);
       }
     }).catch(()=>{}).finally(()=>{if(active)setCapabilityLoaded(true);});
     return ()=>{active=false;invalidateDialogue();resetCapture();};
-  },[base,sourceMode]);
+  },[base,sourceMode,choiceMode]);
   useEffect(()=>{
-    setCapturing(false);setRecording(false);setCapturePurpose(null);setNotice('');setText('');setCoach(null);setUsedAsRequest(false);setPaused(false);clearDialogue();
+    setCapturing(false);setRecording(false);setCapturePurpose(null);setNotice('');setText('');setChoiceDraft(false);setCoach(null);setUsedAsRequest(false);setPaused(false);clearDialogue();
     return ()=>{invalidateDialogue();resetCapture();onStopRead();};
   },[base,activityId]);
   useEffect(()=>{
-    const pause=()=>{clearDialogue();if(captureActive.current)cancelCapture();};
+    const pause=()=>{clearDialogue();if(captureActive.current)cancelCapture();if(choiceMode){setText('');setChoiceDraft(false);setNotice('');}};
     const onVisibility=()=>{if(document.hidden)pause();};
     document.addEventListener('visibilitychange',onVisibility);
     window.addEventListener('pagehide',pause);
@@ -112,7 +117,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const unsupported='当前浏览器不支持兼容的离线录音格式，可使用文字或求助按钮。';
     const candidates=local?supportedNativeFormats(mime=>MediaRecorder.isTypeSupported(mime)):[];
     if(local&&!candidates.length){setNotice(unsupported);return;}
-    if(!window.confirm(purpose==='request'
+    if(!window.confirm(choiceMode?'本次最多录音 5 秒，只交给自己的电脑离线转写。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
       ?(privateServer?'本次私有试点服务器英文语音求助，':'本次本机英文语音求助，')+'最多录音 5 秒，'+destination+'。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
       :local?(privateServer?'本次最多录音 5 秒，'+destination+'，不交给外部服务、不保存录音或转写记录。可以改用文字。':'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。'):'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
@@ -120,7 +125,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const current=speechRun.current;
     captureActive.current=true;
     onCaptureChange(true);
-    setCapturing(true);setCapturePurpose(purpose);setText('');setCoach(null);setUsedAsRequest(false);clearDialogue();setNotice('正在请求麦克风权限…');
+    setCapturing(true);setCapturePurpose(purpose);setText('');setChoiceDraft(false);setCoach(null);setUsedAsRequest(false);clearDialogue();setNotice('正在请求麦克风权限…');
     const live=()=>speechRun.current===current&&!document.hidden;
     const finish=(message:string)=>{
       if(!live())return;
@@ -129,6 +134,16 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     };
     try {
       let privateTicket:string|undefined;
+      if(choiceMode){
+        const abort=new AbortController();
+        cleanup.current=()=>abort.abort();
+        const response=await fetch(base,{cache:'no-store',signal:abort.signal});
+        const capability=response.ok?await response.json():null;
+        if(!live())return;
+        if(capability?.choice_speech!==true){
+          setSpeechMode(null);finish('本机语音选择未获当前授权，请直接点选答案。');return;
+        }
+      }
       if(privateServer){
         // Guardian session cookie is scoped to /api/family. A short one-use
         // ticket binds this consent to the current room without widening it.
@@ -177,7 +192,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
           const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
           if(!live())return;
           if(!bytes.length||bytes.length>400000){finish('录音不可用，可输入文字。');return;}
-          const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+(local?'/local-speech':'/live'));
+          const ws=new WebSocket(location.origin.replace(/^http/,'ws')+base+(choiceMode?'/choice-speech':local?'/local-speech':'/live'));
           const deadline=window.setTimeout(()=>finish(local?(privateServer?'私有试点转写超时，可输入文字。':'本机转写超时，可输入文字。'):'语音服务响应超时，可输入文字。'),local?35000:15000);
           cleanup.current=()=>{clearTimeout(deadline);ws.close();};
           ws.onopen=()=>{
@@ -191,6 +206,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
               const result=JSON.parse(e.data);
               if(local&&result.status==='draft'&&typeof result.text==='string'){
                 setText(result.text);
+                if(choiceMode)setChoiceDraft(true);
                 if(purpose==='request'){
                   const note=vocabularyIntent(result.text,vocabulary,approvedPrompt,true);
                   const action=sourceVoiceRequestIntent(result.text,approvedPrompt);
@@ -205,7 +221,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
                     finish('没有自动执行课堂请求。可核对本机转写，或使用上方求助按钮。');
                     if(requestDetails.current)requestDetails.current.open=true;
                   }
-                }else finish(privateServer?'这是私有试点服务器转写草稿，可以修改；不代表发音正确。':'这是本机转写草稿，可以修改；不代表发音正确。');
+                }else finish(choiceMode?'这是本机转写草稿，核对后再确认选择。':privateServer?'这是私有试点服务器转写草稿，可以修改；不代表发音正确。':'这是本机转写草稿，可以修改；不代表发音正确。');
               }else if(!local&&result.status==='observed'&&typeof result.observation?.text==='string'){
                 setText(result.observation.text);finish('这是转写建议，可以修改。');
               }else if(local&&result.status==='busy')finish(privateServer?'私有试点语音模型正忙，可稍后重试或输入文字。':'本机语音模型正忙，可稍后重试或输入文字。');
@@ -224,14 +240,14 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   useEffect(()=>{
     let active=true;
     setDialogue(false);
-    if(sourceMode)return;
+    if(sourceMode||choiceMode)return;
     fetch(dialogueUrl).then(r=>r.ok?r.json():{}).then((x:{enabled?:boolean})=>{
       if(active)setDialogue(x.enabled===true);
     }).catch(()=>{});
     return ()=>{active=false;};
-  },[dialogueUrl,sourceMode]);
+  },[dialogueUrl,sourceMode,choiceMode]);
   async function askTeacher(){
-    if(sourceMode||disabled||!capabilityLoaded||speechMode==='local'||!dialogue||captureActive.current||document.hidden||!text.trim()||waiting||!window.confirm('将已确认的练习文字交给本次老师反馈功能？已配置个人模型时文字可能发给模型。请不要输入姓名或其他私人信息。'))return;
+    if(sourceMode||choiceMode||disabled||!capabilityLoaded||speechMode==='local'||!dialogue||captureActive.current||document.hidden||!text.trim()||waiting||!window.confirm('将已确认的练习文字交给本次老师反馈功能？已配置个人模型时文字可能发给模型。请不要输入姓名或其他私人信息。'))return;
     clearDialogue();setCoach(null);onPauseTeacher();
     const current=run.current;
     const abort=new AbortController();dialogueAbort.current=abort;
@@ -292,6 +308,26 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   }
   function readText(value=text){
     if(!captureActive.current&&!document.hidden&&value.trim())onRead(value.trim());
+  }
+  if(choiceMode){
+    if(!speechMode)return notice?<p role="status">{notice}</p>:null;
+    const selected=spokenChoice(text,choiceOptions);
+    return <section className="studio-current speaking-coach" aria-label="和 Momo 语音选择">
+      <strong>Momo 听你选</strong>
+      <small>说出一个完整选项。听错时可以修改或直接点选；识别本身不计分。</small>
+      <div className="actions">
+        <button type="button" disabled={disabled||capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>
+          {recording?'停止录音':capturing?'正在处理录音…':'用语音回答'}</button>
+        {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消录音</button>}
+      </div>
+      {notice&&<p role="status">{notice}</p>}
+      {!capturing&&choiceDraft&&<>
+        <label>核对识别文字<input maxLength={300} value={text} disabled={disabled} onChange={e=>setText(e.target.value)}/></label>
+        {selected?<button type="button" disabled={disabled} onClick={()=>{if(!document.hidden)onChoice?.(selected.id);}}>确认选择 {selected.label}</button>:
+          <p role="status">还没有唯一匹配的选项，不算答错。可重新录音或直接点选。</p>}
+        <button type="button" className="secondary" disabled={disabled} onClick={()=>{setText('');setChoiceDraft(false);setNotice('');}}>清除识别文字</button>
+      </>}
+    </section>;
   }
   const quickActions:[CoachAction,string][]=[['repeat','再说一遍'],['slow','慢一点'],['help','帮帮我'],['wait','等一下']];
   return <section className="speaking-coach" aria-label="和 Momo 互动练习">
