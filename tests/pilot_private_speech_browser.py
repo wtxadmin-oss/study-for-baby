@@ -118,12 +118,21 @@ INIT="""
     const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia=async opts=>{if(t.playing||t.audio.some(a=>!a.paused))throw Error('overlapping teacher');const s=await gum(opts);t.streams.push(s);return s};
   }
+  t.meters=[];
+  if(typeof AudioContext!=='undefined'){
+    const NativeContext=AudioContext;
+    window.AudioContext=class extends NativeContext{
+      constructor(...args){super(...args);t.meters.push(this)}
+    };
+  }
   if(typeof MediaRecorder!=='undefined'){
     t.formatSupported=MediaRecorder.isTypeSupported.bind(MediaRecorder);
-    t.requested=[];
+    t.requested=[];t.recordingDurations=[];
     const RealRecorder=MediaRecorder;
     window.MediaRecorder=class extends RealRecorder{
       constructor(stream,options){super(stream,options);t.requested.push(options?.mimeType)}
+      start(...args){this.captureBegan=performance.now();return super.start(...args)}
+      stop(){t.recordingDurations.push(Math.round(performance.now()-this.captureBegan));return super.stop()}
     };
   }
   const send=WebSocket.prototype.send;WebSocket.prototype.send=function(value){t.sent.push(JSON.parse(value));return send.call(this,value)};
@@ -408,13 +417,26 @@ try:
                 text=region.get_by_label("本轮文字（可修改）")
                 record=region.get_by_role("button",name="说给 Momo 听",exact=True)
                 confirm=region.get_by_role("button",name="确认本轮并继续",exact=True)
-                def record_round():
+                endpoint_trial=os.getenv("SFB_PILOT_VOICE_ENDPOINT")=="1"
+                def record_round(fallback=False):
                     expect(record).to_be_visible()
+                    if fallback:
+                        page.evaluate("voiceTest.contextClass=window.AudioContext;window.AudioContext=undefined;window.webkitAudioContext=undefined")
                     record.click()
                     expect(region.get_by_role("button",name="结束本轮录音",exact=True)).to_be_visible()
-                    expect(text).to_have_value(re.compile(r"book|table",re.I),timeout=35000)
+                    words=r"(?=.*book)(?=.*table)" if os.getenv("SFB_PILOT_VOICE_PAUSE")=="1" else r"book|table"
+                    expect(text).to_have_value(re.compile(words,re.I),timeout=35000)
                     expect(confirm).to_be_enabled()
                     assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+                    elapsed=page.evaluate("voiceTest.recordingDurations.at(-1)")
+                    print("CONVERSATION_CAPTURE_MS",elapsed,flush=True)
+                    if endpoint_trial:
+                        minimum=3200 if os.getenv("SFB_PILOT_VOICE_PAUSE")=="1" else 1600
+                        assert (4700<=elapsed<=5700 if fallback else minimum<=elapsed<4800),elapsed
+                        assert page.evaluate("voiceTest.meters.every(c=>c.state==='closed')")
+                        if not fallback:
+                            assert page.evaluate("voiceTest.meters.length>0")
+                    if fallback:page.evaluate("()=>{window.AudioContext=voiceTest.contextClass}")
                 record_round()
                 expect(region.get_by_text("第 1 / 3 轮",exact=False)).to_be_visible()
                 assert ok(page,path)==room and len(calls)==1
@@ -439,7 +461,7 @@ try:
                 expect(text).to_have_value("")
                 expect(region.get_by_text("第 2 / 3 轮",exact=False)).to_be_visible()
                 assert ok(page,path)==room
-                record_round()
+                record_round(fallback=endpoint_trial)
                 assert len(calls)==3 and page.evaluate("voiceTest.sent.at(-1).conversation_revision==='3'")
                 text.fill("ball");confirm.click()
                 expect(region.get_by_text("第 3 / 3 轮",exact=False)).to_be_visible()
@@ -475,6 +497,7 @@ try:
                 expect(region).to_have_count(0)
                 page.wait_for_timeout(600)
                 assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended')) && voiceTest.sent.length===3")
+                if endpoint_trial:assert page.evaluate("voiceTest.meters.every(c=>c.state==='closed')")
                 click(page,"读完这一页，继续")
                 expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
                 click(page,"和 Momo 聊聊这页")

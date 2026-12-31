@@ -5,6 +5,7 @@ import {pageConversationPlan,startPageConversation,advancePageConversation,pause
 import {teacherAudio} from './teacher-audio';
 import {TeacherAvatar} from './teacher-avatar';
 import {createNativeRecorder,nativeRecordingMime,supportedNativeFormats} from './native-recording-format';
+import {monitorVoiceTurn} from './voice-turn-end';
 
 type SpeechPanelProps={
   sessionId:string;activityId:string;approvedPrompt:string;onTranscript?:(value:string)=>void;
@@ -167,7 +168,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const unsupported='当前浏览器不支持兼容的离线录音格式，可使用文字或求助按钮。';
     const candidates=local?supportedNativeFormats(mime=>MediaRecorder.isTypeSupported(mime)):[];
     if(local&&!candidates.length){setNotice(unsupported);return;}
-    if(!window.confirm(conversationMode?'本轮最多录音 5 秒，'+destination+'。不外发、不保存。核对文字后才继续这次交流，不评分、不翻页。':choiceMode?'本次最多录音 5 秒，'+destination+'。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
+    if(!window.confirm(conversationMode?'本轮最多录音 5 秒，说完稍停可自动结束，也可手动结束。'+destination+'。不外发、不保存。核对文字后才继续这次交流，不评分、不翻页。':choiceMode?'本次最多录音 5 秒，'+destination+'。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
       ?(privateServer?'本次私有试点服务器英文语音求助，':'本次本机英文语音求助，')+'最多录音 5 秒，'+destination+'。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
       :local?(privateServer?'本次最多录音 5 秒，'+destination+'，不交给外部服务、不保存录音或转写记录。可以改用文字。':'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。'):'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
@@ -234,15 +235,19 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
       const recorder=selected?.recorder??new MediaRecorder(stream);
       const chunks:Blob[]=[];
       recorder.ondataavailable=e=>{if(live()&&e.data.size)chunks.push(e.data);};
+      let stopMeter=()=>{};
+      let released=false;
       const release=()=>{
+        if(released)return;released=true;
+        clearTimeout(timer);stopMeter();
         try{if(recorder.state!=='inactive')recorder.stop();}
         finally{stream.getTracks().forEach(t=>t.stop());}
       };
       stop.current=release;
       const timer=window.setTimeout(release,5000);
-      cleanup.current=()=>{clearTimeout(timer);release();};
+      cleanup.current=release;
       recorder.onstop=async()=>{
-        clearTimeout(timer);
+        clearTimeout(timer);stopMeter();released=true;
         stream.getTracks().forEach(t=>t.stop());
         if(!live())return;
         setRecording(false);setNotice('正在转写录音…');
@@ -294,7 +299,9 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         }catch{finish('录音不可用，可输入文字。');}
       };
       recorder.onerror=()=>finish('无法录音，可输入文字。');
-      recorder.start();setRecording(true);setNotice(purpose==='request'?'正在听你的英文求助，最长 5 秒。':'正在录音，最长 5 秒。');
+      recorder.start();
+      if(conversationMode)stopMeter=monitorVoiceTurn(stream,()=>{if(live())release();});
+      setRecording(true);setNotice(conversationMode?'正在听你说，稍停可自动结束，最长 5 秒。':purpose==='request'?'正在听你的英文求助，最长 5 秒。':'正在录音，最长 5 秒。');
     }catch{finish('无法录音，可输入文字。');}
   }
   const dialogueUrl=base.replace(/\/media$/,'/dialogue');
