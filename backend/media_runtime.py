@@ -128,19 +128,16 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                     and await permitted(sid,request,"private_speech" if actual=="private_server" else "local_speech"))
 
     async def choice_turn_allowed(sid, request, activity_id=None, mode=None):
-        # This is a separate opt-in. Never use private trial tickets, provider
-        # speech or the older ungraded-only guardian grant for a scored choice.
-        if native_mode(request)!="own_computer" or (mode is not None and mode!="own_computer"):
+        # Device and server choices require distinct guardian grants.
+        actual=native_mode(request)
+        if not actual or (mode is not None and actual!=mode):
             return False
         room=await current_room(sid,request)
         activity=(room or {}).get("activity") or {}
-        options=activity.get("options") or []
         return bool(room and not room.get("caption_source_missing") and
-                    activity.get("kind") in {"comprehension","exercise"} and room["phase"]==activity.get("id")
+                    private_speech.choice_activity(activity) and room["phase"]==activity.get("id")
                     and (activity_id is None or activity_id==activity["id"])
-                    and len(options)>=2 and len({o["id"] for o in options})==len(options)
-                    and all(o.get("label") and o["label"].strip() for o in options)
-                    and await permitted(sid,request,"choice_speech"))
+                    and await permitted(sid,request,"private_choice_speech" if actual=="private_server" else "choice_speech"))
 
     @app.get("/api/classrooms/{sid}/media")
     async def capabilities(sid: UUID, request: Request):
@@ -152,6 +149,8 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
             result["local_speech_target"]="private_server"
         if await choice_turn_allowed(sid,request):
             result["choice_speech"]=True
+            if native_mode(request)=="private_server":
+                result["choice_speech_target"]="private_server"
         return result
 
     @app.websocket("/api/classrooms/{sid}/media/local-speech")
@@ -181,11 +180,11 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
             config=local_speech.private_configured() if mode=="private_server" else local_speech.configured()
             if not config or not await allowed(sid,socket,item.activity_id,mode):
                 raise ValueError("Current activity and specific guardian permission required.")
-            guardian_hash=None
+            authorization=None
             browser_cookie=socket.cookies.get(cookie_name(sid))
             if mode=="private_server":
-                guardian_hash=await asyncio.to_thread(private_speech.consume_ticket,database,sid,item.activity_id,item.private_ticket,browser_cookie)
-                if not guardian_hash:
+                authorization=await asyncio.to_thread(private_speech.consume_ticket,database,sid,item.activity_id,item.private_ticket,browser_cookie,choice=choice)
+                if not authorization:
                     raise ValueError("Current guardian ticket required.")
             elif item.private_ticket is not None:
                 raise ValueError("Private server ticket is not valid in own-computer mode.")
@@ -200,7 +199,7 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 return
             result=worker.result()
             if (not await allowed(sid,socket,item.activity_id,mode) or
-                (mode=="private_server" and not await asyncio.to_thread(private_speech.still_authorized,database,sid,item.activity_id,guardian_hash,browser_cookie))):
+                (mode=="private_server" and not await asyncio.to_thread(private_speech.still_authorized,database,sid,item.activity_id,authorization,browser_cookie,choice=choice))):
                 result={"status":"unverified"}
             await socket.send_json(result)
         except WebSocketDisconnect:

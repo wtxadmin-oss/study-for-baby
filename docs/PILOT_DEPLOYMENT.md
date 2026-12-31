@@ -73,12 +73,18 @@
 仅在受控运行宿主完成依赖校验后配置以下环境：
 
 - STUDY_PILOT_MODE=1、STUDY_PUBLIC_ORIGIN 为专有 HTTPS 域名（无尾斜杠）、STUDY_PILOT_PRIVATE_LOCAL_ASR=1。
-- STUDY_LOCAL_CLASSROOM_ASR=1、STUDY_LOCAL_ASR_ENABLED=1，以及固定绝对路径的 STUDY_LOCAL_ASR_EXECUTABLE / STUDY_LOCAL_ASR_MODEL 及各自 _SHA256。个人媒体长音频转写仍禁止在 pilot/public 环境启用；这里只允许原书、跟读、原练习册的短录音。
+- STUDY_LOCAL_CLASSROOM_ASR=1、STUDY_LOCAL_ASR_ENABLED=1，以及固定绝对路径的 STUDY_LOCAL_ASR_EXECUTABLE / STUDY_LOCAL_ASR_MODEL 及各自 _SHA256。个人媒体长音频转写仍禁止在 pilot/public 环境启用；这里只允许原书、跟读、原练习册和独立授权的文字选择题短录音。
 - Caddy 和应用共同持有独立随机 SFB_PRIVATE_ASR_EDGE_KEY（43–128 个 URL-safe 字符；至少 32 字节随机数），仅通过服务器受保护环境设置。Caddy 专用路由覆盖任何客户端提交的同名内部请求头，不将其作为客户端凭证，也不返回响应。不要将此值写入仓库、站点、调试截图或访问日志。
 - 后端内部地址仅对专有反向代理可达，原始 Host 和 HTTPS/WSS scheme 必须精确匹配已配置 origin；反向代理的 forwarded header 信任范围仅设真实代理地址，绝不设通配。原 E 服务仍保持 loopback，不修改防火墙或暴露任何端口。
 
 每次确认后家长路径签发 2 分钟、一次性的随机票据（数据库仅保留摘要），绑定当前家庭会话、课堂 cookie 摘要和当前未计分活动；票据消费与授权核对在事务中进行，模型调用返回前再核对家长会话及档案授权。撤回会删未用票据，退出会话级联删除；另一家庭、无房间 cookie、旧票据、错误 Origin/Host、直接伪造入口不得调用模型。浏览器获取票据失败时不启动麦克风。浏览器只协商明确的 WebM/Opus、Ogg/Opus、MP4/AAC-LC 录制格式；不使用浏览器不确定的默认编码。不兼容时在授权前提示文字/快捷按钮，录制过程中报告的格式与选择不符则停止且不发送；后端仍按实际容器与音频编码严格探测，不依赖 MIME 声明。029 迁移为独立授权字段默认 false 和短期票据表；先在隔离数据备份恢复环境验收，真实 E 库不切换。票据不作为长久备份恢复凭证，重新进入由家长签发新的票据。
 
-真实功能验收：tests/pilot_private_speech_browser.py 仅用内部测试域名、短期测试证书的准确 SPKI、Caddy、390px Chromium、合成 PDF/英文 WAV、真实 PostgreSQL 及固定 Whisper 文件，验证关闭默认、旧本机同意不继承、实际独立家长同意、真实 WSS 离线指令、一次票据、撤回/退出后拒绝、伪造来源、跨家庭和外部服务禁用。可用 SFB_PILOT_RECORDER_TEST=mp4 验收实际 Chromium 生成的分片 MP4/AAC-LC、编码不匹配和构造器失败；默认 webm 验收真实 WebM/Opus。SFB_PILOT_RECORDER_TEST=webkit 是当前 Windows Playwright WebKit 不提供 MediaRecorder 的真实回退验证，不代表 Safari/iPhone 的录制能力；独立测试浏览器允许测试证书，Python 仍校验证书。实际 Safari 录制与 Ogg/Opus 真机链路仍待验。此为独立回环验证，不是公开服务、真实证书/域名或物理手机；现有 Compose 默认不启用此功能，尚未验证 Linux 容器的模型装载与可信代理部署，不应仅凭此测试开放公网。
+真实功能验收：tests/pilot_private_speech_browser.py 仅用内部测试域名、短期测试证书的准确 SPKI、Caddy、390px Chromium、合成 PDF/英文 WAV、真实 PostgreSQL 及固定 Whisper 文件，验证关闭默认、旧本机同意不继承、实际独立家长同意、真实 WSS 离线指令、一次票据、撤回/退出后拒绝、伪造来源、跨家庭和外部服务禁用。可用 SFB_PILOT_RECORDER_TEST=mp4 验收实际 Chromium 生成的分片 MP4/AAC-LC、编码不匹配和构造器失败；默认 webm 验收真实 WebM/Opus。SFB_PILOT_RECORDER_TEST=webkit 是当前 Windows Playwright WebKit 不提供 MediaRecorder 的真实回退验证，不代表 Safari/iPhone 的录制能力；独立测试浏览器允许测试证书，Python 仍校验证书。如合成语音未被识别为明确称呼 Momo 的指令，可用 SFB_PILOT_UNMATCHED_REQUEST=1 与明确含 wait 的未匹配录音验证安全回退（只展示待核对转写，不自动执行；用户显式输入 Please wait. 再回应），不是自动语音指令验收。实际 Safari 录制与 Ogg/Opus 真机链路仍待验。此为独立回环验证，不是公开服务、真实证书/域名或物理手机；现有 Compose 默认不启用此功能，尚未验证 Linux 容器的模型装载与可信代理部署，不应仅凭此测试开放公网。
 
 教研概览分别显示外部语音、本机离线语音和私有试点离线语音的实际入口配置状态；私有模式锁定时外部语音不显示已启用。不展示代理密钥或模型路径。取消等候票据也不会打开麦克风。
+
+### 私有试点文字选择题语音确认（迁移 036）
+
+仅在上述私有 HTTPS ASR 已正确配置且当前档案额外勾选「允许私有试点服务器语音选择题确认」时显示。与现有本机选择题及试点未计分录音授权互不继承；关闭服务后仍能撤回旧授权。家长的路径限定 Cookie 签发独立 `/api/family/classrooms/{sid}/private-choice-speech-ticket`，课堂 Cookie 消费 `/api/classrooms/{sid}/media/choice-speech` 的单次票据。旧未计分票据无效；当前活动、授权版本、家长会话和精确来源必须仍有效。撤回再重新授权不会让旧转写恢复。浏览器明确提示目的地，不默默改变为本机或外部语音；只有儿童确认可见选项才按原事件计分。
+
+使用同一独立 TLS 回归脚本 `tests/pilot_private_speech_browser.py`，在既有隔离配置上额外设置 `SFB_PILOT_CHOICE_SPEECH=1`、`SFB_MOMO_REQUEST_WAV` 指向合成 PCM 48kHz 单声道英文 “The book is on the table.”（补静音到约 5 秒），默认实际 Chromium WebM/Opus。验证授权隔离、TLS/WSS、识别后核对及确认、取消、重放拒绝、撤回和普通点选；不使用真实孩子或商业教材、不调用收费服务。实际 iPhone/Safari、服务器容器与正式外部域名仍需分别验收。

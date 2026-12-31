@@ -8,7 +8,7 @@ import {FamilyMedia,TextbookShelf} from './family-library';
 const familyTabs={textbooks:'我的教材',media:'我的素材',learning:'学习记录'} as const;
 type FamilyTab=keyof typeof familyTabs;
 
-type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean;private_speech_consent?:boolean;choice_speech_consent?:boolean};
+type Learner={id:string;label:string;media_consent:boolean;local_speech_consent?:boolean;private_speech_consent?:boolean;choice_speech_consent?:boolean;private_choice_speech_consent?:boolean};
 type Catalog={course_id:string;title:string;version:number};
 type UnitReviewComparison={stage:string;original_correct:boolean;previous_correct:boolean;current_correct:boolean;
   previous_is_original:boolean;previous_at:string;answered_at:string;elapsed_seconds:number;spaced:boolean};
@@ -391,6 +391,15 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
                   void run(async()=>{await familyRequest(path+'/private-speech-consent','PUT',{consent:allowed});await load();});
                 }}/>允许私有试点服务器离线转写</label>
               {!privateSpeechAvailable&&<small>试点转写当前未启用；仍可撤回旧授权。</small>}
+            </>}
+            {(privateSpeechAvailable||learner.private_choice_speech_consent===true)&&<>
+              <label className="sfb-check"><input type="checkbox" checked={learner.private_choice_speech_consent===true}
+                disabled={busy||(!privateSpeechAvailable&&!learner.private_choice_speech_consent)} onChange={e=>{
+                  const allowed=e.target.checked;
+                  if(allowed&&!confirm('允许这个档案明确开始文字选择题录音时，将最多 5 秒录音通过 HTTPS 发给私有试点服务器离线转写（不是手机本地识别）？不发送给外部服务、不保存录音或文字、不自动评分；只有确认选项才提交。可随时撤回。'))return;
+                  void run(async()=>{await familyRequest(path+'/private-choice-speech-consent','PUT',{consent:allowed});await load();});
+                }}/>允许私有试点服务器语音选择题确认</label>
+              {!privateSpeechAvailable&&<small>试点转写当前未启用；仍可撤回选择题旧授权。</small>}
             </>}
             <p>云端语音和视觉补充默认关闭，需要另一项授权。</p>
             <label className="sfb-check"><input type="checkbox" checked={learner.media_consent} disabled={busy} onChange={e=>{

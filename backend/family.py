@@ -140,7 +140,7 @@ def install_family(app, database, require_editor, pilot):
         return {"authenticated":False}
 
     def owned(db, family_id, learner_id, *, lock=True):
-        row=db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent FROM learners WHERE family_id=%s AND id=%s"+(" FOR KEY SHARE" if lock else ""),
+        row=db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent FROM learners WHERE family_id=%s AND id=%s"+(" FOR KEY SHARE" if lock else ""),
                        (family_id,learner_id)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
@@ -149,7 +149,7 @@ def install_family(app, database, require_editor, pilot):
     @router.get("/learners")
     def learners(request:Request,fid: UUID=Depends(guardian)):
         with database.transaction() as db:
-            result={"learners":db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent FROM learners WHERE family_id=%s ORDER BY label,id",
+            result={"learners":db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent FROM learners WHERE family_id=%s ORDER BY label,id",
                                           (fid,)).fetchall()}
         if private_speech.enabled_for(request):
             result["private_speech_available"]=True
@@ -161,7 +161,7 @@ def install_family(app, database, require_editor, pilot):
             raise HTTPException(403,"Private server speech is not enabled.")
         with database.transaction() as db:
             row=db.execute("""UPDATE learners SET private_speech_consent=%s WHERE id=%s AND family_id=%s
-                RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent""",
+                RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",
                 (body.consent,learner_id,fid)).fetchone()
             if not row:
                 raise HTTPException(404,"Learner not found.")
@@ -175,13 +175,34 @@ def install_family(app, database, require_editor, pilot):
             raise HTTPException(403,"Private server speech is not enabled.")
         return private_speech.issue_ticket(database,sid,body.activity_id,fid,request.cookies[COOKIE])
 
+    @router.put("/learners/{learner_id}/private-choice-speech-consent")
+    def private_choice_speech_consent(learner_id:UUID,body:LocalSpeechConsent,request:Request,fid:UUID=Depends(guardian)):
+        if body.consent and not private_speech.enabled_for(request):
+            raise HTTPException(403,"Private server speech is not enabled.")
+        with database.transaction() as db:
+            row=db.execute("""UPDATE learners SET private_choice_speech_consent=%s,
+                private_choice_speech_generation=private_choice_speech_generation+1 WHERE id=%s AND family_id=%s
+                RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,
+                choice_speech_consent,private_choice_speech_consent""",(body.consent,learner_id,fid)).fetchone()
+            if not row:
+                raise HTTPException(404,"Learner not found.")
+            db.execute("""DELETE FROM private_choice_speech_tickets t USING classrooms c
+                WHERE c.session_id=t.session_id AND c.learner_id=%s""",(learner_id,))
+            return row
+
+    @router.post("/classrooms/{sid}/private-choice-speech-ticket")
+    def private_choice_speech_ticket(sid:UUID,body:PrivateSpeechTicket,request:Request,fid:UUID=Depends(guardian)):
+        if not private_speech.enabled_for(request):
+            raise HTTPException(403,"Private server speech is not enabled.")
+        return private_speech.issue_ticket(database,sid,body.activity_id,fid,request.cookies[COOKIE],choice=True)
+
     @router.post("/learners",status_code=201)
     def create(body:Learner,fid: UUID=Depends(guardian)):
         if not body.consent or not body.label.strip():
             raise HTTPException(422,"Guardian consent and an alias are required.")
         with database.transaction() as db:
             return db.execute("""INSERT INTO learners(id,family_id,label) VALUES (%s,%s,%s)
-                           RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent""",(uuid4(),fid,body.label.strip())).fetchone()
+                           RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",(uuid4(),fid,body.label.strip())).fetchone()
 
     def open_room(learner_id, course_id, response, fid, review_id=None, practice=None, unit_selection=None):
         from main import classroom_path,cookie_name
@@ -277,7 +298,7 @@ def install_family(app, database, require_editor, pilot):
     def media_consent(learner_id:UUID,body:MediaConsent,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             row=db.execute("""UPDATE learners SET media_consent=%s WHERE id=%s AND family_id=%s
-                  RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent""",(body.consent,learner_id,fid)).fetchone()
+                  RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",(body.consent,learner_id,fid)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
         return row
@@ -286,7 +307,7 @@ def install_family(app, database, require_editor, pilot):
     def local_speech_consent(learner_id:UUID,body:LocalSpeechConsent,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             row=db.execute("""UPDATE learners SET local_speech_consent=%s WHERE id=%s AND family_id=%s
-                  RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent""",(body.consent,learner_id,fid)).fetchone()
+                  RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",(body.consent,learner_id,fid)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
         return row
@@ -295,7 +316,7 @@ def install_family(app, database, require_editor, pilot):
     def choice_speech_consent(learner_id:UUID,body:LocalSpeechConsent,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             row=db.execute("""UPDATE learners SET choice_speech_consent=%s WHERE id=%s AND family_id=%s
-                  RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent""",
+                  RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",
                   (body.consent,learner_id,fid)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")

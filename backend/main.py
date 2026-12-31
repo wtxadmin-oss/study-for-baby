@@ -297,8 +297,9 @@ def create_app(store=None):
             return db.execute("""SELECT 1 FROM classrooms c JOIN learners l ON c.learner_id=l.id
                 WHERE c.session_id=%s AND (CASE WHEN %s='private_speech' THEN l.private_speech_consent
                     WHEN %s='local_speech' THEN l.local_speech_consent
-                    WHEN %s='choice_speech' THEN l.choice_speech_consent ELSE l.media_consent END)
-                AND l.consent_at IS NOT NULL AND c.expires_at>now()""",(sid,kind,kind,kind)).fetchone() is not None
+                    WHEN %s='choice_speech' THEN l.choice_speech_consent
+                    WHEN %s='private_choice_speech' THEN l.private_choice_speech_consent ELSE l.media_consent END)
+                AND l.consent_at IS NOT NULL AND c.expires_at>now()""",(sid,kind,kind,kind,kind)).fetchone() is not None
     install_media(app,database,cookie_name,guardian_media_allowed)
     from teacher_dialogue import install_dialogue
     install_dialogue(app,database,cookie_name,guardian_media_allowed)

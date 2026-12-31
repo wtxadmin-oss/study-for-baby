@@ -44,26 +44,49 @@ def enabled_for(request):
     return edge_allowed(request) and bool(speech.private_configured())
 
 
-def issue_ticket(database,sid,activity_id,fid,guardian_cookie):
+def choice_activity(activity):
+    options=activity.get("options") or []
+    return (activity.get("kind") in {"comprehension","exercise"}
+            and len(options)>=2 and len({o["id"] for o in options})==len(options)
+            and all(o.get("label") and o["label"].strip() for o in options))
+
+
+def ticket_scope(choice):
+    # Internal boolean selected by the endpoint, never supplied by the client.
+    return ("private_choice_speech_tickets","private_choice_speech_consent") if choice else (
+        "private_speech_tickets","private_speech_consent")
+
+
+def issue_ticket(database,sid,activity_id,fid,guardian_cookie,*,choice=False):
     """The guardian cookie is only sent under /api/family. Link its active
     session to the exact room cookie hash; do not widen either cookie path."""
+    table,grant=ticket_scope(choice)
     guardian_hash=digest(guardian_cookie)
     token=secrets.token_urlsafe(32)
     with database.transaction() as db:
-        row=db.execute("""SELECT c.browser_token_hash,v.* FROM classrooms c
+        row=db.execute(f"""SELECT c.browser_token_hash,v.* FROM classrooms c
             JOIN course_versions v USING(course_id,version)
             JOIN learners l ON l.id=c.learner_id JOIN family_sessions fs ON fs.family_id=l.family_id
             WHERE c.session_id=%s AND c.phase=%s AND c.expires_at>now()
               AND c.browser_token_hash IS NOT NULL AND fs.token_hash=%s AND fs.expires_at>now()
-              AND l.family_id=%s AND l.consent_at IS NOT NULL AND l.private_speech_consent
+              AND l.family_id=%s AND l.consent_at IS NOT NULL AND l.{grant}
             FOR UPDATE OF c FOR SHARE OF l,fs""",(sid,activity_id,guardian_hash,fid)).fetchone()
         if not row:
             raise HTTPException(403,"Private speech requires an authorized current family classroom.")
         activity=activity_view(definition(row),activity_id)
-        if activity.get("id")!=activity_id or activity.get("kind") not in {"speaking","reading","workbook"}:
-            raise HTTPException(403,"Private speech requires a current ungraded activity.")
-        db.execute("DELETE FROM private_speech_tickets WHERE expires_at<=now()")
-        db.execute("""INSERT INTO private_speech_tickets(session_id,ticket_hash,guardian_session_hash,browser_token_hash,activity_id,expires_at)
+        if choice:
+            from family_caption import timed_checks
+            source=database._family_source(db,row)
+            missing=(activity_id in timed_checks(source) and not db.execute(
+                "SELECT 1 FROM classroom_events WHERE session_id=%s AND stage='w-original-media' AND result='media_viewed'",
+                (sid,)).fetchone())
+            eligible=choice_activity(activity) and not missing
+        else:
+            eligible=activity.get("kind") in {"speaking","reading","workbook"}
+        if activity.get("id")!=activity_id or not eligible:
+            raise HTTPException(403,"Private speech requires a current eligible activity.")
+        db.execute(f"DELETE FROM {table} WHERE expires_at<=now()")
+        db.execute(f"""INSERT INTO {table}(session_id,ticket_hash,guardian_session_hash,browser_token_hash,activity_id,expires_at)
             VALUES (%s,%s,%s,%s,%s,now()+interval '2 minutes')
             ON CONFLICT(session_id) DO UPDATE SET ticket_hash=EXCLUDED.ticket_hash,
             guardian_session_hash=EXCLUDED.guardian_session_hash,browser_token_hash=EXCLUDED.browser_token_hash,
@@ -72,28 +95,33 @@ def issue_ticket(database,sid,activity_id,fid,guardian_cookie):
     return {"ticket":token}
 
 
-def consume_ticket(database,sid,activity_id,token,browser_cookie):
+def consume_ticket(database,sid,activity_id,token,browser_cookie,*,choice=False):
     if not token or not browser_cookie:
         return None
+    table,grant=ticket_scope(choice)
+    generation=",l.private_choice_speech_generation AS generation" if choice else ""
     with database.transaction() as db:
-        row=db.execute("""DELETE FROM private_speech_tickets t USING classrooms c,learners l,family_sessions fs
+        row=db.execute(f"""DELETE FROM {table} t USING classrooms c,learners l,family_sessions fs
             WHERE t.session_id=%s AND t.ticket_hash=%s AND t.activity_id=%s AND t.expires_at>now()
             AND c.session_id=t.session_id AND c.phase=t.activity_id AND c.expires_at>now()
             AND t.browser_token_hash=%s AND c.browser_token_hash=t.browser_token_hash
-            AND l.id=c.learner_id AND l.private_speech_consent AND l.consent_at IS NOT NULL
+            AND l.id=c.learner_id AND l.{grant} AND l.consent_at IS NOT NULL
             AND fs.token_hash=t.guardian_session_hash AND fs.family_id=l.family_id AND fs.expires_at>now()
-            RETURNING t.guardian_session_hash""",
+            RETURNING t.guardian_session_hash{generation}""",
             (sid,digest(token),activity_id,digest(browser_cookie))).fetchone()
-    return row["guardian_session_hash"] if row else None
+    return (row["guardian_session_hash"],row.get("generation")) if row else None
 
 
-def still_authorized(database,sid,activity_id,guardian_hash,browser_cookie):
-    if not guardian_hash or not browser_cookie:
+def still_authorized(database,sid,activity_id,authorization,browser_cookie,*,choice=False):
+    if not authorization or not browser_cookie:
         return False
+    guardian_hash,generation=authorization
+    _,grant=ticket_scope(choice)
+    revision=" AND l.private_choice_speech_generation=%s" if choice else ""
+    params=(sid,activity_id,digest(browser_cookie),guardian_hash)+((generation,) if choice else ())
     with database.transaction() as db:
-        return db.execute("""SELECT 1 FROM classrooms c JOIN learners l ON l.id=c.learner_id
+        return db.execute(f"""SELECT 1 FROM classrooms c JOIN learners l ON l.id=c.learner_id
             JOIN family_sessions fs ON fs.family_id=l.family_id
             WHERE c.session_id=%s AND c.phase=%s AND c.expires_at>now() AND c.browser_token_hash=%s
-              AND l.private_speech_consent AND l.consent_at IS NOT NULL
-              AND fs.token_hash=%s AND fs.expires_at>now()""",
-            (sid,activity_id,digest(browser_cookie),guardian_hash)).fetchone() is not None
+              AND l.{grant} AND l.consent_at IS NOT NULL
+              AND fs.token_hash=%s AND fs.expires_at>now(){revision}""",params).fetchone() is not None

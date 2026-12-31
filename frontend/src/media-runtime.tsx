@@ -83,9 +83,13 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   useEffect(()=>{
     let active=true;
     setSpeechMode(null);setSpeechTarget('own_computer');setCapabilityLoaded(false);
-    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean;local_speech_target?:string;choice_speech?:boolean})=>{
+    fetch(base,{cache:'no-store'}).then(r=>r.ok?r.json():{}).then((x:{speech?:boolean;local_speech?:boolean;local_speech_target?:string;choice_speech?:boolean;choice_speech_target?:string})=>{
       if(active){
-        if(choiceMode){setSpeechMode(x.choice_speech===true?'local':null);return;}
+        if(choiceMode){
+          const target=x.choice_speech_target;
+          setSpeechTarget(target==='private_server'?'private_server':'own_computer');
+          setSpeechMode(x.choice_speech===true&&(target===undefined||target==='private_server')?'local':null);return;
+        }
         setSpeechTarget(x.local_speech_target==='private_server'?'private_server':'own_computer');
         const recognizedTarget=x.local_speech_target===undefined||x.local_speech_target==='private_server';
         setSpeechMode(x.local_speech===true?(recognizedTarget?'local':null):!sourceMode&&x.speech===true?'provider':null);
@@ -117,7 +121,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const unsupported='当前浏览器不支持兼容的离线录音格式，可使用文字或求助按钮。';
     const candidates=local?supportedNativeFormats(mime=>MediaRecorder.isTypeSupported(mime)):[];
     if(local&&!candidates.length){setNotice(unsupported);return;}
-    if(!window.confirm(choiceMode?'本次最多录音 5 秒，只交给自己的电脑离线转写。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
+    if(!window.confirm(choiceMode?'本次最多录音 5 秒，'+destination+'。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
       ?(privateServer?'本次私有试点服务器英文语音求助，':'本次本机英文语音求助，')+'最多录音 5 秒，'+destination+'。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
       :local?(privateServer?'本次最多录音 5 秒，'+destination+'，不交给外部服务、不保存录音或转写记录。可以改用文字。':'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。'):'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
@@ -140,8 +144,9 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         const response=await fetch(base,{cache:'no-store',signal:abort.signal});
         const capability=response.ok?await response.json():null;
         if(!live())return;
-        if(capability?.choice_speech!==true){
-          setSpeechMode(null);finish('本机语音选择未获当前授权，请直接点选答案。');return;
+        if(capability?.choice_speech!==true||
+           (privateServer?capability.choice_speech_target!=='private_server':capability.choice_speech_target!==undefined)){
+          setSpeechMode(null);finish(privateServer?'私有试点语音选择未获当前授权，请直接点选答案。':'本机语音选择未获当前授权，请直接点选答案。');return;
         }
       }
       if(privateServer){
@@ -150,7 +155,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
         const abort=new AbortController();
         cleanup.current=()=>abort.abort();
         setNotice('正在核对家长的私有试点授权…');
-        const response=await fetch('/api/family/classrooms/'+encodeURIComponent(sessionId)+'/private-speech-ticket',{
+        const response=await fetch('/api/family/classrooms/'+encodeURIComponent(sessionId)+(choiceMode?'/private-choice-speech-ticket':'/private-speech-ticket'),{
           method:'POST',signal:abort.signal,cache:'no-store',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({activity_id:activityId})
         });
@@ -221,7 +226,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
                     finish('没有自动执行课堂请求。可核对本机转写，或使用上方求助按钮。');
                     if(requestDetails.current)requestDetails.current.open=true;
                   }
-                }else finish(choiceMode?'这是本机转写草稿，核对后再确认选择。':privateServer?'这是私有试点服务器转写草稿，可以修改；不代表发音正确。':'这是本机转写草稿，可以修改；不代表发音正确。');
+                }else finish(choiceMode?(privateServer?'这是私有试点服务器转写草稿，核对后再确认选择。':'这是本机转写草稿，核对后再确认选择。'):privateServer?'这是私有试点服务器转写草稿，可以修改；不代表发音正确。':'这是本机转写草稿，可以修改；不代表发音正确。');
               }else if(!local&&result.status==='observed'&&typeof result.observation?.text==='string'){
                 setText(result.observation.text);finish('这是转写建议，可以修改。');
               }else if(local&&result.status==='busy')finish(privateServer?'私有试点语音模型正忙，可稍后重试或输入文字。':'本机语音模型正忙，可稍后重试或输入文字。');
@@ -314,7 +319,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const selected=spokenChoice(text,choiceOptions);
     return <section className="studio-current speaking-coach" aria-label="和 Momo 语音选择">
       <strong>Momo 听你选</strong>
-      <small>说出一个完整选项。听错时可以修改或直接点选；识别本身不计分。</small>
+      <small>{speechTarget==='private_server'?'私有试点服务器离线转写（经 HTTPS，不是手机本地识别）。':''}说出一个完整选项。听错时可以修改或直接点选；识别本身不计分。</small>
       <div className="actions">
         <button type="button" disabled={disabled||capturing&&!recording} onClick={()=>recording?stop.current():void begin()}>
           {recording?'停止录音':capturing?'正在处理录音…':'用语音回答'}</button>

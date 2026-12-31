@@ -40,6 +40,7 @@ sys.path.insert(0,str(repo/"backend"))
 from main import create_app,cookie_name
 from store import PostgreSQL
 from test_private_reading import pdf_bytes
+from test_choice_speech import publish_choices
 import local_classroom_speech as speech
 import media_runtime
 
@@ -131,6 +132,131 @@ INIT="""
   };
 })();
 """
+def choice_flow(browser,editor,context_options):
+    """Actual microphone encoding + native ASR over the existing private TLS edge."""
+    publish_choices(db)
+    key=ok(editor,"/api/studio/families","POST")["key"]
+    ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,
+                            permissions=["microphone"],**context_options)
+    ctx.add_init_script(INIT)
+    external=[]
+    def gate(route):
+        if not route.request.url.startswith(origin+"/"):
+            external.append(route.request.url);route.abort()
+        else:route.continue_()
+    ctx.route("**/*",gate)
+    page=ctx.new_page();page.set_default_timeout(30000)
+    page.goto(origin+"/?mode=family")
+    ok(page,"/api/family/login","POST",{"key":key})
+    child=ok(page,"/api/family/learners","POST",{"label":"Synthetic private choice","consent":True},201)["id"]
+    learner="/api/family/learners/"+child
+    grant=learner+"/private-choice-speech-consent"
+    room=ok(page,learner+"/classrooms","POST",{"course_id":"my-colors"},201)
+    sid=room["session_id"];path="/api/classrooms/"+sid;media=path+"/media"
+    ticket="/api/family/classrooms/"+sid+"/private-choice-speech-ticket"
+    assert request(page,grant,"PUT",{"consent":True})["status"]==403
+    os.environ["STUDY_PILOT_PRIVATE_LOCAL_ASR"]="1"
+    assert speech.private_configured()
+    for name in ("local-speech-consent","choice-speech-consent","private-speech-consent","media-consent"):
+        ok(page,learner+"/"+name,"PUT",{"consent":True})
+    assert not ok(page,media).get("choice_speech")
+    assert request(page,ticket,"POST",{"activity_id":"w-understand"})["status"]==403
+    page.reload();click(page,"学习记录")
+    page.get_by_text("档案设置与隐私",exact=True).click()
+    check=page.get_by_label("允许私有试点服务器语音选择题确认",exact=True)
+    expect(check).not_to_be_checked();check.click();expect(check).to_be_checked()
+    assert ok(page,media)=={"speech":False,"vision":False,"local_speech":False,
+        "choice_speech":True,"choice_speech_target":"private_server"}
+    assert request(page,ticket.replace("private-choice-speech","private-speech"),"POST",{"activity_id":"w-understand"})["status"]==403
+    cookie=next(c for c in ctx.cookies() if c["name"]==cookie_name(sid))
+    assert cookie["secure"] and cookie["httpOnly"]
+    with httpx.Client(trust_env=False,timeout=10) as direct:
+        fake=direct.get("http://127.0.0.1:18090"+media,headers={"Host":host,"X-Forwarded-Proto":"https",
+             "X-SFB-Private-ASR-Edge":"fake"},cookies={cookie["name"]:cookie["value"]})
+        assert fake.status_code==200 and not fake.json().get("choice_speech")
+        raw=direct.get("http://127.0.0.1:18090"+media,headers={"Host":host,"X-SFB-Private-ASR-Edge":edge},cookies={cookie["name"]:cookie["value"]})
+        assert not raw.json().get("choice_speech")
+    conn=http.client.HTTPSConnection("127.0.0.1",18443,context=tls,timeout=5)
+    conn.request("GET",media+"/choice-speech",headers={"Host":host,"Connection":"Upgrade","Upgrade":"websocket",
+        "Sec-WebSocket-Version":"13","Sec-WebSocket-Key":base64.b64encode(secrets.token_bytes(16)).decode(),
+        "Origin":"https://other.invalid","Cookie":cookie["name"]+"="+cookie["value"]})
+    assert conn.getresponse().status==403;conn.close()
+    page.evaluate("""sid=>{sessionStorage.setItem('study-for-baby-s04',sid);
+        history.replaceState({sfb:'room',id:sid,source:'family'},'','/')}""",sid)
+    response=page.reload()
+    assert response.header_value("permissions-policy")=="camera=(self), microphone=(self)" and page.evaluate("isSecureContext")
+    voice=page.get_by_role("button",name="用语音回答",exact=True)
+    expect(voice).to_be_visible()
+    expect(page.get_by_text("私有试点服务器离线转写（经 HTTPS",exact=False)).to_be_visible()
+    # Cancellation before ticket delivery must not obtain the microphone.
+    pending=[]
+    page.route("**/private-choice-speech-ticket",lambda r:pending.append(r))
+    voice.click();expect(page.get_by_text("正在核对家长的私有试点授权…")).to_be_visible()
+    click(page,"取消录音");expect(voice).to_be_enabled()
+    for held in pending:
+        try:held.abort()
+        except Exception:pass
+    page.unroute("**/private-choice-speech-ticket")
+    assert page.evaluate("voiceTest.streams.length===0 && voiceTest.sent.length===0")
+    selected="audio/mp4;codecs=mp4a.40.2" if variant=="mp4" else "audio/webm;codecs=opus"
+    assert page.evaluate("x=>voiceTest.formatSupported(x)",selected)
+    page.evaluate("x=>MediaRecorder.isTypeSupported=y=>y===x&&voiceTest.formatSupported(y)",selected)
+    voice.click();expect(page.get_by_role("button",name="停止录音",exact=True)).to_be_visible()
+    expect(page.get_by_role("button",name="选择The book is on the table.",exact=True)).to_be_disabled()
+    import re
+    text=page.get_by_label("核对识别文字")
+    expect(text).to_have_value(re.compile(r"book",re.I),timeout=35000)
+    expect(page.get_by_text("这是私有试点服务器转写草稿",exact=False)).to_be_visible()
+    confirm=page.get_by_role("button",name="确认选择 The book is on the table.",exact=True)
+    expect(confirm).to_be_visible()
+    assert len(calls)==1 and ok(page,path)==room
+    assert page.evaluate("voiceTest.consents.some(x=>x.includes('私有试点服务器')&&x.includes('HTTPS')&&x.includes('确认选择'))")
+    assert page.evaluate("voiceTest.sent.length===1 && voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+    sent=page.evaluate("voiceTest.sent[0]")
+    assert sent["activity_id"]=="w-understand" and sent["mime"]==selected.split(";")[0]
+    assert ws_replay(page,media+"/choice-speech")=="unverified" and len(calls)==1
+    text.fill("book");expect(page.get_by_text("还没有唯一匹配的选项",exact=False)).to_be_visible()
+    expect(confirm).to_have_count(0);assert ok(page,path)==room
+    text.fill("The book is on the table.");expect(confirm).to_be_visible()
+    page.screenshot(path=str(storage/"private-choice-390.png"),full_page=True)
+    confirm.click();expect(page.get_by_text("课后练习 · 根据故事回答")).to_be_visible()
+    assert ok(page,path)["evidence"]==[{"stage":"w-understand","result":"comprehension_correct"}]
+    page.set_viewport_size({"width":320,"height":740});expect(voice).to_be_visible()
+    # A fresh capability response changing the destination must not silently
+    # switch from private-server consent to an own-computer capture.
+    def switched_target(route):
+        route.fulfill(json={"speech":False,"vision":False,"local_speech":False,"choice_speech":True})
+    before=page.evaluate("voiceTest.streams.length")
+    page.route("**/media",switched_target)
+    voice.click();expect(page.get_by_text("私有试点语音选择未获当前授权",exact=False)).to_be_visible()
+    page.unroute("**/media",switched_target)
+    assert page.evaluate("voiceTest.streams.length")==before
+    assert ok(page,path)["phase"]=="w-exercise"
+    with db.transaction() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM private_choice_speech_tickets WHERE session_id=%s",(sid,)).fetchone()["n"]==0
+    page.reload();expect(voice).to_be_visible()
+    page.evaluate("frame=>voiceTest.sent.push(frame)",sent)
+    stale=ok(page,ticket,"POST",{"activity_id":"w-exercise"})["ticket"]
+    ok(page,grant,"PUT",{"consent":False});ok(page,grant,"PUT",{"consent":True})
+    assert ws_replay(page,media+"/choice-speech",{"private_ticket":stale,"activity_id":"w-exercise"})=="unverified"
+    ok(page,grant,"PUT",{"consent":False})
+    before=page.evaluate("voiceTest.streams.length")
+    voice.click();expect(page.get_by_text("私有试点语音选择未获当前授权",exact=False)).to_be_visible()
+    assert page.evaluate("voiceTest.streams.length")==before
+    click(page,"选择The book is on the table.")
+    expect(page.get_by_text("课堂回顾",exact=True).first).to_be_visible()
+    final=ok(page,path)
+    assert final["phase"]=="done" and final["evidence"][-1]["result"]=="exercise_other"
+    with db.transaction() as conn:
+        events=conn.execute("SELECT input,result FROM classroom_events WHERE session_id=%s",(sid,)).fetchall()
+        assert len(events)==2 and all("The book" not in str(row["input"]) for row in events)
+        assert conn.execute("SELECT count(*) AS n FROM private_choice_speech_tickets WHERE session_id=%s",(sid,)).fetchone()["n"]==0
+    assert not external and len(calls)==1
+    page.screenshot(path=str(storage/"private-choice-320.png"),full_page=True)
+    print("PASS actual HTTPS/WSS private-server choice, explicit grant and confirmation, replay/cancel/revoke, no transcript evidence; synthetic 390/320 px.",flush=True)
+    ctx.close()
+
+
 try:
     db.migrate()
     openssl=os.environ["SFB_PILOT_OPENSSL"]
@@ -159,6 +285,11 @@ try:
             editor=browser.new_context(**context_options).new_page();editor.goto(origin+"/?mode=studio")
             assert editor.evaluate("isSecureContext")
             ok(editor,"/api/studio/login","POST",{"key":os.environ["STUDY_EDITOR_KEY"]})
+            if os.getenv("SFB_PILOT_CHOICE_SPEECH")=="1":
+                assert not webkit,"Choice trial needs actual recording support."
+                choice_flow(browser,editor,context_options)
+                browser.close()
+                raise SystemExit(0)
             key=ok(editor,"/api/studio/families","POST")["key"]
             outsider_key=ok(editor,"/api/studio/families","POST")["key"]
             ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,
@@ -324,6 +455,18 @@ try:
                 page.evaluate("window.MediaRecorder=voiceTest.realRecorder;voiceTest.requested=[]")
             click(page,"向 Momo 语音求助")
             expect(page.get_by_role("button",name="结束求助录音")).to_be_visible()
+            # Alternate real native fixture: a deliberately unmatched address
+            # (or a recognizer that mishears the synthetic name) must not act.
+            # The standard exact addressed-command lane remains unchanged.
+            unmatched=os.getenv("SFB_PILOT_UNMATCHED_REQUEST")=="1"
+            if unmatched:
+                expect(page.get_by_text("没有自动执行课堂请求",exact=False)).to_be_visible(timeout=35000)
+                expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_have_count(0)
+                import re
+                expect(page.get_by_label("课堂请求")).to_have_value(re.compile(r"wait",re.I))
+                assert ok(page,path)==room and len(calls)==1
+                page.get_by_label("课堂请求").fill("Please wait.")
+                click(page,"让 Momo 回应（本地）")
             expect(page.get_by_text("Momo 正在等你，不会自动开始下一题。",exact=True)).to_be_visible(timeout=35000)
             assert len(calls)==1 and ok(page,path)==room
             assert page.evaluate("voiceTest.sent.length===1 && /^[A-Za-z0-9_-]{43}$/.test(voiceTest.sent[0].private_ticket)")
@@ -354,7 +497,7 @@ try:
             expect(page.get_by_text("私有试点录音未获当前家长授权，可返回家长端检查。")).to_be_visible()
             assert page.evaluate("voiceTest.streams.length")==count
             assert ok(page,path)==room
-            print("PASS real DNS-alias TLS/WSS, actual native English wait, separate guardian consent+one-use ticket; no provider, wrong edge/origin/family/revocation/logout denied; unchanged room.",flush=True)
+            print("PASS real DNS-alias TLS/WSS, actual native English "+("unmatched request then explicit typed wait" if unmatched else "addressed wait")+", separate guardian consent+one-use ticket; no provider, wrong edge/origin/family/revocation/logout denied; unchanged room.",flush=True)
             browser.close()
 finally:
     if server:server.should_exit=True;thread.join(10)

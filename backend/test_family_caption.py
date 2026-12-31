@@ -207,6 +207,16 @@ def test_caption_ownership_exact_source_and_local_narration(database,monkeypatch
     restored=a.get(legacy_url).json()
     assert restored["caption_source_missing"] and restored["activity"]["options"]==[] and restored["activity"]["prompt"] is None
     assert restored["evidence"]==[{"stage":"w-original-media","result":"media_unavailable"}]
+    # Legacy skipped-source rooms must not even mint a private choice ticket.
+    import private_speech
+    from fastapi import HTTPException
+    from family import COOKIE
+    with database.transaction() as conn:
+        owner=conn.execute("SELECT family_id FROM learners WHERE id=%s",(learner,)).fetchone()["family_id"]
+        conn.execute("UPDATE learners SET private_choice_speech_consent=true WHERE id=%s",(learner,))
+    with pytest.raises(HTTPException) as denied:
+        private_speech.issue_ticket(database,legacy["session_id"],"w-caption-check",owner,a.cookies.get(COOKIE),choice=True)
+    assert denied.value.status_code==403
     # Even a valid choice-a (the correct answer) sent by a stale client is
     # not accepted as correct/incorrect when the source was never observed.
     stale=a.post(legacy_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-caption-check","kind":"picture","choice":"choice-a"})
