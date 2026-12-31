@@ -147,3 +147,70 @@ With the existing disposable TLS fixture settings, `SFB_PILOT_CONVERSATION=1` se
 - 迁移 040 保存家庭 ID、尝试时间及处理毫秒数，不保存草稿原音、转写结果或儿童数据。滚动 24 小时每家庭最多 36 次/累计 30 分钟、试点总计 144 次/120 分钟（识别、选段复听 PCM 核对、固定审核时重新核对均计入；忙碌及失败也计入），以 PostgreSQL 锁串行计量并单槽执行私有原音操作。未审核的签名草稿仅对当前家长会话、原件及模型版本有效，最长 30 分钟，退出或重登失效；本机和其他备课入口不能兑换。家长确认后才产生原有不可变审核版本，可在关闭转写后继续使用。没有能力或额度时保留已有审核版本和原音素材，不自动降级到其他服务。
 
 独立测试入口：`tests/unit_voice_browser.py` 的 `SFB_UNIT_VOICE_TLS=1 SFB_UNIT_VOICE_SERIES=1 SFB_UNIT_VOICE_PRIVATE_PILOT=1` 模式，要求既有 25592/sfb_native_test 独立 PostgreSQL 和临时 TLS/Caddy 配置、原生 Whisper 与哈希、实际 Chromium 390/320 宽度。使用两段合成英文音频，验证选段确认/取消、旧入口禁用、跨家庭/代理/会话的拒绝、家长复听审核、配对课堂发布、刷新恢复和每段未计分观察。仅用于回环 TLS；实际 iPhone、真实证书以及长期运行环境仍需单独确认。默认 Compose 没有启用这些选项或配置本地 ASR 运行时。
+
+## 原生 Linux 单机交付（不需要 Docker）
+
+适用于自己控制的独立 Linux 主机、非 root 专用运行账号、Python 3.12+、Node/npm、FFmpeg/FFprobe、PostgreSQL 原生完整工具链、Caddy。**这条交付入口默认不开放任何公网端口**：自建 PostgreSQL、FastAPI 和 Caddy HTTPS 都仅监听 127.0.0.1；不连接现有数据库、公司服务器、E 盘、Token Plan 或第三方模型。它是受邀试点的可复现起点，不是公网已上线。实际公网域名、可信证书、外部接入、限流、防火墙、长期进程监督、真实家庭和设备同意必须有独立授权和上线验收；不要把私有 Caddy/数据库端口直接暴露或以不安全隧道绕过这些门槛。
+
+### 1. 固定版本，新建隔离试点
+
+先在独立 checkout 拉取确认的提交 SHA，安装 Python 虚拟环境依赖并准备前端 `npm ci`（确保 `prepare:vision` 能验证固定本地资源）。自己的 TLS 证书/私钥由运维提前准备，完整可信证书链才可作真实域名验收；回环演练可用短期自签证书及显式同一测试 CA，仅在该测试客户端信任。以下目录和端口均是示例；根目录必须不存在、父目录已由专用账号控制且不能是链接：
+
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r backend/requirements.txt
+(cd frontend && npm ci)
+python scripts/native_pilot.py init \
+  --root /srv/sfb-pilot \
+  --revision "$(git rev-parse HEAD)" \
+  --origin https://127.0.0.1:8443 \
+  --pg-port 25432 --http-port 18000 \
+  --pg-bin /usr/lib/postgresql/18/bin --caddy /usr/bin/caddy \
+  --cert /home/sfb/pilot-cert.pem --key /home/sfb/pilot-key.pem \
+  --ca /home/sfb/pilot-ca.pem --confirm-new-independent-pilot
+```
+
+`init` 严格检查 Git 提交和 tracked 文件、专用端口，重新构建必需视觉资源的生产前端；从提交归档后端和代理规则到私有根，封存全部运行文件摘要。只创建全新的本机 PostgreSQL cluster，随机独立管理员与普通应用角色、独立 DB `sfb_pilot`，强制 SCRAM、仅 TCP 回环（不创建共享 Unix socket）；启动后校验实际数据目录/cluster ID，迁移到该提交的准确 ledger，再关闭。正式密钥和独立代理密钥自动生成到 0600 的 pilot.json（不出现在命令行、网页或日志）。根目录及五类资产仅专用账号可读写。运行配置从明确白名单生成，拒绝继承 PGHOST/PGSERVICE、模型/搜索/TTS 等配置；普通外部提供方默认不启用。若初始化中断，不重用残留目录、不自动删库，人工检查私有 logs，并改用全新目录。不要手工改 seal/cluster ID 或迁移记录。
+
+### 2. 启动、账号与状态
+
+```bash
+python scripts/native_pilot.py check --root /srv/sfb-pilot
+python scripts/native_pilot.py serve --root /srv/sfb-pilot
+# 上述命令前台运行；另一个私有终端执行：
+python scripts/native_pilot.py status --root /srv/sfb-pilot
+python scripts/native_pilot.py staff --root /srv/sfb-pilot issue editor "Teacher A"
+python scripts/native_pilot.py staff --root /srv/sfb-pilot issue reviewer "Reviewer B"
+```
+
+check 校验封存文件、TLS、明确启用的离线依赖，不启动数据库/服务；serve 先校验独立 cluster、非超级用户、准确迁移 ledger，拒绝端口已占用、重复启动、未知旧版/新版数据库或篡改文件，**不自动执行升级**。独立 Caddy 通过精确路由规则转发到 loopback FastAPI（只信任 127.0.0.1 代理）。真实 TLS health + no-store 通过才打印 READY（不是手机公网 URL）。Ctrl-C / SIGTERM 只关闭此进程拥有的代理、API 和本机专属 PostgreSQL。异常退出时先检查本试点日志和 PID 文件，不清理其他服务。长期运行需独立运维监督；不是自动注册系统服务。个人教研/审核凭证仅在私有运维终端首次输出，每次独立发放；共享启动密钥不是登录凭证。家长凭证在教研工作台创建，默认没有真实家庭。
+
+### 3. 可选原生 OCR、ASR
+
+默认三个私有能力全关。初始化时可显式传入 `--offline-config /secure/pilot-offline.json`（需由运行账号拥有、0600），字段严格如下，省略未启用的 OCR 或 ASR 项；两个 ASR 开关均不需要则省略 `asr`。使用实际绝对路径、独立核验的 64 位 SHA-256 字符串，例中的占位符不可直接使用：
+
+```json
+{
+  "ocr": {"executable": "/path/to/tesseract", "executable_sha256": "<sha256>",
+          "model": "/path/to/eng.traineddata", "model_sha256": "<sha256>"},
+  "source_asr": true, "child_asr": false,
+  "asr": {"executable": "/path/to/whisper-cli", "executable_sha256": "<sha256>",
+          "model": "/secure/model/ggml-tiny.en.bin", "model_sha256": "<sha256>"}
+}
+```
+
+启动前逐一核对运行时摘要；ASR 模型目录须专用账号 0700 可写以存放短期临时文件，设置磁盘限制和异常退出清理。启用家长原音不启用儿童麦克风；开启儿童模式仍须由家长逐档案授权、每次确认、有效房间票据。代理仅收到各专用入口密钥，不收到数据库、教研或审核凭证。禁止在配置中附带 API Key、非本地端点、公司资料。未测试可选能力的真实宿主不能直接用于真实儿童。
+
+### 4. 停机备份与变更
+
+```bash
+# 在 serve 终端 Ctrl-C，确认它已退出
+python scripts/native_pilot.py backup --root /srv/sfb-pilot --name before-upgrade
+python scripts/native_pilot.py check --root /srv/sfb-pilot
+python scripts/native_pilot.py serve --root /srv/sfb-pilot
+```
+
+backup 必须持有独占运行锁：若服务已运行直接拒绝，不自动停止它。仅启动自己的数据库，验证 cluster/ledger，核对原件引用、完整五类资产和 PG dump 的摘要；输出到根目录的全新 `backups/<name>`，验证后关闭数据库。备份敏感，只在专用私有存储保留并管理 retention。升级或恢复到新 release **必须另建独立恢复库和空资产根**，按 RECOVERY.md 验证完整备份、在独立环境演练升级及回滚，复核撤回授权和会话后才切换真实入口；启动器不进行原地迁移、自动切换或公共暴露。pilot.json、私有 TLS 及运维密钥不在数据备份内，需独立加密保存/按运维方案轮换。
+
+验收入口 `tests/native_pilot_browser.py` 只允许显式一次性独立测试目录和端口（25593、18093、18443），新建集群、编译并封存开发快照、真实 TLS Chromium 390px、两独立家庭和教研/审核账号、合成配对原书与练习册、原步骤证据、重新启动 PostgreSQL/API/Caddy、复习数据以及实际备份。还测试运行时备份拒绝、篡改拒绝、继承模型/DB 配置不生效；可选 `SFB_NATIVE_OPTIONAL=1` 用独立固定的 OCR/ASR 文件实际识别合成扫描页与短原音。完整备份独立恢复、旧版回滚另由既有回归覆盖。外部端口、公网证书、实际手机真机和授权出版社材料仍是独立验收门槛。
