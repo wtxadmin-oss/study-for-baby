@@ -202,3 +202,105 @@ def test_unit_voice_actual_owner_review_track_and_classroom(database,monkeypatch
     assert room["phase"]=="w-workbook" and room["result"]=="media_unavailable"
     room=event(a,room,"workbook_attempt")
     assert [e["result"] for e in room["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","media_unavailable","workbook_attempted"]
+
+
+def test_series_window_order_and_total_bounds():
+    from unit_media import UnitMedia, validate_selection, validate_voice_series
+    def snap(lo,hi,track=2):
+        return {"track":track,"track_sha":"a"*64,"window":{"start_ms":lo,"end_ms":hi,"audio_ms":hi-lo}}
+    validate_voice_series([snap(0,90000),snap(120000,210000)])
+    validate_voice_series([snap(0,10000),snap(20000,30000),snap(40000,50000)])
+    refs=[{"id":str(uuid4()),"digest":str(i)*64} for i in (1,2,3)]
+    media={"page":1,"media_id":str(uuid4()),"sha256":"a"*64,"label":"Original"}
+    series=UnitMedia.model_validate({**media,"transcripts":refs})
+    extra=UnitMedia.model_validate({**media,"page":2})
+    validate_selection([series,extra],1,3)
+    with pytest.raises(HTTPException):
+        validate_selection([series,extra,UnitMedia.model_validate({**media,"page":3})],1,3)
+    for series in ([snap(0,60000),snap(59000,90000)], [snap(80000,90000),snap(0,5000)],
+                   [snap(0,5000),snap(10000,15000,1)],
+                   [snap(0,90000),snap(100000,190000),snap(200000,200100)]):
+        with pytest.raises(HTTPException) as e:
+            validate_voice_series(series)
+        assert e.value.status_code==422
+
+
+@pytest.mark.skipif(os.getenv("SFB_REAL_WINDOW_ASR")!="1",reason="Verified offline model required.")
+def test_paired_voice_series_exact_segments(database,monkeypatch,tmp_path):
+    from unit_media import bindings
+    private_env(monkeypatch,tmp_path)
+    monkeypatch.setenv("STUDY_FAMILY_MEDIA_STORAGE",str(tmp_path/"media"))
+    assert asr.configuration()
+    a,b=guardian_client(database),guardian_client(database)
+    pair,brief,*_=fixture(a)
+    source=original_windows(tmp_path)
+    asset=a.post(ROOT+"/library/media",files={"file":(source.name,source.read_bytes(),"audio/wav")}).json()["id"]
+    root=ROOT+"/library/media/"+asset
+    rows=[];wavs=[]
+    for lo,hi,word in [(0,5000,"ball"),(95000,100000,"red")]:
+        r=a.post(root+"/transcriptions",json={"confirm":True,"track":0,"start_ms":lo,"end_ms":hi})
+        assert r.status_code==200,r.text
+        raw=r.json()
+        assert word in " ".join(c["text"].lower() for c in raw["cues"])
+        review=a.post(root+"/unit-voice",json={"receipt":raw["receipt"],"confirm_reviewed":True,"indexes":[0]})
+        assert review.status_code==201,review.text
+        rows.append(review.json())
+        wav=a.get(root+"/unit-voice/"+review.json()["id"]+"/audio?digest="+review.json()["digest"])
+        assert wav.status_code==200
+        wavs.append(wav.content)
+    assert wavs[0]!=wavs[1]
+    refs=[{k:r[k] for k in ("id","digest")} for r in rows]
+    item={"page":1,"media_id":asset,"sha256":rows[0]["source_sha256"],"label":"Listen to the original audio.","transcripts":refs}
+    queue_path=ROOT+"/paired-reader-authoring-jobs"
+    for invalid in ({**item,"transcripts":refs[::-1]}, {**item,"transcripts":[refs[0],refs[0]]},
+                    {**item,"transcript":refs[0]}, {**item,"transcripts":[refs[0]]}):
+        assert a.post(queue_path,json={**brief,"unit_media":[invalid]}).status_code==422
+    assert a.post(queue_path,json={**brief,"unit_media":[{**item,"transcripts":[refs[0],{**refs[1],"digest":"0"*64}]}]}).status_code==404
+    brief["unit_media"]=[item]
+    draft_url=ROOT+"/library/unit-sources/"+pair["id"]+"/draft"
+    saved=a.put(draft_url,json={"manifest_digest":pair["digest"],"expected_revision":0,
+        "draft":{**draft_from(brief),"unit_media":[item]}})
+    assert saved.status_code==200,saved.text
+    assert a.get(draft_url).json()["draft"]["unit_media"]==[item]
+    queued=a.post(queue_path,json=brief);assert queued.status_code==202,queued.text
+    queue=AuthoringQueue(database);job=queue.claim(allow_model=False)
+    prepared=prepare_family(job["request"])
+    assert [s["id"] for s in prepared["draft"]["workflow"] if s["kind"]=="media"]==["w-unit-media-1-1","w-unit-media-1-2"]
+    for mutate in ("missing","swapped","tamper"):
+        snapshot=deepcopy(prepared["source"])
+        pins=snapshot["unit_media_pins"]
+        if mutate=="missing":pins.pop("w-unit-media-1-2")
+        if mutate=="swapped":
+            pins["w-unit-media-1-1"]["transcript_snapshot"],pins["w-unit-media-1-2"]["transcript_snapshot"]=pins["w-unit-media-1-2"]["transcript_snapshot"],pins["w-unit-media-1-1"]["transcript_snapshot"]
+        if mutate=="tamper":pins["w-unit-media-1-2"]["label"]="Altered"
+        with pytest.raises(HTTPException):bindings(snapshot)
+    queue.succeed(job,prepared,[])
+    approve=ROOT+"/authoring-jobs/"+brief["request_id"]+"/approve"
+    r=a.post(approve);assert r.status_code==200,r.text
+    child=a.post(ROOT+"/learners",json={"label":"Synthetic series learner","consent":True}).json()["id"]
+    room=a.post(ROOT+"/learners/"+child+"/classrooms",json={"course_id":r.json()["course_id"]}).json()
+    base="/api/classrooms/"+room["session_id"]
+    room=event(a,room,"continue")
+    first,second="w-unit-media-1-1","w-unit-media-1-2"
+    cues=base+"/source-unit-voice/";media=base+"/source-media?step_id="
+    assert room["phase"]==first and room["activity"]["unit_voice_segment"]=={"index":1,"total":2}
+    assert a.get(cues+first).json()["cues"]==rows[0]["cues"]
+    assert_wav_ranges(a,media+first,wavs[0])
+    assert a.get(cues+second).status_code==404 and a.get(media+second).status_code==404
+    assert b.get(cues+first).status_code==404 and b.get(media+first).status_code==404
+    room=event(a,room,"continue")
+    assert room["phase"]==second and room["activity"]["unit_voice_segment"]=={"index":2,"total":2}
+    assert a.get(cues+first).status_code==404 and a.get(media+first).status_code==404
+    assert a.get(cues+second).json()["cues"]==rows[1]["cues"]
+    assert_wav_ranges(a,media+second,wavs[1])
+    # First segment completion is retained even if the now-current source disappears.
+    with database.transaction() as db:
+        owner=db.execute("SELECT family_id FROM family_sessions WHERE token_hash=%s",(digest(a.cookies.get(COOKIE)),)).fetchone()["family_id"]
+    path=object_path(owner,UUID(asset))
+    original=path.read_bytes();path.write_bytes(original[:-1]+bytes([original[-1]^1]))
+    assert a.get(cues+second).status_code==409
+    room=event(a,room,"continue")
+    assert room["phase"]=="w-read-2" and room["result"]=="media_unavailable"
+    room=event(a,room,"continue");room=event(a,room,"picture",choice="choice-a")
+    room=event(a,room,"workbook_attempt")
+    assert [e["result"] for e in room["evidence"]]==["reading_viewed","media_viewed","media_unavailable","reading_viewed","comprehension_correct","workbook_attempted"]

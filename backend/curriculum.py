@@ -232,11 +232,23 @@ class Draft(BaseModel):
                 raise ValueError("Family media must be the single first observation before supplemental practice.")
             if private and media:
                 page=None
+                groups={}
                 for step in self.workflow:
                     if step.kind=="reading":
                         page=step.reader_page
-                    elif step.kind=="media" and (step.id!=f"w-unit-media-{page}" or step.media_kind not in {"image","video","audio"}):
-                        raise ValueError("Companions must follow their original pupil page.")
+                    elif step.kind=="media":
+                        prefix=f"w-unit-media-{page}"
+                        if page is None or step.media_kind not in {"image","video","audio"} or not (
+                            step.id==prefix or step.media_kind=="audio" and step.id in {f"{prefix}-{n}" for n in range(1,4)}):
+                            raise ValueError("Companions must follow their original pupil page.")
+                        groups.setdefault(page,[]).append(step)
+                for page,group in groups.items():
+                    prefix=f"w-unit-media-{page}"
+                    if len(group)==1 and group[0].id==prefix:
+                        continue
+                    if (not 2<=len(group)<=3 or [s.id for s in group]!=[f"{prefix}-{n}" for n in range(1,len(group)+1)]
+                            or len({(s.media_sha,s.prompt) for s in group})!=1):
+                        raise ValueError("Reviewed companion audio segments must be sequential and share one original.")
                 if not workbooks or len(media)>MAX_UNIT_MEDIA_STEPS:
                     raise ValueError("Up to four optional companions belong to a paired unit.")
             if workbooks and (not private or not 1<=len(workbooks)<=12

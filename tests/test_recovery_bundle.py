@@ -627,6 +627,14 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         voice_original=unit_voice_list+"/"+voice_revision["id"]+"/audio?digest="+voice_revision["digest"]
         voice_wav=owner.get(voice_original).content
         assert voice_wav.startswith(b"RIFF")
+        second_draft=owner.post(unit_voice_root+"/transcriptions",json={**transcript_request,"start_ms":95000,"end_ms":100000})
+        assert second_draft.status_code==200,second_draft.text
+        second_review=owner.post(unit_voice_list,json={"receipt":second_draft.json()["receipt"],"indexes":[0],"confirm_reviewed":True})
+        assert second_review.status_code==201,second_review.text
+        second_revision=second_review.json()
+        second_original=unit_voice_list+"/"+second_revision["id"]+"/audio?digest="+second_revision["digest"]
+        second_wav=owner.get(second_original).content
+        assert second_wav.startswith(b"RIFF") and second_wav!=voice_wav
         unit_voice_path=source/"family-media"/owner_id.hex/unit_voice_id.replace("-","")
         # Before the artifact is assigned to a course, its digest is already
         # part of the complete backup (not just the media table's byte count).
@@ -638,7 +646,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             unit_voice_path.write_bytes(transcript_bytes)
         voice_brief={**paired_brief,"request_id":str(uuid4()),"unit_objects":[{"page":2,"target":"apple"}],"unit_media":[{"page":1,"media_id":unit_voice_id,
             "sha256":voice_revision["source_sha256"],"label":"Listen to the original audio.",
-            "transcript":{k:voice_revision[k] for k in ("id","digest")}}]}
+            "transcripts":[{k:rev[k] for k in ("id","digest")} for rev in (voice_revision,second_revision)]}]}
         with db.transaction() as connection:
             connection.execute("UPDATE authoring_jobs SET created_at=now()-interval '25 hours' WHERE id=%s",(paired_brief["request_id"],))
         queued_voice=owner.post(family+"/paired-reader-authoring-jobs",json=voice_brief)
@@ -651,10 +659,13 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         unit_voice_room=owner.post(family+"/learners/"+voice_child+"/classrooms",json={"course_id":approved_voice.json()["course_id"]}).json()
         unit_voice_base="/api/classrooms/"+unit_voice_room["session_id"]
         unit_voice_room=owner.post(unit_voice_base+"/events",json={"event_id":str(uuid4()),"activity_id":"w-read-1","kind":"continue"}).json()
-        unit_voice_cues=unit_voice_base+"/source-unit-voice/w-unit-media-1"
-        unit_voice_audio=unit_voice_base+"/source-media?step_id=w-unit-media-1"
+        unit_voice_cues=unit_voice_base+"/source-unit-voice/w-unit-media-1-1"
+        unit_voice_audio=unit_voice_base+"/source-media?step_id=w-unit-media-1-1"
+        unit_voice_second_cues=unit_voice_base+"/source-unit-voice/w-unit-media-1-2"
+        unit_voice_second_audio=unit_voice_base+"/source-media?step_id=w-unit-media-1-2"
         assert owner.get(unit_voice_cues).json()["cues"]==voice_revision["cues"]
         assert owner.get(unit_voice_audio).content==voice_wav
+        assert owner.get(unit_voice_second_audio).status_code==404
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         from test_family_caption import caption_fixture
         caption_file=caption_fixture(tmp_path)
@@ -957,9 +968,15 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             assert recovered.get(unit_voice_base).json()==unit_voice_room
             assert recovered.get(unit_voice_cues).json()["cues"]==voice_revision["cues"]
             assert recovered.get(unit_voice_audio).content==voice_wav
-            assert recovered.get(unit_voice_list).json()=={"revisions":[voice_revision]}
+            assert {r["id"]:r for r in recovered.get(unit_voice_list).json()["revisions"]}=={r["id"]:r for r in (voice_revision,second_revision)}
             assert recovered.get(voice_original).content==voice_wav
-            current=unit_voice_room
+            assert recovered.get(second_original).content==second_wav
+            assert recovered.get(unit_voice_second_audio).status_code==404
+            current=recovered.post(unit_voice_base+"/events",json={"event_id":str(uuid4()),"activity_id":unit_voice_room["phase"],"kind":"continue"}).json()
+            assert current["phase"]=="w-unit-media-1-2" and current["activity"]["unit_voice_segment"]=={"index":2,"total":2}
+            assert recovered.get(unit_voice_audio).status_code==404
+            assert recovered.get(unit_voice_second_audio).content==second_wav
+            assert recovered.get(unit_voice_second_cues).json()["cues"]==second_revision["cues"]
             for kind,choice in (("continue",None),("continue",None),("picture","choice-a")):
                 payload={"event_id":str(uuid4()),"activity_id":current["phase"],"kind":kind}
                 if choice:payload["choice"]=choice
@@ -970,7 +987,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             observed=recovered.post(unit_voice_base+"/events",json={"event_id":str(uuid4()),"activity_id":current["phase"],
                 "kind":"vision","choice":"apple","confidence":.85,"source":"local"}).json()
             assert observed["phase"]=="w-workbook-1" and observed["result"]=="unit_object_observed"
-            assert [e["result"] for e in observed["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","unit_object_observed"]
+            assert [e["result"] for e in observed["evidence"]]==["reading_viewed","media_viewed","media_viewed","reading_viewed","comprehension_correct","unit_object_observed"]
         if unit_caption_room:
             assert recovered.get(unit_caption_base).json()==unit_caption_room
             assert recovered.get(unit_caption_url).json()=={"cues":unit_caption_pin["captions"]["cues"]}

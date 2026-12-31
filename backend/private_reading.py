@@ -699,11 +699,12 @@ def prepare_private_reader(request:dict):
                 "prompt":object_prompt(item.target),"teacher_action":"listen","teacher_note":f"Optional local object practice after original PDF page {n}; not a publisher question.",
                 "feedback_completed":"Momo saw a matching object. Let's keep reading.",
                 "feedback_skip":"That's okay. Let's keep reading."})
-        step_id=f"w-unit-media-{n}"
-        if pin:=companions.get(step_id):
+        for step_id,pin in sorted(((k,v) for k,v in companions.items() if v["page"]==n),
+                                  key=lambda entry:entry[1].get("segment",0)):
             workflow.append({"id":step_id,"kind":"media","media_kind":media_kind(pin),
                 "media_sha":pin["sha256"],"prompt":pin["label"],"teacher_action":"show",
-                "teacher_note":f"Family supplemental material after original PDF page {n}; not publisher content."})
+                "teacher_note":f"Family supplemental material after original PDF page {n}; not publisher content."+
+                    (f" Reviewed audio segment {pin['segment']}." if pin.get("segment") else "")})
     if workbook:
         for step_id,exercise in workbook:
             workflow.append({"id":step_id,"kind":"workbook","reader_id":"family-workbook",

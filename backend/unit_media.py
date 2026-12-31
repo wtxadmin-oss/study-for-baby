@@ -68,14 +68,18 @@ class UnitMedia(BaseModel):
     scenes: list[UnitScene] = Field(default_factory=list, max_length=3)
     captions: UnitCaptionSelection | None = None
     transcript: VoiceRef | None = None
+    transcripts: list[VoiceRef] | None = Field(default=None,min_length=2,max_length=3)
 
     @model_validator(mode="after")
     def ordered_frames(self):
         times = [scene.at_ms for scene in self.scenes]
-        if sum(bool(v) for v in (self.captions,self.scenes,self.transcript))>1:
+        if sum(bool(v) for v in (self.captions,self.scenes,self.transcript,self.transcripts))>1:
             raise ValueError("Choose only one reviewed teaching mode for a companion.")
         if times != sorted(set(times)) or len({s.frame_sha for s in self.scenes}) != len(times):
             raise ValueError("Choose distinct frames in chronological order.")
+        if self.transcripts and (len({ref.id for ref in self.transcripts})!=len(self.transcripts)
+                                 or len({ref.digest for ref in self.transcripts})!=len(self.transcripts)):
+            raise ValueError("Choose distinct reviewed original speech windows.")
         return self
 
     @model_serializer(mode="wrap")
@@ -87,7 +91,30 @@ class UnitMedia(BaseModel):
             data.pop("captions",None)
         if self.transcript is None:
             data.pop("transcript",None)
+        if self.transcripts is None:
+            data.pop("transcripts",None)
         return data
+
+
+def voice_refs(item):
+    return item.transcripts or ([item.transcript] if item.transcript else [])
+
+
+def segment_id(page,segment=None):
+    return f"w-unit-media-{page}" if segment is None else f"w-unit-media-{page}-{segment}"
+
+
+def validate_voice_series(snapshots):
+    if not 2<=len(snapshots)<=3:
+        raise HTTPException(422,"Choose two or three reviewed original speech windows.")
+    # track_sha covers each individual signed recognition draft, so it is
+    # expected to differ between windows of the same immutable source track.
+    windows=[s["window"] for s in snapshots]
+    if (any(not isinstance(s.get("track_sha"),str) or len(s["track_sha"])!=64 for s in snapshots)
+            or len({s["track"] for s in snapshots})!=1
+            or any(a["end_ms"]>b["start_ms"] for a,b in zip(windows,windows[1:]))
+            or sum(w["audio_ms"] for w in windows)>180000):
+        raise HTTPException(422,"Original speech windows must be ordered, disjoint, on the same track and at most 180 seconds total.")
 
 
 def media_kind(pin):
@@ -139,9 +166,9 @@ def verify_worker_teaching(source,pins):
 
 def validate_selection(items, first, last):
     pages = [a.page for a in items]
-    if (len(pages) > MAX_COMPANIONS or pages != sorted(set(pages))
+    if (sum(max(1,len(voice_refs(item))) for item in items)>MAX_COMPANIONS or pages != sorted(set(pages))
             or any(not first <= page <= last for page in pages)):
-        raise HTTPException(422, "Choose up to four distinct in-range companion pages in original order.")
+        raise HTTPException(422, "Choose up to four companion steps at distinct in-range pages in original order.")
 
 
 def pin_selection(db, owner, items, first, last):
@@ -152,7 +179,7 @@ def pin_selection(db, owner, items, first, last):
                          (item.media_id, owner)).fetchone()
         if not row:
             raise HTTPException(404, "Family companion not found.")
-        if row["mime"] not in (VOICE_MIMES if item.transcript else MIMES):
+        if row["mime"] not in (VOICE_MIMES if voice_refs(item) else MIMES):
             raise HTTPException(422, "Choose a family image, video or reviewed speech companion.")
         path, _ = checked_media(owner, row, item.sha256)
         if item.scenes:
@@ -162,12 +189,20 @@ def pin_selection(db, owner, items, first, last):
             verify_captions(path,row["mime"],item.captions)
             checked_media(owner,row,item.sha256)
         pin={**item.model_dump(mode="json"),"mime":row["mime"],"size":row["size"]}
-        if item.transcript:
-            snapshot=load_voice(db,owner,item.media_id,item.sha256,item.transcript)
-            verify_pcm(path,row["mime"],snapshot)
-            checked_media(owner,row,item.sha256)
-            pin["transcript_snapshot"]=snapshot
-        pins[f"w-unit-media-{item.page}"]=pin
+        refs=voice_refs(item)
+        if refs:
+            snapshots=[load_voice(db,owner,item.media_id,item.sha256,ref) for ref in refs]
+            if item.transcripts:
+                validate_voice_series(snapshots)
+                pin.pop("transcripts")
+            for index,(ref,snapshot) in enumerate(zip(refs,snapshots),1):
+                verify_pcm(path,row["mime"],snapshot)
+                checked_media(owner,row,item.sha256)
+                segment=index if item.transcripts else None
+                pins[segment_id(item.page,segment)]={**pin,"transcript":ref.model_dump(mode="json"),
+                    "transcript_snapshot":snapshot,**({"segment":segment} if segment is not None else {})}
+        else:
+            pins[segment_id(item.page)]=pin
     return pins
 
 
@@ -176,23 +211,43 @@ def bindings(source, items=None):
     if not isinstance(pins, dict):
         raise HTTPException(422, "Invalid unit companion bindings.")
     validated = []
+    grouped={}
+    owner=UUID(source["reader_owner"]) if pins else None
     for step, pin in pins.items():
         required = {"page", "media_id", "sha256", "label", "mime", "size"}
-        if not isinstance(pin, dict) or not required <= set(pin) <= required|{"scenes","captions","transcript","transcript_snapshot"}:
+        if not isinstance(pin, dict) or not required <= set(pin) <= required|{"scenes","captions","transcript","transcript_snapshot","segment"}:
             raise HTTPException(422, "Invalid unit companion binding.")
-        item = UnitMedia.model_validate({k: v for k, v in pin.items() if k not in {"mime", "size","transcript_snapshot"}})
-        if (step != f"w-unit-media-{item.page}" or pin["mime"] not in (VOICE_MIMES if item.transcript else MIMES)
+        item = UnitMedia.model_validate({k: v for k, v in pin.items() if k not in {"mime", "size","transcript_snapshot","segment"}})
+        segment=pin.get("segment")
+        if ("segment" in pin and (type(segment) is not int or not 1<=segment<=3 or not item.transcript)):
+            raise HTTPException(422,"Invalid reviewed speech segment index.")
+        if (step != segment_id(item.page,segment) or pin["mime"] not in (VOICE_MIMES if item.transcript else MIMES)
                 or ("scenes" in pin and (not item.scenes or not pin["mime"].startswith("video/")))
                 or ("captions" in pin and (not item.captions or not pin["mime"].startswith("video/")))
                 or type(pin["size"]) is not int or not 0 < pin["size"] <= MAX_BYTES):
             raise HTTPException(422, "Invalid unit companion metadata.")
         if bool(item.transcript)!=("transcript_snapshot" in pin):
             raise HTTPException(422,"Invalid reviewed speech companion binding.")
-        if item.transcript:
-            checked_voice_snapshot(pin,UUID(source["reader_owner"]))
-        validated.append(item)
+        snapshot=checked_voice_snapshot(pin,owner) if item.transcript else None
+        if segment is None:
+            validated.append(item)
+        else:
+            grouped.setdefault(item.page,[]).append((segment,item,snapshot,pin))
+    for page,parts in grouped.items():
+        parts.sort(key=lambda part:part[0])
+        if [p[0] for p in parts]!=list(range(1,len(parts)+1)) or not 2<=len(parts)<=3:
+            raise HTTPException(422,"Missing or duplicate reviewed speech segments.")
+        common=lambda p:(p[1].media_id,p[1].sha256,p[1].label,p[3]["mime"],p[3]["size"])
+        if any(common(p)!=common(parts[0]) for p in parts):
+            raise HTTPException(422,"Reviewed speech segments must share one original companion.")
+        validate_voice_series([p[2] for p in parts])
+        base=parts[0][1].model_dump(mode="json")
+        base.pop("transcript")
+        validated.append(UnitMedia.model_validate({**base,"transcripts":[p[1].transcript for p in parts]}))
     validated.sort(key=lambda item: item.page)
     validate_selection(validated, source["first_page"], source["last_page"])
+    if len(pins)>MAX_COMPANIONS:
+        raise HTTPException(422,"Too many companion steps.")
     if items is not None and validated != items:
         raise HTTPException(422, "Unit companion bindings do not match the reviewed selection.")
     return pins

@@ -1,3 +1,4 @@
+import {companionSteps,voiceRefs} from './unit-voice-series';
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitMediaPicker} from './unit-media-picker';
@@ -586,7 +587,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
           {!!pupilExercises.length&&<li><strong>学生用书课堂原题 · {pupilExercises.length} 道</strong><small>每页带读之后、理解检查之前；原题尝试不计分。独立听力 {pupilExercises.filter(e=>e.audio).length} 道。</small></li>}
           <li><strong>阅读理解 · {checks.length} 道</strong><small>在对应原页带读之后穿插独立选择题，依据仍需核对。</small></li>
           {!!unitObjects.length&&<li><strong>原书实物互动 · {unitObjects.length} 项</strong><small>本地设备看见目标的独立观察，不计分，不上传画面。</small></li>}
-          <li><strong>家庭补充素材 · {unitMedia.length} 项</strong><small>在指定原页及其理解题之后查看/播放，不是出版社原题、不计分。</small></li>
+          <li><strong>家庭补充素材 · {companionSteps(unitMedia)} 步</strong><small>在指定原页及其理解题之后查看/播放，不是出版社原题、不计分。</small></li>
           <li><strong>原练习册 · {exercises.length} 道</strong><small>读完全书选定范围再做原题；纸面尝试不评分。</small></li>
         </ol>
         <details><summary>查看原页顺序与所有题目</summary>
@@ -602,7 +603,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
             {unitObjects.filter(item=>item.page===page).map(item=><div key={'object-'+item.page} className="sfb-prep-timeline-item"><strong>原页实物互动（不计分）</strong><p lang="en">Show me the {unitObjectWords[item.target]}.</p></div>)}
             {unitMedia.filter(item=>item.page===page).map(item=><div className="sfb-prep-timeline-item" key={item.page}><strong>家庭补充素材</strong><p lang="en">{item.label}</p><small>固定版本 {item.sha256.slice(0,12)} · 不计分</small>
               {item.scenes?.map(scene=><p key={scene.frame_sha} lang="en">{(scene.at_ms/1000).toFixed(3)}s · {scene.description}</p>)}
-              {item.transcript&&<p>固定原音审核版本 {item.transcript.digest.slice(0,12)} · 只播放所选音轨片段，不计分</p>}
+              {voiceRefs(item).map((ref,i)=><p key={ref.id}>固定原音审核版本 {ref.digest.slice(0,12)} · 第 {i+1} 段 · 只播放所选音轨片段，不计分</p>)}
               {item.captions?.cues.map(c=><p key={c.index} lang="en">原字幕 {(c.start_ms/1000).toFixed(3)}–{(c.end_ms/1000).toFixed(3)}s · {c.text}</p>)}</div>)}
           </article>)}
           <h4>读完原书后 · 配套练习</h4>

@@ -2,6 +2,7 @@ import {useState,useRef,useEffect} from 'react';
 import {familyRequest} from './family-api';
 import {isUnitCaptionCue,type UnitMedia,type UnitScene,type UnitCaptionCue,type UnitCaptionSelection} from './paired-draft';
 import {frameTime} from './visual-draft';
+import {companionSteps,voiceRefs} from './unit-voice-series';
 import {UnitVoicePicker} from './unit-voice-picker';
 
 type File={id:string;name:string;mime:string;size:number};
@@ -9,6 +10,7 @@ type Props={first:number;last:number;files:File[];selected:UnitMedia[];disabled:
   onChange:(items:UnitMedia[])=>void;onResolving:(loading:boolean)=>void};
 export function UnitMediaPicker({first,last,files,selected,disabled,onChange,onResolving}:Props){
   const options=files.filter(file=>file.mime.startsWith('image/')||file.mime.startsWith('video/')||file.mime.startsWith('audio/'));
+  const steps=companionSteps(selected);
   const pages=Array.from({length:last-first+1},(_,i)=>first+i).filter(n=>!selected.some(item=>item.page===n));
   const [page,setPage]=useState(0),[asset,setAsset]=useState('');
   const [label,setLabel]=useState(''),[loading,setLoading]=useState(false),[message,setMessage]=useState('');
@@ -21,7 +23,7 @@ export function UnitMediaPicker({first,last,files,selected,disabled,onChange,onR
   const locked=useRef(false);
   useEffect(()=>()=>{generation.current++;},[]);
   async function add(){
-    if(locked.current||sceneBusy||disabled||selected.length>=4||!pages.includes(page)||!asset||!label.trim())return;
+    if(locked.current||sceneBusy||disabled||steps>=4||!pages.includes(page)||!asset||!label.trim())return;
     const file=options.find(item=>item.id===asset);
     if(!file)return;
     const run=++generation.current;locked.current=true;setLoading(true);onResolving(true);setMessage('');
@@ -35,8 +37,8 @@ export function UnitMediaPicker({first,last,files,selected,disabled,onChange,onR
     }catch{if(generation.current===run)setMessage('暂时无法读取素材原件，请重试。');}
     finally{if(generation.current===run){locked.current=false;setLoading(false);onResolving(false);}}
   }
-  return <details><summary>加入家庭补充图片 / 视频 / 音频（可选 · {selected.length}/4）</summary>
-    <p>每页理解检查之后可插入一个家庭素材。它不代替原书或练习册，也不计入答题成绩。</p>
+  return <details><summary>加入家庭补充图片 / 视频 / 音频（可选 · {steps}/4）</summary>
+    <p>每页理解检查之后可插入一个家庭素材；同一审核原音可按顺序播放多段，共最多四个补充课堂步骤。它不代替原书或练习册，也不计入答题成绩。</p>
     {selected.map(item=>{
       const file=options.find(f=>f.id===item.media_id);
       const src='/api/family/library/media/'+encodeURIComponent(item.media_id)+'/content?sha256='+item.sha256;
@@ -51,20 +53,20 @@ export function UnitMediaPicker({first,last,files,selected,disabled,onChange,onR
           file?.mime.startsWith('audio/')?<audio src={src} controls preload="metadata" aria-label="已选补充音频" onError={fail} style={{width:'100%'}}/>:
           file?.mime.startsWith('video/')?<video ref={node=>{if(node)videos.current.set(item.page,node);else videos.current.delete(item.page);}} src={src} controls playsInline preload="metadata" aria-label="已选补充视频" onError={fail} style={{width:'100%',maxHeight:'34vh'}}/>:null}
         {file?.mime.startsWith('video/')&&<>
-          {!item.captions&&!item.transcript&&<UnitScenePicker item={item} disabled={disabled||resolving}
+          {!item.captions&&!voiceRefs(item).length&&<UnitScenePicker item={item} disabled={disabled||resolving}
             getPosition={()=>videos.current.get(item.page)?.currentTime} onResolving={sceneResolving} onChange={updated=>onChange(selected.map(old=>old.page===item.page?updated:old))}/>}
-          {!item.scenes?.length&&!item.transcript&&<UnitCaptionPicker item={item} disabled={disabled||resolving}
+          {!item.scenes?.length&&!voiceRefs(item).length&&<UnitCaptionPicker item={item} disabled={disabled||resolving}
             seek={ms=>{const v=videos.current.get(item.page);if(v&&v.readyState>=1){v.pause();v.currentTime=ms/1000;}}}
             onResolving={sceneResolving} onChange={updated=>onChange(selected.map(old=>old.page===item.page?updated:old))}/>}
           {(!!item.scenes?.length||item.captions)&&<small>同一补充视频选择关键画面或原字幕其中一种；清除当前选择即可切换。</small>}
         </>}
         {file?.mime.startsWith('audio/')||file?.mime.startsWith('video/')?(!item.scenes?.length&&!item.captions&&
-          <UnitVoicePicker item={item} disabled={disabled||resolving} onResolving={sceneResolving}
+          <UnitVoicePicker item={item} maxSegments={Math.min(3,4-steps+Math.max(1,voiceRefs(item).length))} disabled={disabled||resolving} onResolving={sceneResolving}
             onChange={updated=>onChange(selected.map(old=>old.page===item.page?updated:old))}/>):null}
         <button type="button" className="secondary" disabled={disabled||resolving} onClick={()=>onChange(selected.filter(a=>a.page!==item.page))}>移除第 {item.page} 页补充素材</button>
       </article>;
     })}
-    {selected.length<4&&pages.length>0&&<fieldset className="sfb-form" disabled={disabled||resolving}>
+    {steps<4&&pages.length>0&&<fieldset className="sfb-form" disabled={disabled||resolving}>
       <legend>添加一项</legend>
       {!options.length?<small>请先在「我的素材」上传有权使用的图片、视频或音频，再回到这里。</small>:<>
         <label>插入位置<select value={page||''} onChange={e=>setPage(Number(e.target.value))}><option value="">选择原书 PDF 页</option>

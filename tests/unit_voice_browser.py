@@ -30,6 +30,7 @@ from test_private_reading import pdf_bytes
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
 schema="unit_voice_browser_"+uuid4().hex
 tls=os.getenv("SFB_UNIT_VOICE_TLS")=="1"
+series=os.getenv("SFB_UNIT_VOICE_SERIES")=="1"
 origin=("https" if tls else "http")+"://127.0.0.1:18092"
 tls_args={}
 ssl_context=None
@@ -147,7 +148,9 @@ try:
             assert analysis.value.ok,analysis.value.text()
             form.get_by_label("原音轨").select_option("2")
             form.get_by_label("结束秒数",exact=True).fill("5")
-            click("本机转写选段")
+            with page.expect_response(lambda r:r.url.endswith("/transcriptions"),timeout=180000) as transcribed:
+                click("本机转写选段")
+            assert transcribed.value.ok,transcribed.value.text()
             player=form.get_by_label("复听选段原音")
             expect(player).to_be_visible(timeout=180000)
             player.evaluate("(el)=>{el.playbackRate=8;return el.play()}")
@@ -161,6 +164,29 @@ try:
             expect(form.get_by_text("Momo 原音转写陪学（可选 · 已固定）",exact=True)).to_be_visible()
             expect(form.get_by_text("This is a ball. Listen carefully.",exact=True)).to_be_visible()
             expect(form.get_by_text("Momo 关键画面陪学",exact=False)).to_have_count(0)
+            if series:
+                form.get_by_label("开始秒数",exact=True).fill("4")
+                form.get_by_label("结束秒数",exact=True).fill("10")
+                expect(form.get_by_role("button",name="本机转写选段")).to_be_disabled()
+                form.get_by_label("开始秒数",exact=True).fill("5")
+                form.get_by_label("原音轨").select_option("1")
+                expect(form.get_by_role("button",name="本机转写选段")).to_be_disabled()
+                form.get_by_label("原音轨").select_option("2")
+                with page.expect_response(lambda r:r.url.endswith("/transcriptions"),timeout=180000) as transcribed:
+                    click("本机转写选段")
+                assert transcribed.value.ok,transcribed.value.text()
+                player=form.get_by_label("复听选段原音")
+                expect(player).to_be_visible(timeout=180000)
+                player.evaluate("(el)=>{el.playbackRate=8;return el.play()}")
+                page.wait_for_function("document.querySelector('audio[aria-label=\"复听选段原音\"]')?.ended")
+                assert player.evaluate("(el)=>Math.abs(el.duration-5)<.01")
+                first=form.locator(".caption-teaching-card").filter(has=page.locator("input[type=checkbox]")).first
+                first.locator("input[type=checkbox]").check()
+                second_text=form.get_by_label("核对转写 1").input_value()
+                assert second_text and second_text!="This is a ball. Listen carefully."
+                form.get_by_label("我复听了所选原音，并核对以上句子。").check()
+                click("固定审核原音")
+                expect(form.get_by_text("2 段固定原音",exact=False)).to_be_visible()
             go("原练习册")
             group=form.get_by_role("group",name="原练习册第 1 题",exact=True)
             group.get_by_label("练习册 PDF 页码").fill("2")
@@ -169,13 +195,21 @@ try:
             group.get_by_label("我核对了练习册实际题号、原文与提示。").check()
             go("核对并准备")
             form.get_by_text("查看原页顺序与所有题目",exact=True).click()
-            expect(form.locator(".sfb-prep-overview").get_by_text("固定原音审核版本",exact=False)).to_be_visible()
+            summary_refs=form.locator(".sfb-prep-overview").get_by_text("固定原音审核版本",exact=False)
+            expect(summary_refs).to_have_count(2 if series else 1)
+            for ref in summary_refs.all():expect(ref).to_be_visible()
             form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             form.get_by_role("button",name="保存备课草稿").click()
             expect(form.get_by_text("备课草稿已保存",exact=False)).to_be_visible()
             draft=ctx.request.get(base+"/unit-sources/"+pair["id"]+"/draft").json()["draft"]
-            selection=draft["unit_media"][0]["transcript"]
-            assert set(selection)=={"id","digest"} and "receipt" not in str(draft)
+            if series:
+                selections=draft["unit_media"][0]["transcripts"]
+                assert len(selections)==2 and all(set(selection)=={"id","digest"} for selection in selections)
+                assert "transcript" not in draft["unit_media"][0]
+            else:
+                selection=draft["unit_media"][0]["transcript"]
+                assert set(selection)=={"id","digest"}
+            assert "receipt" not in str(draft)
             assert "scenes" not in draft["unit_media"][0] and "captions" not in draft["unit_media"][0]
             form=open_form();go("原书共读")
             form.get_by_text("加入家庭补充图片 / 视频",exact=False).click()
@@ -183,10 +217,19 @@ try:
             click("重新核对固定原音")
             expect(form.get_by_text("This is a ball. Listen carefully.",exact=True)).to_be_visible()
             approved_audio=form.get_by_label("固定审核原音")
-            assert approved_audio.count()==1
-            approved_src=approved_audio.get_attribute("src")
-            page.wait_for_function("document.querySelector('audio[aria-label=\"固定审核原音\"]')?.readyState>=1")
-            approved_bytes=ctx.request.get(origin+approved_src).body()
+            assert approved_audio.count()==(2 if series else 1)
+            approved_src=approved_audio.first.get_attribute("src")
+            if series:
+                assert approved_audio.nth(0).get_attribute("preload")=="none" and approved_audio.nth(1).get_attribute("preload")=="none"
+                second_response=ctx.request.get(origin+approved_audio.nth(1).get_attribute("src"))
+                assert second_response.status==200,second_response.text()
+                approved_second=second_response.body()
+                assert approved_second.startswith(b"RIFF")
+            else:
+                assert approved_audio.get_attribute("preload")=="none"
+            first_response=ctx.request.get(origin+approved_src)
+            assert first_response.status==200,first_response.text() if first_response.status!=200 else ""
+            approved_bytes=first_response.body()
             assert approved_bytes.startswith(b"RIFF")
             probe_ranges(approved_src,approved_bytes)
             go("原练习册")
@@ -209,7 +252,8 @@ try:
             expect(read).to_be_enabled()
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             url=origin+"/api/classrooms/"+sid
-            cue_url=url+"/source-unit-voice/w-unit-media-1"
+            step1="w-unit-media-1-1" if series else "w-unit-media-1"
+            cue_url=url+"/source-unit-voice/"+step1
             assert ctx.request.get(cue_url).status==404
             page.route(cue_url,lambda route:route.fulfill(status=429,body="{}"))
             read.click()
@@ -228,9 +272,12 @@ try:
             assert notes["cues"][0]["text"] not in ctx.request.get(url).text()
             player=page.get_by_label("家庭原素材")
             assert player.evaluate("(el)=>el.tagName==='AUDIO' && Math.abs(el.duration-5)<.01")
-            original=ctx.request.get(url+"/source-media?step_id=w-unit-media-1")
+            if series:
+                expect(card.get_by_text("原音第 1 / 2 段",exact=True)).to_be_visible()
+                assert ctx.request.get(url+"/source-unit-voice/w-unit-media-1-2").status==404
+            original=ctx.request.get(url+"/source-media?step_id="+step1)
             assert original.headers.get("content-type")=="audio/wav" and original.body()==approved_bytes
-            probe_ranges(url+"/source-media?step_id=w-unit-media-1",approved_bytes)
+            probe_ranges(url+"/source-media?step_id="+step1,approved_bytes)
             card.locator("article").evaluate("(el)=>el.scrollIntoView({block:'start'})")
             page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-voice-390.png"))
             page.set_viewport_size({"width":320,"height":844})
@@ -248,16 +295,33 @@ try:
             page.wait_for_function("Array.from(document.querySelectorAll('audio')).some(a=>a.getAttribute('aria-label')==='家庭原素材' && a.ended)",timeout=20000)
             expect(next_media).to_be_enabled()
             next_media.click()
+            if series:
+                expect(card.get_by_text("原音第 2 / 2 段",exact=True)).to_be_visible()
+                expect(next_media).to_be_disabled()
+                expect(card.get_by_text(second_text,exact=True)).to_be_visible()
+                assert ctx.request.get(cue_url).status==404
+                assert ctx.request.get(url+"/source-media?step_id="+step1).status==404
+                second_url=url+"/source-media?step_id=w-unit-media-1-2"
+                assert ctx.request.get(second_url).body()==approved_second and approved_second!=approved_bytes
+                probe_ranges(second_url,approved_second)
+                page.reload()
+                expect(card.get_by_text(second_text,exact=True)).to_be_visible()
+                expect(next_media).to_be_disabled()
+                player=page.get_by_label("家庭原素材")
+                player.evaluate("(el)=>{el.playbackRate=4;return el.play()}")
+                page.wait_for_function("Array.from(document.querySelectorAll('audio')).some(a=>a.getAttribute('aria-label')==='家庭原素材' && a.ended)",timeout=20000)
+                expect(next_media).to_be_enabled()
+                next_media.click()
             expect(page.get_by_role("img",name="原书第 2 页")).to_be_visible()
             assert ctx.request.get(cue_url).status==404
             expect(read).to_be_enabled();read.click();click("选择Blue")
             expect(page.get_by_role("img",name="原练习册第 2 页")).to_be_visible()
             click("我尝试了（未评分）")
             expect(page.get_by_text("已尝试 1 / 1 道原题",exact=False)).to_be_visible()
-            assert [e["result"] for e in ctx.request.get(url).json()["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","workbook_attempted"]
-            assert ctx.request.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"][0]["unit_progress"]["media"]=={"total":1,"viewed":1,"unverified":0}
+            assert [e["result"] for e in ctx.request.get(url).json()["evidence"]]==["reading_viewed","media_viewed"]+(["media_viewed"] if series else [])+["reading_viewed","comprehension_correct","workbook_attempted"]
+            assert ctx.request.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"][0]["unit_progress"]["media"]=={"total":2 if series else 1,"viewed":2 if series else 1,"unverified":0}
             browser.close()
-            print(f"PASS actual offline selected video audio track, exact WAV 206/416 browser ranges (TLS={tls}), native user-gesture seek/play, guardian review and paired draft/reload, 390/320 inline Momo, non-scoring observation and original workbook.")
+            print(f"PASS actual offline selected video audio track, exact WAV 206/416 browser ranges (TLS={tls}, series={series}), native user-gesture seek/play, guardian review and paired draft/reload, 390/320 inline Momo, non-scoring observation and original workbook.")
 finally:
     if server:
         server.should_exit=True;thread.join(10)

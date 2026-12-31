@@ -18,7 +18,7 @@ export function isUnitCaptionCue(value:unknown):value is UnitCaptionCue{
 export type UnitCaptionSelection={track:number;track_sha:string;cues:UnitCaptionCue[]};
 export type UnitVoiceRef={id:string;digest:string};
 export type UnitVoiceRevision=UnitVoiceRef&{source_sha256:string;start_ms:number;end_ms:number;track:number;cues:UnitCaptionCue[]};
-export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[];captions?:UnitCaptionSelection;transcript?:UnitVoiceRef};
+export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[];captions?:UnitCaptionSelection;transcript?:UnitVoiceRef;transcripts?:UnitVoiceRef[]};
 export type VocabularyNote=ReaderVocabulary&{page:number};
 export type UnitObject={page:number;target:UnitObjectTarget};
 export {unitObjectWords} from './vision-targets.ts';

@@ -247,6 +247,9 @@ class PostgreSQL:
                 activity["unit_caption_count"]=len(pin["captions"]["cues"])
             if pin.get("transcript") and pin.get("transcript_snapshot"):
                 activity["unit_voice_count"]=len(pin["transcript_snapshot"]["cues"])
+                if pin.get("segment"):
+                    activity["unit_voice_segment"]={"index":pin["segment"],"total":sum(1 for other in source["unit_media_pins"].values()
+                        if other.get("page")==pin["page"] and other.get("segment"))}
         if activity.get("kind")=="reading" and source and source.get("reader_vocabulary"):
             from reader_vocabulary import public_notes
             if notes:=public_notes(source,activity):

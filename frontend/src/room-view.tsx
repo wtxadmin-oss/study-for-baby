@@ -310,6 +310,7 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
       {!allScenesReady&&<p role="status">{image?"请先查看所有审核描述。":"请先查看所有审核画面。"}</p>}
     </section>}
     {unitCaption&&captionState==='ready'&&cues[sceneIndex]&&(state==='ready'||state==='complete')&&<section aria-label={unitVoice?"Momo 核对后原音陪学":"Momo 原字幕陪学"} className="studio-current">
+      {unitVoice&&room.activity?.unit_voice_segment&&<p role="status">原音第 {room.activity.unit_voice_segment.index} / {room.activity.unit_voice_segment.total} 段</p>}
       <h3>和 Momo 读这 {cues.length} 句{unitVoice?"核对后的转写":"原字幕"}</h3>
       <p>{unitVoice?"家长核对的本机转写，只播放选定原音轨片段；时间相对选段，不验证发音或理解，不计分。":"先逐句看家长核对的原字幕，再播放补充视频到结束。字幕不是机器转写或听懂证明，不计分。"}</p>
       <article className="caption-teaching-card">
