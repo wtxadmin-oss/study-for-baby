@@ -18,7 +18,7 @@ type UnitProgress={series:string;edition:string;level:string;unit_number:string;
   reading:{total:number;viewed:number;audio_played:number;audio_skipped:number};
   understanding:{total:number;correct:number;incorrect:number;unverified:number};
   workbook:{total:number;attempted:number;unverified:number;audio_played:number}};
-type RecentRoom={unit_progress?:UnitProgress;started_at?:string;session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;resumable:boolean;scored_completion?:boolean};
+type RecentRoom={unit_progress?:UnitProgress;started_at?:string;session_id:string;course_id:string;title:string;version:number;phase:string;result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;resumable:boolean;is_review?:boolean;scored_completion?:boolean};
 type Competency={competency_id:string;term:string;review_days:number|null;latest:string;courses:string[];
   correct:number;incorrect:number;unverified:number;observation:number;valid:number;advisory:"practice"|"check_observation"|"vary_examples"|null};
 type Review={id:string;course_id:string;version:number;delay_days:number;due_at:string;started_at?:string|null;completed_at?:string|null;ended_at?:string|null;terminal_result?:string|null;workbook_attempted?:number;workbook_unverified?:number;workbook_audio_played?:number;pupil_audio_played?:number;pupil_audio_unverified?:number;due:boolean;status:"pending"|"started"|"completed"|"ended_unverified"};
@@ -30,8 +30,35 @@ type ReviewInterval={competency_id:string;term:string;spaced_correct:number;spac
   latest_seconds:number;latest_correct:boolean;latest_at:string};
 type PracticeRecovery={learnerId:string;course_id:string;version:number;knownRoomIds:string[]};
 type AlternatePractice={course_id:string;version:number;title:string;competency_id:string;term:string};
-type Progress={alternate_practice?:AlternatePractice[];competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
+type TodayAction=
+  | {kind:"review";review:NextReview}
+  | {kind:"resume_classroom";room:Pick<RecentRoom,"session_id"|"course_id"|"title"|"version">}
+  | {kind:"choose_course";planned_review:NextReview|null};
+type Progress={next_action:TodayAction;alternate_practice?:AlternatePractice[];competencies:Competency[];actual_review_intervals?:ReviewInterval[];evidence:{course_id:string;version:number;stage:string;result:string;count:number;review_days:number|null}[];
   reviews:Review[];reviews_next:string|null;completed_reviews:Review[];completed_reviews_next:string|null;next_review?:NextReview|null;review_plan?:NextReview[]};
+
+function TodayCard({action,disabled,onOpen}:{action:TodayAction;disabled:boolean;onOpen:(action:TodayAction)=>void}){
+  const review=action.kind==='review'?action.review:null;
+  const title=action.kind==='resume_classroom'?action.room:review;
+  const reason=action.kind==='resume_classroom'?'上次课堂还没结束，继续原来的版本和进度。':
+    action.kind==='choose_course'?(action.planned_review?
+      '下次计划复习 '+action.planned_review.title+' · '+new Date(action.planned_review.due_at).toLocaleString()+'，现在可以选择其他课程。':
+      '选一本教材，和 Momo 开始新的学习。'):
+    action.review.reason==='unfinished'?'先继续未完成的复习。':
+    action.review.reason==='recent_missed'?'根据最近可计分回答，优先复习仍有答错记录的活动。':
+    action.review.reason==='long_overdue'?'这次复习逾期较久，优先补做。':
+    action.review.reason==='varied_recent'?'最近 24 小时已完成另一课程的复习，先换一个到期课程。':
+    '按计划进行下一次复习。';
+  const button=action.kind==='resume_classroom'?'继续上次课堂':
+    action.kind==='choose_course'?'选择教材或新课程':action.review.action==='resume'?'继续推荐复习':'开始推荐复习';
+  return <section className="sfb-today" aria-label="Momo 推荐的下一步">
+    <small>今日建议 · 一次只做一件事</small>
+    <h3>{title?'下一步：'+title.title+' · V'+title.version:'选择下一节课'}</h3>
+    <p>{reason}</p>
+    {!!review?.competency_terms?.length&&<p>关联能力点：{review.competency_terms.join('、')}</p>}
+    <button disabled={disabled} onClick={()=>onOpen(action)}>{button}</button>
+  </section>;
+}
 
 function UnitProgressCard({unit}:{unit:UnitProgress}) {
   const {reading,understanding,workbook}=unit;
@@ -91,7 +118,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
   const [consent,setConsent]=useState(false);
   const [courses,setCourses]=useState<Catalog[]>([]);
   const [course,setCourse]=useState('');
-  const [progress,setProgress]=useState<{id:string;data:Progress}|null>(null);
+  const [progress,setProgress]=useState<{id:string;refresh:number;data:Progress}|null>(null);
   const [progressLoading,setProgressLoading]=useState(false);
   const [progressVersion,setProgressVersion]=useState(0);
   const [status,setStatus]=useState(initialNotice);
@@ -101,11 +128,11 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
   const [recent,setRecent]=useState<{id:string;refresh:number;rooms:RecentRoom[]}|null>(null);
   const [practiceRecovery,setPracticeRecovery]=useState<PracticeRecovery|null>(null);
   const recoveredMatches=practiceRecovery?.learnerId===selected&&recent?.id===selected&&recent.refresh===progressVersion
-    ?recent.rooms.filter(r=>r.resumable&&r.phase!=='done'&&r.course_id===practiceRecovery.course_id&&
+    ?recent.rooms.filter(r=>r.resumable&&!r.is_review&&r.phase!=='done'&&r.course_id===practiceRecovery.course_id&&
       r.version===practiceRecovery.version&&!practiceRecovery.knownRoomIds.includes(r.session_id)):[];
   const recoveredRoom=recoveredMatches.length===1?recoveredMatches[0]:null;
   const learner=learners?.find(x=>x.id===selected);
-  const data=progress?.id===selected?progress?.data:undefined;
+  const data=progress?.id===selected&&progress.refresh===progressVersion?progress.data:undefined;
   const loadGeneration=useRef(0);
   async function load(){
     const generation=++loadGeneration.current;
@@ -131,7 +158,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
     let live=true;
     setProgressLoading(true);
     void familyRequest<Progress>('family/learners/'+selected+'/progress').then(result=>{
-      if(live)setProgress({id:selected,data:result});
+      if(live)setProgress({id:selected,refresh:progressVersion,data:result});
     }).catch(()=>{if(live){setProgress(null);setStatus('无法加载学习记录，请重试。');}})
       .finally(()=>{if(live)setProgressLoading(false);});
     return()=>{live=false;};
@@ -171,9 +198,9 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
     const listKey=completed?'completed_reviews':'reviews';
     const nextKey=completed?'completed_reviews_next':'reviews_next';
     setProgress(current=>{
-      if(current?.id!==selected||current.data[nextKey]!==cursor)return current;
+      if(current?.id!==selected||current.refresh!==progressVersion||current.data[nextKey]!==cursor)return current;
       const existing=new Set(current.data[listKey].map(r=>r.id));
-      return {id:current.id,data:{...current.data,[listKey]:[...current.data[listKey],...page.reviews.filter(r=>!existing.has(r.id))],[nextKey]:page.next}};
+      return {...current,data:{...current.data,[listKey]:[...current.data[listKey],...page.reviews.filter(r=>!existing.has(r.id))],[nextKey]:page.next}};
     });
   }
   async function openAlternate(r:AlternatePractice){
@@ -197,6 +224,16 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
     try{await open(path+'/reviews/'+r.review_id+(r.action==='resume'?'/resume':''));}
     catch(error){setProgressVersion(v=>v+1);throw error;}
   }
+  async function openToday(action:TodayAction){
+    if(action.kind==='choose_course'){setActiveTab('textbooks');return;}
+    try{
+      if(action.kind==='review')await openRecommended(action.review);
+      else await open(path+'/classrooms/'+action.room.session_id+'/resume?unfinished=true');
+    }catch{
+      setProgressVersion(v=>v+1);
+      setStatus('这项学习可能已在其他设备完成或失效。已重新查询，请选择更新后的下一步。');
+    }
+  }
   const reviewRows=(rows:Review[])=><ul className="sfb-review-list">{rows.map(r=><li key={r.id}><div>
     <strong>{r.course_id} · V{r.version}</strong>
     <div>计划第 {r.delay_days} 天复习 · {r.status==='completed'?'已完成':r.status==='ended_unverified'?'已结束 · 未验证':r.status==='started'?'已开始':r.due?'现在可复习':'待复习'}</div>
@@ -208,8 +245,8 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
     {!!r.workbook_audio_played&&<p>原音播放结束：{r.workbook_audio_played} 道（观察记录，不代表听懂）。</p>}
     {r.status==='started'&&r.started_at&&<div><small>实际开始 {new Date(r.started_at).toLocaleString()}</small></div>}
     </div>
-    {r.status==='started'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id+'/resume'))}>继续复习</button>}
-    {r.due&&r.status==='pending'&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id))}>开始复习</button>}
+    {r.status==='started'&&<button className="secondary" disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id+'/resume'))}>继续复习</button>}
+    {r.due&&r.status==='pending'&&<button className="secondary" disabled={busy} onClick={()=>void run(()=>open(path+'/reviews/'+r.id))}>开始复习</button>}
   </li>)}</ul>;
   return <main className="sfb-family">
     <header className="sfb-family-head"><div><span>STUDY FOR BABY</span><h1>家长管理端</h1><p>查看学习记录，安排下一次练习。</p></div>
@@ -224,7 +261,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
       </form></section>:<>
       <div className="sfb-library-tabs" role="group" aria-label="家长工作区">
         {(Object.keys(familyTabs) as FamilyTab[]).map(tab=><button type="button" className="secondary" key={tab}
-          aria-pressed={tab===activeTab} disabled={roomOpening} onClick={()=>setActiveTab(tab)}>{familyTabs[tab]}</button>)}
+          aria-pressed={tab===activeTab} disabled={roomOpening} onClick={()=>{if(tab==='learning'&&tab!==activeTab)setProgressVersion(v=>v+1);setActiveTab(tab);}}>{familyTabs[tab]}</button>)}
       </div>
       <div hidden={activeTab!=='textbooks'}><TextbookShelf learners={learners} learnerId={selected}
         onLearner={id=>{if(!opening.current)setSelected(id);}} onCreateLearner={()=>{setActiveTab('learning');setAdding(true);}}
@@ -237,7 +274,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
       <aside className="sfb-panel"><h2>学习档案</h2>
         {learners.length===0&&<p>还没有档案。用昵称创建即可。</p>}
         <div className="sfb-profile-list">{learners.map(l=><button key={l.id} type="button" className="secondary" aria-pressed={l.id===selected} disabled={busy||roomOpening}
-          onClick={()=>{setSelected(l.id);setProgress(null);setPracticeRecovery(null);setStatus('');}}>{l.label}</button>)}</div>
+          onClick={()=>{if(l.id===selected){setProgressVersion(v=>v+1);setStatus('');return;}setSelected(l.id);setProgress(null);setPracticeRecovery(null);setStatus('');}}>{l.label}</button>)}</div>
         <button className="secondary" disabled={busy} onClick={()=>setAdding(v=>!v)}>{adding?'取消添加':'添加学习档案'}</button>
         {adding&&<form className="sfb-form" onSubmit={e=>{e.preventDefault();void run(async()=>{
           const created=await familyRequest<Learner>('family/learners','POST',{label:name,consent});setName('');setConsent(false);setAdding(false);
@@ -250,24 +287,16 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
       </aside>
       <div className="sfb-workspace">
         {!learner?<section className="sfb-panel"><h2>开始第一节课</h2><p>先添加或选择学习档案，再把课堂记录归入该档案。</p></section>:<>
-          <section className="sfb-panel"><div className="sfb-section-head"><div><span className="sfb-kicker">当前学习档案 · {learner.label}</span><h2>学习与复习</h2><p>未验证不等于答错；单次表现不能判定掌握。</p></div>
+          <section className="sfb-panel sfb-today-panel"><div className="sfb-section-head"><div><span className="sfb-kicker">当前学习档案 · {learner.label}</span><h2>今天学什么</h2><p>先做一件事，Momo 会根据学习记录安排下一步。</p></div>
             <button className="secondary" disabled={busy||progressLoading} onClick={()=>{setStatus('');setProgressVersion(v=>v+1);}}>查看学习记录</button></div>
             {!data?<p role="status">{progressLoading?'正在加载学习记录…':'点击查看学习记录重试。'}</p>:<>
-              {data.next_review&&<section className="sfb-result" aria-label="Momo 推荐的下一步">
-                <strong>下一步：{data.next_review.title} · V{data.next_review.version}</strong>
-                <p>{data.next_review.reason==='unfinished'?'先继续未完成的复习。':
-                    data.next_review.reason==='recent_missed'?'根据最近可计分回答，优先复习仍有答错记录的活动。':
-                    data.next_review.reason==='long_overdue'?'这次复习逾期较久，优先补做。':
-                    data.next_review.reason==='varied_recent'?'最近 24 小时已完成另一课程的复习，先换一个到期课程。':
-                    data.next_review.reason==='not_due'?'下次计划复习 '+new Date(data.next_review.due_at).toLocaleString():
-                    '按计划进行下一次复习。'}</p>
-                {!!data.next_review.competency_terms?.length&&<p>关联能力点：{data.next_review.competency_terms.join('、')}</p>}
-                {data.next_review.action!=='wait'&&<button disabled={busy||progressLoading}
-                  onClick={()=>void run(()=>openRecommended(data.next_review!))}>{data.next_review.action==='resume'?'继续推荐复习':'开始推荐复习'}</button>}
-              </section>}
+              <TodayCard action={data.next_action} disabled={busy||progressLoading||roomOpening}
+                onOpen={action=>void run(()=>openToday(action))}/>
+              <h3 className="sfb-learning-detail">学习记录与复习计划</h3>
+              <p>未验证不等于答错；单次表现不能判定掌握。</p>
               {!!data.review_plan&&data.review_plan.length>1&&<section className="sfb-review-plan" aria-label="本次复习路线">
                 <h3>本次复习路线</h3>
-                <p>最多推荐 3 个不同的到期课程。先做一个，返回后按最新证据重新排列，原复习日期不变。</p>
+                <p>最多推荐 3 个不同的到期复习课程。完成当前学习后，再按这里的顺序复习；返回后按最新证据重新排列。</p>
                 <ol>{data.review_plan.map((r,index)=><li key={r.review_id}>
                   <div><strong>{r.title} · V{r.version}</strong>
                     <small>计划第 {r.delay_days} 天 · {r.reason==='long_overdue'?'逾期较久':r.focus_count?'最近有 '+r.focus_count+' 道需复习的活动':'到期复习'}</small>
@@ -278,14 +307,14 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
               {recoveredRoom&&<section className="sfb-result" aria-label="拓展练习恢复">
                 <strong>找到可以继续的同版本课堂：{recoveredRoom.title} · V{recoveredRoom.version}</strong>
                 <p>无需重新创建课堂。继续之前的进度。</p>
-                <button disabled={busy||progressLoading} onClick={()=>void run(()=>open(path+'/classrooms/'+recoveredRoom.session_id+'/resume'))}>继续刚才的拓展练习</button>
+                <button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>open(path+'/classrooms/'+recoveredRoom.session_id+'/resume'))}>继续刚才的拓展练习</button>
               </section>}
               {!!data.alternate_practice?.length&&<section aria-label="同能力点拓展练习">
                 <h3>同能力点拓展练习</h3>
                 <p>根据已完成的答题记录，挑选教师已发布、使用其他答案图片的课程。正常跟着 Momo 学习，不替代到期复习，也不是独立掌握测验。</p>
                 {data.alternate_practice.map(r=><article key={r.course_id} className="sfb-result">
                   <strong>{r.title} · V{r.version}</strong><p>练习能力点：{r.term}</p>
-                  <button disabled={busy||progressLoading} onClick={()=>void run(()=>openAlternate(r))}>开始拓展练习</button>
+                  <button className="secondary" disabled={busy||progressLoading} onClick={()=>void run(()=>openAlternate(r))}>开始拓展练习</button>
                 </article>)}
               </section>}
               <h3>复习任务</h3><p>计划天数不是实际间隔。可以在同一天补做多次复习，但不代表在不同日期独立记住。</p>{!data.reviews.length&&<p>{data.completed_reviews.length?'当前没有待复习任务。':'完成课程且有可计分的回答后，会生成计划第 1 天和第 7 天的复习任务。未验证不计为完成。'}</p>}
@@ -301,17 +330,17 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
             <div className="sfb-actions"><label>选择课程<select value={course} onChange={e=>setCourse(e.target.value)}>
               {!courses.length&&<option value="">暂无可用课程</option>}
               {courses.map(c=><option key={c.course_id} value={c.course_id}>{c.title} · V{c.version}</option>)}
-            </select></label><button disabled={busy||!course} onClick={()=>void run(()=>open(path+'/classrooms',{course_id:course}))}>开始关联课堂</button></div>
+            </select></label><button className="secondary" disabled={busy||!course} onClick={()=>void run(()=>open(path+'/classrooms',{course_id:course}))}>开始关联课堂</button></div>
           </section>
           <section className="sfb-panel"><h2>最近课堂</h2><p>最近 20 次，每次课堂独立记录，复习与不同版本不合并。</p>
             {recent?.id!==selected||recent.refresh!==progressVersion?<p>最近课堂尚未加载。可点击“查看学习记录”重新加载。</p>:recent.rooms.length?recent.rooms.map(r=><article className="sfb-result" key={r.session_id}>
-              <strong>{r.title} · V{r.version}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':r.result==='physical_correct'?'已结束 · 镜头观察（未计分）':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
+              <strong>{r.title} · V{r.version}{r.is_review?' · 复习':''}</strong><p>{r.phase==='done'?((r.workbook_unverified??0)>0?'已结束 · 原练习册含未验证':(r.workbook_attempted??0)>0?'已结束 · 原练习册尝试未评分':r.scored_completion?'已完成':r.result==='physical_correct'?'已结束 · 镜头观察（未计分）':'已结束 · 未验证'):r.resumable?'可以继续':'已过期'}</p>
               {r.started_at&&<small>{new Date(r.started_at).toLocaleString()}</small>}
               {r.unit_progress&&<UnitProgressCard unit={r.unit_progress}/>}
               {!r.unit_progress&&!!((r.workbook_attempted??0)+(r.workbook_unverified??0))&&<p>原练习册：{r.workbook_attempted??0} 道已尝试（未评分），{r.workbook_unverified??0} 道未验证。</p>}
               {!r.unit_progress&&(!!r.pupil_audio_played||!!r.pupil_audio_unverified)&&<p>学生用书原音：播放结束 {r.pupil_audio_played||0} 次，跳过 {r.pupil_audio_unverified||0} 次（非听懂或掌握证据）。</p>}
     {!r.unit_progress&&!!r.workbook_audio_played&&<p>原音播放结束：{r.workbook_audio_played} 道（观察记录，不代表听懂）。</p>}
-              {r.resumable&&<button disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
+              {r.resumable&&<button className="secondary" disabled={busy} onClick={()=>void run(()=>open(path+'/classrooms/'+r.session_id+'/resume'))}>{r.phase==='done'?'查看课堂':'继续学习'}</button>}
             </article>):<p>还没有课堂记录。</p>}
           </section>
           {data&&<section className="sfb-panel">

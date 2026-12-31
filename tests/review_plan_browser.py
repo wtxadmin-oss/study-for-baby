@@ -115,15 +115,77 @@ try:
         other=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic other learner","consent":True}).json()["id"]
         page.reload();click(page,"Synthetic other learner")
         expect(route).to_have_count(0)
-        expect(next_card).to_have_count(0)
+        expect(next_card.get_by_role("button",name="选择教材或新课程")).to_be_visible()
         click(page,"Synthetic adaptive")
         expect(route.locator("li").nth(0)).to_contain_text("Shape practice")
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
         with database.transaction() as db:
             assert db.execute("SELECT count(*) AS n FROM classroom_events WHERE session_id=%s",(sid,)).fetchone()["n"]==1
             assert str(db.execute("SELECT retake_session_id FROM learner_reviews WHERE id=%s",(primary["review_id"],)).fetchone()["retake_session_id"])==sid
+        # Today's card selects a real ordinary room ahead of another due review;
+        # stale views never turn a completed room into a duplicate new one.
+        ordinary=ctx.request.post(path+"/classrooms",data={"course_id":"qa-plan-c"}).json()
+        ordinary_sid=ordinary["session_id"]
+        page.reload();click(page,"Synthetic adaptive")
+        today=page.get_by_role("region",name="Momo 推荐的下一步")
+        expect(today.get_by_role("button",name="继续上次课堂")).to_be_enabled()
+        expect(today.get_by_text("Shape practice",exact=False)).to_be_visible()
+        assert today.get_by_role("button").count()==1
+        assert today.get_by_role("button").bounding_box()["y"]<844
+        page.screenshot(path=os.path.join(os.environ["TEMP"],"sfb-today-390.png"))
+        page.set_viewport_size({"width":320,"height":844})
+        expect(today.get_by_role("button",name="继续上次课堂")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        assert today.get_by_role("button").bounding_box()["y"]+today.get_by_role("button").bounding_box()["height"]<=844
+        page.screenshot(path=os.path.join(os.environ["TEMP"],"sfb-today-320.png"))
+        page.set_viewport_size({"width":390,"height":844})
+        # Hold a real response from the old learner, switch while it is
+        # pending, and release it only after the new learner's read succeeds.
+        held=[]
+        def hold(route):
+            held.append((route,route.fetch()))
+        pattern="**/api/family/learners/"+learner+"/progress"
+        page.route(pattern,hold)
+        click(page,"查看学习记录")
+        expect(today).to_have_count(0)
+        # Wait for the intercepted real response, not merely React's
+        # synchronous clearing of the previous recommendation.
+        for _ in range(60):
+            if held:break
+            page.wait_for_timeout(50)
+        assert len(held)==1
+        click(page,"Synthetic other learner")
+        expect(today.get_by_role("button",name="选择教材或新课程")).to_be_visible()
+        held[0][0].fulfill(response=held[0][1])
+        expect(today.get_by_role("button",name="选择教材或新课程")).to_be_visible()
+        page.unroute(pattern,hold)
+        today.get_by_role("button",name="选择教材或新课程").click()
+        expect(page.get_by_role("button",name="我的教材",exact=True)).to_have_attribute("aria-pressed","true")
+        click(page,"学习记录")
+        expect(today.get_by_role("button",name="选择教材或新课程")).to_be_visible()
+        click(page,"Synthetic adaptive")
+        expect(today.get_by_role("button",name="继续上次课堂")).to_be_enabled()
+        # The second context finishes it after the first context read.
+        second=browser.new_context(viewport={"width":390,"height":844},is_mobile=True)
+        assert second.request.post(origin+"/api/family/login",data={"key":key}).ok
+        assert second.request.post(path+"/classrooms/"+ordinary_sid+"/resume").ok
+        answer=second.request.post(origin+"/api/classrooms/"+ordinary_sid+"/events",data={
+            "event_id":str(uuid4()),"activity_id":"w-check","kind":"picture","choice":"blue"})
+        assert answer.ok and answer.json()["phase"]=="done"
+        today.get_by_role("button",name="继续上次课堂").click()
+        expect(page.get_by_text("这项学习可能已在其他设备完成或失效。",exact=False)).to_be_visible()
+        expect(today.get_by_role("button",name="开始推荐复习")).to_be_enabled()
+        with database.transaction() as db:
+            assert db.execute("SELECT count(*) AS n FROM classrooms WHERE learner_id=%s",(learner,)).fetchone()["n"]==5
+        ordinary2=ctx.request.post(path+"/classrooms",data={"course_id":"qa-plan-b"}).json()
+        click(page,"查看学习记录")
+        expect(today.get_by_role("button",name="继续上次课堂")).to_be_enabled()
+        today.get_by_role("button",name="继续上次课堂").click()
+        expect(page.get_by_role("heading",name="Color practice B",exact=True)).to_be_visible()
+        assert page.evaluate("sessionStorage.getItem('study-for-baby-s04')")==ordinary2["session_id"]
+        second.close()
         browser.close()
-        print("PASS 390px distinct course route, competency priority, resume exact retake, actual-score variation, learner isolation, no duplicated events")
+        print("PASS 390px one today action, delayed learner/refresh isolation, exact ordinary resume and stale completion, distinct review course route, no duplicated events")
 finally:
     if server is not None:
         server.should_exit=True

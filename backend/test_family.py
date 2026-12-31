@@ -332,3 +332,68 @@ def test_overdue_review_slots_are_not_actual_attempt_days(database):
                            key=lambda row:row["delay_days"])
     assert b.get(path+"/progress").status_code==404
     assert b.get(root+other+"/reviews",params={"completed":True}).json()["reviews"]==[]
+
+
+def test_today_action_uses_owned_unfinished_rooms_before_due_reviews(database):
+    client,learner=guardian_learner(database)
+    outsider,other=guardian_learner(database)
+    root="/api/family/learners/"
+    path=root+learner
+    sibling=client.post(root,json={"label":"Synthetic sibling","consent":True}).json()["id"]
+    def today():
+        return client.get(path+"/progress").json()["next_action"]
+    assert today()=={"kind":"choose_course","planned_review":None}
+    original=finish_original(client,path)
+    progress=client.get(path+"/progress").json()
+    assert progress["next_action"]["kind"]=="choose_course"
+    assert progress["next_action"]["planned_review"]["action"]=="wait"
+    review=progress["reviews"][0]["id"]
+    base=path+"/reviews/"+review
+    with database.transaction() as db:
+        db.execute("UPDATE learner_reviews SET due_at=now()-interval '1 hour' WHERE id=%s",(review,))
+    assert today()["review"]["review_id"]==review
+    regular=client.post(path+"/classrooms",json={"course_id":"my-toys"}).json()
+    sid=regular["session_id"]
+    # A long history must not hide the unfinished original.
+    with database.transaction() as db:
+        for _ in range(21):
+            db.execute("""INSERT INTO classrooms(session_id,course_id,version,learner_id,phase,
+                started_at,expires_at,browser_token_hash)
+                SELECT gen_random_uuid(),course_id,version,learner_id,'done',
+                now()+interval '1 second',now()+interval '1 day',browser_token_hash
+                FROM classrooms WHERE session_id=%s""",(sid,))
+    assert sid not in [r["session_id"] for r in client.get(path+"/classrooms").json()["rooms"]]
+    a=today()
+    assert a["kind"]=="resume_classroom" and a["room"]["session_id"]==sid
+    assert a["room"]["version"]==regular["course"]["version"]
+    resume=path+"/classrooms/"+sid+"/resume?unfinished=true"
+    assert outsider.get(path+"/progress").status_code==404
+    assert outsider.post(resume).status_code==404
+    assert client.post(root+sibling+"/classrooms/"+sid+"/resume?unfinished=true").status_code==409
+    assert client.get(root+sibling+"/progress").json()["next_action"]["kind"]=="choose_course"
+    assert outsider.get(root+other+"/progress").json()["next_action"]["kind"]=="choose_course"
+    assert client.post(resume).json()==regular
+    assert client.post(resume).json()==regular
+    with database.transaction() as db:
+        db.execute("UPDATE classrooms SET expires_at=now()-interval '1 hour' WHERE session_id=%s",(sid,))
+    assert today()["review"]["review_id"]==review
+    assert client.post(resume).status_code==409
+    with database.transaction() as db:
+        db.execute("UPDATE classrooms SET expires_at=now()+interval '1 hour' WHERE session_id=%s",(sid,))
+    retake=client.post(base).json()
+    assert today()["review"]["action"]=="resume"
+    with database.transaction() as db:
+        db.execute("UPDATE classrooms SET expires_at=now()-interval '1 hour' WHERE session_id=%s",(retake["session_id"],))
+    assert today()["review"]["review_id"]==review
+    assert client.post(path+"/classrooms/"+retake["session_id"]+"/resume?unfinished=true").status_code==409
+    assert client.post(base+"/resume").json()==retake
+    assert event(client,retake["session_id"],"camera_unavailable").json()["phase"]=="picture"
+    assert event(client,retake["session_id"],"picture",choice="ball").json()["phase"]=="done"
+    assert today()["room"]["session_id"]==sid
+    assert event(client,sid,"camera_unavailable").json()["phase"]=="picture"
+    assert event(client,sid,"picture",choice="ball").json()["phase"]=="done"
+    assert client.post(resume).status_code==409
+    assert client.post(path+"/classrooms/"+sid+"/resume").status_code==200
+    assert today()["kind"]=="choose_course"
+    with database.transaction() as db:
+        assert db.execute("SELECT count(*) AS n FROM classrooms WHERE learner_id=%s",(learner,)).fetchone()["n"]==24

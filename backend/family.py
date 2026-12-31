@@ -137,8 +137,8 @@ def install_family(app, database, require_editor, pilot):
         response.delete_cookie(COOKIE,path="/api/family",secure=pilot,httponly=True,samesite="strict")
         return {"authenticated":False}
 
-    def owned(db, family_id, learner_id):
-        row=db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent,private_speech_consent FROM learners WHERE family_id=%s AND id=%s FOR KEY SHARE",
+    def owned(db, family_id, learner_id, *, lock=True):
+        row=db.execute("SELECT id,label,consent_at,media_consent,local_speech_consent,private_speech_consent FROM learners WHERE family_id=%s AND id=%s"+(" FOR KEY SHARE" if lock else ""),
                        (family_id,learner_id)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
@@ -244,20 +244,27 @@ def install_family(app, database, require_editor, pilot):
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='pupil_audio_unavailable') AS pupil_audio_unverified,
                 (SELECT count(*) FROM classroom_events e WHERE e.session_id=c.session_id AND e.result='workbook_unavailable') AS workbook_unverified,
                 coalesce(v.definition->>'title',v.course_id) AS title,c.started_at,
-                c.expires_at>now() AS resumable FROM classrooms c JOIN course_versions v USING(course_id,version)
+                c.expires_at>now() AS resumable,
+                EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id) AS is_review
+                FROM classrooms c JOIN course_versions v USING(course_id,version)
                 WHERE c.learner_id=%s ORDER BY c.started_at DESC,c.session_id DESC LIMIT 20""",(learner_id,)).fetchall()
             attach_unit_progress(db,fid,learner_id,rooms)
             return {"rooms":rooms}
 
     @router.post("/learners/{learner_id}/classrooms/{sid}/resume")
-    def resume_room(learner_id:UUID,sid:UUID,response:Response,fid:UUID=Depends(guardian)):
+    def resume_room(learner_id:UUID,sid:UUID,response:Response,unfinished:bool=False,
+                    fid:UUID=Depends(guardian)):
         from main import classroom_path,cookie_name
         token=secrets.token_urlsafe(32)
         with database.transaction() as db:
             owned(db,fid,learner_id)
-            row=db.execute("""UPDATE classrooms SET browser_token_hash=%s WHERE session_id=%s
-                AND learner_id=%s AND expires_at>now() RETURNING session_id""",(digest(token),sid,learner_id)).fetchone()
+            row=db.execute("""UPDATE classrooms c SET browser_token_hash=%s WHERE session_id=%s
+                AND learner_id=%s AND expires_at>now() AND (NOT %s OR (phase<>'done' AND
+                NOT EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)))
+                RETURNING session_id""",(digest(token),sid,learner_id,unfinished)).fetchone()
             if not row:
+                if unfinished:
+                    raise HTTPException(409,"Unfinished ordinary classroom no longer available.")
                 raise HTTPException(404,"Classroom missing or expired.")
             room=database._snapshot(db,sid,token)
         response.set_cookie(cookie_name(sid),token,path=classroom_path(sid),max_age=86400,
@@ -378,11 +385,33 @@ def install_family(app, database, require_editor, pilot):
             ensure_reviews(db,learner_id)
             return review_page(db,learner_id,completed,after)
 
+    def today_action(db,learner_id,next_review):
+        # The history list is limited to 20, but an older uncompleted course
+        # remains resumable. Never treat a retake as an ordinary new lesson.
+        if next_review and next_review["action"]=="resume":
+            return {"kind":"review","review":next_review}
+        room=db.execute("""SELECT c.session_id,c.course_id,c.version,
+                coalesce(v.definition->>'title',v.course_id) AS title
+                FROM classrooms c JOIN course_versions v USING(course_id,version)
+                WHERE c.learner_id=%s AND c.phase<>'done' AND c.expires_at>now()
+                AND NOT EXISTS(SELECT 1 FROM learner_reviews r WHERE r.retake_session_id=c.session_id)
+                ORDER BY c.started_at DESC,c.session_id DESC LIMIT 1""",(learner_id,)).fetchone()
+        if room:
+            return {"kind":"resume_classroom","room":room}
+        if next_review and next_review["action"]=="start":
+            return {"kind":"review","review":next_review}
+        return {"kind":"choose_course","planned_review":next_review}
+
     @router.get("/learners/{learner_id}/progress")
     def progress(learner_id:UUID,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
             owned(db,fid,learner_id)
             ensure_reviews(db,learner_id)
+        # Plan creation is idempotent; the recommendations and evidence below
+        # must reflect one read snapshot, without concurrent INSERT conflicts.
+        with database.transaction() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            owned(db,fid,learner_id,lock=False)
             results=db.execute("""SELECT c.course_id,c.version,e.stage,e.result,
                 r.delay_days AS review_days,count(*) AS count FROM classroom_events e
                 JOIN classrooms c USING(session_id) LEFT JOIN learner_reviews r ON r.retake_session_id=c.session_id
@@ -403,6 +432,7 @@ def install_family(app, database, require_editor, pilot):
                     "completed_reviews":history["reviews"],"completed_reviews_next":history["next"],
                     "competencies":competency_memory(memory),"actual_review_intervals":same_item_review_intervals(db,learner_id),
                     "next_review":next_review,"review_plan":review_plan,
+                    "next_action":today_action(db,learner_id,next_review),
                     "alternate_practice":alternatives(db,learner_id)}
 
     @router.delete("/learners/{learner_id}")

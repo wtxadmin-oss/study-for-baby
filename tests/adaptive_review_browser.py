@@ -83,7 +83,7 @@ try:
         page.goto(origin+"/?mode=family&tab=learning")
         card=page.get_by_role("region",name="Momo 推荐的下一步")
         expect(card.get_by_text("下次计划复习",exact=False)).to_be_visible()
-        expect(card.get_by_role("button")).to_have_count(0)
+        expect(card.get_by_role("button",name="选择教材或新课程")).to_be_visible()
         with database.transaction() as db:
             db.execute("UPDATE learner_reviews SET due_at=now()-interval '2 hours' WHERE session_id=%s AND delay_days=1",(good,))
             db.execute("UPDATE learner_reviews SET due_at=now()-interval '1 hour' WHERE session_id=%s AND delay_days=1",(missed,))
@@ -197,7 +197,7 @@ try:
         assert len(committed)==1
         assert len([r for r in ctx.request.get(child_path+"/classrooms").json()["rooms"] if r["course_id"]==alt_slug])==1
         recovery.get_by_role("button",name="继续刚才的拓展练习").click()
-        expect(page.get_by_role("heading",name="Red Shapes Practice")).to_be_visible()
+        expect(page.get_by_role("heading",name="Red Shapes Practice",exact=True)).to_be_visible()
         sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
         assert sid==committed[0]
         page.unroute(alt_url)
@@ -205,7 +205,7 @@ try:
         assert selected["course"]["course_id"]==alt_slug
         assert "review_guidance" not in selected and "correct_option_id" not in selected["activity"]
         page.reload()
-        expect(page.get_by_role("heading",name="Red Shapes Practice")).to_be_visible()
+        expect(page.get_by_role("heading",name="Red Shapes Practice",exact=True)).to_be_visible()
         click(page,"选择红色方形")
         expect(page.get_by_role("button",name="再玩一次")).to_be_visible()
         page.goto(origin+"/?mode=family&tab=learning")
