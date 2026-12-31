@@ -27,7 +27,9 @@ PINNED={
     "lite2-float32":("lite2-float32.tflite","ad2abbf2b4e10585e15176fd7b5ef03c28dda959ae26fc142549fdd1814db91d"),
     "ssd-mobilenet-v2-float32":("ssd-mobilenet-v2-float32.tflite","b8ccb1a25d45455ba52e85f26531948e1cb75efeb94c7c3d456d54fd4d6fbdd2"),
 }
-TARGETS=("ball","book","cup","bottle","teddy-bear")
+LEGACY_TARGETS=("ball","book","cup","bottle","teddy-bear")
+UNIT_ONLY_TARGETS=("apple",)
+TARGETS=LEGACY_TARGETS+UNIT_ONLY_TARGETS
 ROI_SCALES=(1,.8,.6) if os.getenv("SFB_VISION_ROI")=="1" else (1,)
 
 def checked(path,expected):
@@ -81,8 +83,12 @@ for row in MANIFEST:
     cases.append(dict(id=row["id"],target=row["target"],mode="full",expected="target"))
     cases.append(dict(id=row["id"],target=row["target"],mode="dim",expected="target"))
     cases.append(dict(id=row["id"],target=row["target"],mode="edge",expected="no-target-hold"))
-    other=TARGETS[(TARGETS.index(row["target"])+1)%len(TARGETS)]
+    # Preserve the historic five-class mismatch sequence exactly.
+    other=LEGACY_TARGETS[(LEGACY_TARGETS.index(row["target"])+1)%len(LEGACY_TARGETS)] if row["target"] in LEGACY_TARGETS else "ball"
     cases.append(dict(id=row["id"],target=other,mode="full",expected="no-target-hold"))
+    if row["target"] in LEGACY_TARGETS:
+        for extra in UNIT_ONLY_TARGETS:
+            cases.append(dict(id=row["id"],target=extra,mode="full",expected="no-target-hold"))
 # Deliberately exercise an image displayed in a simulated screen. This is NOT
 # a camera looking at a physical print or a real held 3D object.
 for target in TARGETS:
@@ -148,9 +154,9 @@ async (name)=>{
             });
           }
           const end=performance.now();
-          const actual=rules.observeVisionFrame(detections,test.target,true,video.videoWidth,video.videoHeight);
+          const actual=rules.observeVisionFrame(detections,test.target,rules.isVisionTarget(test.target),video.videoWidth,video.videoHeight);
           const timing=rules.visionTiming(now,performance.now(),deadline);
-          const score=Math.max(0,...detections.flatMap(d=>d.categories).filter(x=>x.categoryName===rules.visionTargets[test.target].category).map(x=>x.score));
+          const score=Math.max(0,...detections.flatMap(d=>d.categories).filter(x=>x.categoryName===rules.unitVisionTargets[test.target].category).map(x=>x.score));
           const processed=timing.kind==='fresh';
           if(!processed)hold=null;
           else{

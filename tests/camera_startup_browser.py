@@ -356,9 +356,15 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
             button.click();return {age,remaining:deadline-performance.now()};
         }''')
         assert 0<=timing["age"]<550 and timing["remaining"]<=0,timing
-        assert events==[],events
-        advance_to_event(page,1000)
+        # The independent deadline may already have submitted timeout as
+        # soon as the virtual monotonic clock crossed it. Do not require
+        # that incidental scheduling order, only that it never confirms
+        # the expired alternative or creates a second event.
+        assert all(e["kind"]=="timeout" for e in events) and len(events)<=1,events
+        if not events:advance_to_event(page,1000)
         assert len(events)==1 and events[0]["kind"]=="timeout",events
+        page.clock.run_for(1000)
+        assert len(events)==1,events
         released(page);ctx.close()
         browser.close()
     print("PASS camera startup, framing, fresh/stale alternatives, frozen decoder, 400ms acceptance, 600ms stale, late deadline, expired confirmation, canceled and stalled frame capture, no duplicate events")

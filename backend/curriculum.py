@@ -1,6 +1,6 @@
 """Course snapshot validation and public projection. Legacy versions are projected, never rewritten."""
 import re
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -70,6 +70,10 @@ class Activity(BaseModel):
 WorkflowID = Annotated[str, StringConstraints(pattern=r"^w-[a-z0-9][a-z0-9-]{0,37}$")]
 # Slugs map only to labels known to the pinned local COCO detector.
 VisionTarget = Literal["ball", "book", "cup", "bottle", "teddy-bear"]
+# Extend only reviewed original-page practice, not general Studio vision or
+# its legacy alternative-object allowlist.
+UnitObjectTarget = VisionTarget | Literal["apple"]
+GENERAL_VISION_TARGETS = frozenset(get_args(VisionTarget))
 UNIT_OBJECT_PREFIX = "w-unit-object-"
 
 
@@ -102,7 +106,7 @@ class WorkflowStep(Activity):
     media_sha: str | None = Field(default=None,pattern=r"^[a-f0-9]{64}$")
     review_source_step: WorkflowID | None = None
     teacher_note: Label | None = None
-    target: VisionTarget | None = None
+    target: UnitObjectTarget | None = None
     competency_id: UUID | None = None
     teacher_action: Literal["wave", "show", "listen", "celebrate"] | None = None
     on_correct: WorkflowID | Literal["done"] | None = None
@@ -117,6 +121,8 @@ class WorkflowStep(Activity):
     def enforce_kind(self):
         if (self.kind == "vision") != (self.target is not None):
             raise ValueError("Only vision steps require a supported camera target.")
+        if self.target is not None and self.target not in GENERAL_VISION_TARGETS and not self.id.startswith(UNIT_OBJECT_PREFIX):
+            raise ValueError("Extended camera targets belong only to reviewed original-unit object practice.")
         if self.id.endswith("-choice") or (self.kind == "listening" and len(self.id) > 33):
             raise ValueError("The -choice suffix is reserved; listening IDs have a 33 character maximum.")
         if self.kind=="reading":

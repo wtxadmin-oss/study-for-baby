@@ -1,4 +1,4 @@
-import type {ReaderVocabulary,WorkbookRegion,VisionTarget} from './api';
+import type {ReaderVocabulary,WorkbookRegion,UnitObjectTarget} from './api';
 import type {ReadingCheck,ReadingCheckDraft} from './reader-checks';
 
 export type AudioRequirement={track_label:string;media_id:string|null};
@@ -20,8 +20,8 @@ export type UnitVoiceRef={id:string;digest:string};
 export type UnitVoiceRevision=UnitVoiceRef&{source_sha256:string;start_ms:number;end_ms:number;track:number;cues:UnitCaptionCue[]};
 export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[];captions?:UnitCaptionSelection;transcript?:UnitVoiceRef};
 export type VocabularyNote=ReaderVocabulary&{page:number};
-export type UnitObject={page:number;target:VisionTarget};
-export const unitObjectWords:Record<VisionTarget,string>={ball:'ball',book:'book',cup:'cup',bottle:'bottle','teddy-bear':'teddy bear'};
+export type UnitObject={page:number;target:UnitObjectTarget};
+export {unitObjectWords} from './vision-targets.ts';
 export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_exercises?:(Omit<SavedExercise,"audio">&{audio?:AudioRequirement|null})[];pupil_audio:(AudioRequirement&{page:number})[];unit_media?:UnitMedia[];reader_vocabulary?:VocabularyNote[];unit_objects?:UnitObject[]};
 export type DraftReceipt={manifest_id:string;manifest_digest:string;revision:number;draft:PairedDraft|null;updated_at:string|null};
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {classifyVisionFrame, holdVisionFrame, observeVisionFrame, stableVisionHold, visionTiming, isVisionTarget, visionTargets} from '../src/vision-targets.ts';
+import {classifyVisionFrame, holdVisionFrame, observeVisionFrame, stableVisionHold, visionTiming, isVisionTarget, visionTargets, isUnitObjectTarget, unitVisionTargets, matchingUnitObjectWords} from '../src/vision-targets.ts';
 const cat=(categoryName, score)=>({categoryName,score});
 
 test('approved label mapping never substitutes category names or invented targets',()=>{
@@ -70,4 +70,25 @@ test('Schedule by start-to-start budget; stale/deadline results never qualify',(
   assert.deepEqual(visionTiming(0,700,12000),{kind:'stale',delayMs:40});
   assert.deepEqual(visionTiming(11900,12000,12000),{kind:'deadline'});
   assert.deepEqual(visionTiming(11900,12050,12000),{kind:'deadline'});
+});
+
+test('apple is only a reviewed original-unit target, never a legacy alternative',()=>{
+  assert.equal(isVisionTarget('apple'),false);
+  assert.equal(isUnitObjectTarget('apple'),true);
+  for(const target of ['banana','orange','bowl','constructor','pineapple'])assert.equal(isUnitObjectTarget(target),false);
+  assert.deepEqual(Object.keys(visionTargets),['ball','book','cup','bottle','teddy-bear']);
+  assert.equal(unitVisionTargets.apple.category,'apple');
+  assert.equal(classifyVisionFrame([cat('apple',.94)],'ball',true).choice,null);
+  assert.equal(classifyVisionFrame([cat('apple',.94),cat('book',.93)],'ball',true).choice,'other');
+  assert.equal(observe([detection('apple'),detection('book')],'ball').choice,'other');
+  assert.equal(classifyVisionFrame([cat('book',.96)],'apple',true).choice,null);
+  assert.equal(classifyVisionFrame([cat('apple',.64)],'apple',false).weak,.64);
+  assert.equal(observeVisionFrame([detection('apple')],'apple',false,640,480).choice,'apple');
+  assert.equal(observeVisionFrame([detection('apple'),detection('apple')],'apple',false,640,480).reason,'one');
+  assert.equal(observeVisionFrame([detection('apple',.99,{originX:4,originY:3,width:100,height:100})],'apple',false,640,480).reason,'move');
+});
+test('the source picker requires exact whole supported original words',()=>{
+  assert.deepEqual(matchingUnitObjectWords('A CUP and an APPLE. A teddy  bear.'),['cup','teddy-bear','apple']);
+  assert.deepEqual(matchingUnitObjectWords('Pineapple, apples, apple_juice, 苹果apple, apple汁, banana, bowl, orange'),[]);
+  assert.deepEqual(matchingUnitObjectWords('an apple, a football'),['apple']);
 });

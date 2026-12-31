@@ -74,7 +74,8 @@ test('optional unit object practice preserves source-page order and rejects unsu
   function packet(values){return pairedDraftPayload('Learn',[check],[exercise],{},[],[],values);}
   assert.deepEqual(packet(objects).unit_objects,objects);
   assert.equal(prepComplete(prepIssues(packet(objects),[exercise],pupil,workbook)),true);
-  for(const invalid of [[{page:2,target:'cup'}],[{page:3,target:'chair'}],[{page:3,target:'cup'},{page:3,target:'book'}],
+  assert.equal(prepComplete(prepIssues(packet([{page:3,target:'apple'}]),[exercise],pupil,workbook)),true);
+  for(const invalid of [[{page:2,target:'cup'}],[{page:3,target:'chair'}],[{page:3,target:'banana'}],[{page:3,target:'orange'}],[{page:3,target:'cup'},{page:3,target:'book'}],
     [...objects,{page:5,target:'ball'}]])
     assert.equal(prepComplete(prepIssues(packet(invalid),[exercise],pupil,workbook)),false);
 });

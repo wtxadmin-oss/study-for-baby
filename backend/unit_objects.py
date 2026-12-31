@@ -2,7 +2,7 @@
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from curriculum import (VisionTarget,MAX_UNIT_OBJECT_STEPS,contains_object,object_prompt,
+from curriculum import (UnitObjectTarget,MAX_UNIT_OBJECT_STEPS,contains_object,object_prompt,
                         unit_object_id)
 from reader_storage import MAX_PAGES,inspect_pdf,read_revision
 from uuid import UUID
@@ -11,7 +11,7 @@ from uuid import UUID
 class UnitObject(BaseModel):
     model_config=ConfigDict(extra="forbid")
     page:int=Field(ge=1,le=MAX_PAGES,strict=True)
-    target:VisionTarget
+    target:UnitObjectTarget
 
 
 def check_objects(pages,items):

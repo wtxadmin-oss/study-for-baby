@@ -152,7 +152,7 @@ def test_local_vision_is_scoped_to_exact_approved_target(target):
     assert transition(draft,"w-camera",attempt.model_copy(update={"choice":"other","confidence":.75}))==("w-quiz","vision_uncertain")
     assert transition(draft,"w-camera",attempt.model_copy(update={"choice":"other","confidence":.9}))==("w-demo","other_object")
     assert transition(draft,"w-camera",event("w-camera","timeout"))==("w-quiz","timeout")
-    for wrong in ("ball", "not-approved"):
+    for wrong in ("ball", "apple", "not-approved"):
         with pytest.raises(HTTPException) as exc:
             transition(draft,"w-camera",attempt.model_copy(update={"choice":wrong}))
         assert exc.value.status_code==422
@@ -161,8 +161,9 @@ def test_local_vision_is_scoped_to_exact_approved_target(target):
     assert exc.value.status_code==422
 
 
-def test_unsupported_vision_target_cannot_publish():
+@pytest.mark.parametrize("target",["pencil","apple","banana","orange","bowl"])
+def test_unsupported_vision_target_cannot_publish(target):
     body=branch_draft()
-    body["workflow"][0]["target"]="pencil"
+    body["workflow"][0]["target"]=target
     with pytest.raises(ValidationError):
         Draft.model_validate(body)

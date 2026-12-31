@@ -21,9 +21,9 @@ from unit_progress import summarize_unit
 import media_runtime
 
 
-def object_pair(a):
+def object_pair(a,target="cup"):
     _,brief,_,_,_,body=fixture(a)
-    data=pdf_bytes(["Unit 1 Our new school. A cup and a football.","The book is on the table. A ball."])
+    data=pdf_bytes([f"Unit 1 Our new school. {'An' if target=='apple' else 'A'} {target} and a football.","The book is on the table. A ball. Pineapple."])
     uploaded=a.post(ROOT+"/library/readers",data={"title":"Synthetic object pupil","rights":"true"},
                     files={"file":("object-pupil.pdf",data,"application/pdf")})
     assert uploaded.status_code==201,uploaded.text
@@ -31,7 +31,7 @@ def object_pair(a):
     body["pupil_book"]={**body["pupil_book"],"reader_id":pupil["id"]}
     created=a.post(ROOT+"/library/unit-sources",json=body);assert created.status_code==201,created.text
     pair=created.json()
-    brief.update(manifest_id=pair["id"],unit_objects=[{"page":1,"target":"cup"},{"page":2,"target":"ball"}])
+    brief.update(manifest_id=pair["id"],unit_objects=[{"page":1,"target":target},{"page":2,"target":"ball"}])
     return pair,brief,pupil,data
 
 
@@ -42,20 +42,24 @@ def test_object_words_are_exact_and_whole():
     assert not contains_object("notebook", "book")
     assert not contains_object("cups","cup")
     assert not contains_object("teddy bears","teddy-bear")
+    assert contains_object("An APPLE.", "apple")
+    for text in ("pineapple","apples","apple_juice","苹果apple","apple汁"):
+        assert not contains_object(text,"apple")
 
 
-def test_unit_object_original_scope_observation_and_skip(database,monkeypatch,tmp_path):
+@pytest.mark.parametrize("target",["cup","apple"])
+def test_unit_object_original_scope_observation_and_skip(database,monkeypatch,tmp_path,target):
     private_env(monkeypatch,tmp_path)
     a,b=guardian_client(database),guardian_client(database)
-    pair,brief,pupil,pdf=object_pair(a)
+    pair,brief,pupil,pdf=object_pair(a,target)
     route=ROOT+"/paired-reader-authoring-jobs"
     draft_url=ROOT+"/library/unit-sources/"+pair["id"]+"/draft"
     draft={"manifest_digest":pair["digest"],"expected_revision":0,
         "draft":{**draft_from(brief),"unit_objects":brief["unit_objects"]}}
     for invalid in [[{"page":1,"target":"ball"}], [{"page":1,"target":"book"}],
-        [{"page":3,"target":"cup"}],[{"page":1,"target":"cup"},{"page":1,"target":"cup"}],
-        list(reversed(brief["unit_objects"])),[{"page":1,"target":"chair"}],
-        [{"page":1,"target":"cup","prompt":"Injected"}]]:
+        [{"page":3,"target":target}],[{"page":1,"target":target},{"page":1,"target":target}],
+        list(reversed(brief["unit_objects"])),[{"page":1,"target":"chair"}],[{"page":2,"target":"apple"}],[{"page":1,"target":"banana"}],
+        [{"page":1,"target":target,"prompt":"Injected"}]]:
         assert a.post(route,json={**brief,"unit_objects":invalid}).status_code==422,invalid
         assert a.put(draft_url,json={**draft,"draft":{**draft["draft"],"unit_objects":invalid}}).status_code==422,invalid
     assert b.put(draft_url,json=draft).status_code==404
@@ -100,15 +104,15 @@ def test_unit_object_original_scope_observation_and_skip(database,monkeypatch,tm
     room=a.post(ROOT+"/learners/"+child+"/classrooms",json={"course_id":course}).json()
     base="/api/classrooms/"+room["session_id"]
     room=event(a,room,"continue")
-    assert room["phase"]=="w-unit-object-1" and room["activity"]["unit_object"]=={"page":1,"word":"cup"}
-    assert room["activity"]["prompt"]=="Show me the cup."
+    assert room["phase"]=="w-unit-object-1" and room["activity"]["unit_object"]=={"page":1,"word":target}
+    assert room["activity"]["prompt"]==f"Show me the {target}."
     assert b.get(base).status_code==404
     def post(**fields):
         return a.post(base+"/events",json={"event_id":str(uuid4()),"activity_id":room["phase"],"kind":"vision",**fields})
-    for fields in [{"choice":"cup","confidence":.95,"source":"cloud"},
-        {"choice":"cup","confidence":.95},{"choice":"ball","confidence":.95,"source":"local"}]:
+    for fields in [{"choice":target,"confidence":.95,"source":"cloud"},
+        {"choice":target,"confidence":.95},{"choice":"ball","confidence":.95,"source":"local"}]:
         assert post(**fields).status_code==422
-    observed=post(choice="cup",confidence=.82,source="local")
+    observed=post(choice=target,confidence=.82,source="local")
     assert observed.status_code==200,observed.text
     room=observed.json()
     assert room["phase"]=="w-read-2" and room["result"]=="unit_object_observed"
@@ -135,7 +139,7 @@ def test_unit_object_original_scope_observation_and_skip(database,monkeypatch,tm
     actual.write_bytes(pdf[:-1]+bytes([pdf[-1]^1]))
     try:
         assert a.put(draft_url,json=draft).status_code==409
-        retry=event(a,retry,"vision",choice="cup",confidence=.99,source="local")
+        retry=event(a,retry,"vision",choice=target,confidence=.99,source="local")
         assert retry["phase"]=="w-read-2" and retry["result"]=="unit_object_unverified"
     finally:
         actual.write_bytes(pdf)

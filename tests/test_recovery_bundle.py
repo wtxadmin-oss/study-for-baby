@@ -322,6 +322,13 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     assert other.get(private_room_page).status_code == 404
     from test_workbook_companion import fixture as paired_fixture
     pair,paired_brief,paired_pupil,workbook,workbook_pdf,pair_body = paired_fixture(owner)
+    # Preserve the old book-only draft path and exercise the expanded
+    # original-unit target in a published/restored immutable source.
+    apple_pupil_pdf=pdf_bytes(["Unit 1 Our new school","The book is on the table. An apple."])
+    apple_pupil=owner.post(family+"/library/readers",data={"title":"Synthetic recovery apple pupil","rights":"true"},
+                          files={"file":("apple-pupil.pdf",apple_pupil_pdf,"application/pdf")})
+    assert apple_pupil.status_code==201,apple_pupil.text
+    pair_body["pupil_book"]={**pair_body["pupil_book"],"reader_id":apple_pupil.json()["id"]}
     workbook_pdf=pdf_bytes(["Unit 1 Our new school","2 Draw a chair. 3 Count the pencils."])
     workbook=owner.post(family+"/library/readers",data={"title":"Synthetic multi workbook","rights":"true"},
                         files={"file":("multi.pdf",workbook_pdf,"application/pdf")}).json()
@@ -629,7 +636,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
                 snapshot(source,bundle,source_pg,REVISION,quiesced=True)
         finally:
             unit_voice_path.write_bytes(transcript_bytes)
-        voice_brief={**paired_brief,"request_id":str(uuid4()),"unit_objects":[{"page":2,"target":"book"}],"unit_media":[{"page":1,"media_id":unit_voice_id,
+        voice_brief={**paired_brief,"request_id":str(uuid4()),"unit_objects":[{"page":2,"target":"apple"}],"unit_media":[{"page":1,"media_id":unit_voice_id,
             "sha256":voice_revision["source_sha256"],"label":"Listen to the original audio.",
             "transcript":{k:voice_revision[k] for k in ("id","digest")}}]}
         with db.transaction() as connection:
@@ -959,9 +966,9 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
                 response=recovered.post(unit_voice_base+"/events",json=payload)
                 assert response.status_code==200,response.text
                 current=response.json()
-            assert current["phase"]=="w-unit-object-2" and current["activity"]["unit_object"]=={"page":2,"word":"book"}
+            assert current["phase"]=="w-unit-object-2" and current["activity"]["unit_object"]=={"page":2,"word":"apple"}
             observed=recovered.post(unit_voice_base+"/events",json={"event_id":str(uuid4()),"activity_id":current["phase"],
-                "kind":"vision","choice":"book","confidence":.85,"source":"local"}).json()
+                "kind":"vision","choice":"apple","confidence":.85,"source":"local"}).json()
             assert observed["phase"]=="w-workbook-1" and observed["result"]=="unit_object_observed"
             assert [e["result"] for e in observed["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","unit_object_observed"]
         if unit_caption_room:

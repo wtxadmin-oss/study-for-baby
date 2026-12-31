@@ -13,7 +13,7 @@ import {ReviewDesk,TeacherReviewList} from './review';
 import {Materials} from './materials';
 import {TeacherShell} from './teacher-shell';
 import {SourceCoach,SpeechPanel,VisionAssist} from './media-runtime';
-import {holdVisionFrame,observeVisionFrame,stableVisionHold,visionFreshMs,visionTiming,isVisionTarget,visionTargets,type VisionHold} from './vision-targets';
+import {holdVisionFrame,observeVisionFrame,stableVisionHold,visionFreshMs,visionTiming,isVisionTarget,isUnitObjectTarget,unitObjectWords,unitVisionTargets,type VisionHold} from './vision-targets';
 import {KnowledgeCenter} from './knowledge';
 import {Choices, StageVisual, readerPageIdentity, roomPrompt, isListening, ReaderSourceReview, OriginalMedia, ReviewedScene, type ReaderPageStatus} from './room-view';
 import {isListeningChoice} from './room-view';
@@ -459,7 +459,8 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
     if (!room || cameraRequested.current || pending.current) return;
     cameraRequested.current = true;
     const target = room.activity?.kind==='vision' ? room.activity.target : 'ball';
-    if (!isVisionTarget(target)) {
+    const unitObject=room.activity?.unit_object;
+    if (!isUnitObjectTarget(target)||(unitObject?unitObject.word!==unitObjectWords[target]:!isVisionTarget(target))) {
       setStatus('当前识别目标不受支持，将跳过识别。');
       await record('camera_unavailable'); return;
     }
@@ -507,10 +508,10 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       timer.current=null;
       setCameraReady(true);
       // The child's answer window begins only after the detector is ready.
-      setStatus('把'+visionTargets[target].label+'举到镜头前。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以随时切到图片。'));
+      setStatus('把'+unitVisionTargets[target].label+'举到镜头前。'+(room.activity?.kind==='vision'?'也可以跳过识别。':'也可以随时切到图片。'));
       const deadline = performance.now() + 1000 * room.course.timeout_seconds;
       let hold:VisionHold|null=null,lastFrame=-1,lastPresented=-1,lastFreshAt=performance.now(),weakTarget=0;
-      const label=visionTargets[target].label;
+      const label=unitVisionTargets[target].label;
       const resetAlternative=()=>{cameraAlternative.current=null;setOtherReady(false);};
       const guides={search:'把'+label+'放进镜头中央的框里。',move:'把物品移到框中央，靠近一些，别挡住它。',one:'一次只举一个物品，让 Momo 看清楚。',clear:'Momo 还没看清，稳稳举住试试。'};
       const finishUnverified=()=>{

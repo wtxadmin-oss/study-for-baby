@@ -1,4 +1,4 @@
-"""Pinned detector in original paired classroom: synthetic display, not phone or physical object."""
+"""Pinned detector in original paired classroom: synthetic canvas photos, not phone or physical object."""
 import base64
 import hashlib
 import json
@@ -30,12 +30,15 @@ from store import PostgreSQL
 from test_private_reading import pdf_bytes
 import media_runtime
 
-# The prior model evaluation found a cup even in a 2D display. Test that
-# actual detector path and preserve observation-only language.
+# The cup uses the historical synthetic display; apple uses a whole-photo
+# controlled canvas. Both are observations, not proof of physical presence.
 manifest=json.loads((root/"tests/fixtures/vision-eval/manifest.json").read_text(encoding="utf-8"))
-entry=next(x for x in manifest if x["id"]=="coffee-mug" and x["target"]=="cup")
-cup=(root/"tests/fixtures/vision-eval"/entry["frame"]).read_bytes()
-assert hashlib.sha256(cup).hexdigest()==entry["frame_sha256"]
+target=os.environ.get("SFB_UNIT_OBJECT_TARGET","cup")
+fixture_id={"cup":"coffee-mug","apple":"apple-white"}[target]
+entry=next(x for x in manifest if x["id"]==fixture_id and x["target"]==target)
+photo=(root/"tests/fixtures/vision-eval"/entry["frame"]).read_bytes()
+assert hashlib.sha256(photo).hexdigest()==entry["frame_sha256"]
+prompt=f"Show me the {target}."
 assert hashlib.sha256((root/"frontend/dist/vendor/ball-detector.tflite").read_bytes()).hexdigest()=="40338edf5ec70d43e318b0a716a84d4564cd1802759a7a07170c7e43796dbf58"
 init="""
 (()=>{const state=window.visionFixture={scene:'blank',stream:null,requested:null};
@@ -46,7 +49,9 @@ init="""
     const c=canvas.getContext('2d');let frame=0;
     function draw(){
       c.fillStyle='#42654e';c.fillRect(0,0,640,480);
-      if(state.scene==='center'){
+      if(state.scene==='small')c.drawImage(photo,0,0,132,99);
+      if(state.scene==='center'&&__TARGET__==='apple')c.drawImage(photo,0,0,640,480);
+      else if(state.scene==='center'){
         c.fillStyle='#a8aaa5';c.fillRect(0,0,640,480);
         c.fillStyle='#27292b';c.fillRect(64,40,512,400);
         c.drawImage(photo,80,56,480,360);c.fillStyle='#444';c.fillRect(296,432,48,18);
@@ -61,7 +66,7 @@ init="""
   window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
   Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(line){objectSpeech.push(line.text);line.onstart?.();setTimeout(()=>line.onend?.(),10);}}});
 })()
-""".replace("__IMAGE__",json.dumps("data:image/jpeg;base64,"+base64.b64encode(cup).decode("ascii")))
+""".replace("__IMAGE__",json.dumps("data:image/jpeg;base64,"+base64.b64encode(photo).decode("ascii"))).replace("__TARGET__",json.dumps(target))
 
 provider_calls=[]
 media_runtime.provider=lambda kind:("https://example.invalid","synthetic") if kind=="vision" else None
@@ -146,7 +151,7 @@ try:
                     "file":{"name":"synthetic.pdf","mimeType":"application/pdf","buffer":pdf_bytes(lines)}})
                 assert response.status==201,response.text()
                 return response.json()
-            pupil=upload_reader("Synthetic object pupil",["Unit 1 Our new school. A cup and a football.","The book is on the table. A ball."])
+            pupil=upload_reader("Synthetic object pupil",[f"Unit 1 Our new school. {'An' if target=='apple' else 'A'} {target} and a football.","The book is on the table. A ball. Pineapple."])
             workbook=upload_reader("Synthetic original workbook",["Unit 1 Our new school","2 Draw a door."])
             def role(reader,isbn):
                 return {"reader_id":reader["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
@@ -174,12 +179,14 @@ try:
             form.get_by_label("实物活动 PDF 页码").select_option("1")
             click("查找本页支持的实物词")
             chooser=form.get_by_label("原页实物词")
-            expect(chooser.locator("option[value=cup]")).to_have_count(1)
+            expect(chooser.locator(f"option[value={target}]")).to_have_count(1)
             expect(chooser.locator("option[value=ball]")).to_have_count(0)
-            chooser.select_option("cup");click("加入实物互动")
-            expect(form.get_by_role("region",name="原书共读").get_by_text("Show me the cup.",exact=True)).to_be_visible()
+            expect(chooser.locator("option[value=banana]")).to_have_count(0)
+            chooser.select_option(target);click("加入实物互动")
+            expect(form.get_by_role("region",name="原书共读").get_by_text(prompt,exact=True)).to_be_visible()
             form.get_by_label("实物活动 PDF 页码").select_option("2")
             click("查找本页支持的实物词")
+            expect(chooser.locator("option[value=apple]")).to_have_count(0)
             chooser.select_option("ball");click("加入实物互动")
             expect(form.get_by_text("原书实物找一找（可选 · 2/2）",exact=True)).to_be_visible()
             go("原练习册")
@@ -190,15 +197,15 @@ try:
             group.get_by_label("我核对了练习册实际题号、原文与提示。").check()
             go("核对并准备")
             form.get_by_text("查看原页顺序与所有题目",exact=True).click()
-            expect(form.locator(".sfb-prep-overview").get_by_text("Show me the cup.",exact=True)).to_be_visible()
+            expect(form.locator(".sfb-prep-overview").get_by_text(prompt,exact=True)).to_be_visible()
             form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             form.get_by_role("button",name="保存备课草稿").click()
             expect(form.get_by_text("备课草稿已保存",exact=False)).to_be_visible()
             saved=ctx.request.get(base+"/unit-sources/"+pair["id"]+"/draft").json()["draft"]
-            assert saved["unit_objects"]==[{"page":1,"target":"cup"},{"page":2,"target":"ball"}]
+            assert saved["unit_objects"]==[{"page":1,"target":target},{"page":2,"target":"ball"}]
             form=open_form();go("原书共读")
             form.get_by_text("原书实物找一找",exact=False).click()
-            expect(form.get_by_role("region",name="原书共读").get_by_text("Show me the cup.",exact=True)).to_be_visible()
+            expect(form.get_by_role("region",name="原书共读").get_by_text(prompt,exact=True)).to_be_visible()
             expect(form.get_by_role("region",name="原书共读").get_by_text("Show me the ball.",exact=True)).to_be_visible()
             go("原练习册")
             expect(form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
@@ -209,7 +216,7 @@ try:
             form.get_by_role("button",name="准备原书与练习册课堂").click()
             expect(page.get_by_role("button",name="确认课程",exact=True)).to_be_visible(timeout=25000)
             page.get_by_text("预览课堂内容",exact=True).click()
-            expect(page.get_by_role("region",name="原书实物互动来源")).to_contain_text("Show me the cup.")
+            expect(page.get_by_role("region",name="原书实物互动来源")).to_contain_text(prompt)
             click("确认课程")
             expect(page.get_by_role("button",name="创建孩子的学习档案")).to_be_visible()
             learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic object learner","consent":True}).json()["id"]
@@ -222,8 +229,8 @@ try:
             url=origin+"/api/classrooms/"+sid
             read.click()
             expect(page.get_by_text("仅在设备上识别，不上传画面，不计分。",exact=False)).to_be_visible()
-            expect(page.get_by_text("Show me the cup.",exact=True)).to_be_visible()
-            assert ctx.request.get(url).json()["activity"]["unit_object"]=={"page":1,"word":"cup"}
+            expect(page.get_by_text(prompt,exact=True)).to_be_visible()
+            assert ctx.request.get(url).json()["activity"]["unit_object"]=={"page":1,"word":target}
             click("打开摄像头");expect(page.locator(".camera-guide")).to_be_visible()
             assert page.evaluate("visionFixture.requested.audio") is False
             page.locator(".camera-frame").scroll_into_view_if_needed()
@@ -232,6 +239,10 @@ try:
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-unit-object-320.png"))
             page.set_viewport_size({"width":390,"height":844})
+            if target=="apple":
+                page.evaluate("visionFixture.scene='small'");page.wait_for_timeout(900)
+                assert ctx.request.get(url).json()["phase"]=="w-unit-object-1"
+                assert not any(e["kind"]=="vision" for e in writes)
             with page.expect_response(lambda r:r.url.endswith("/events") and r.request.method=="POST",timeout=18000) as positive:
                 page.evaluate("visionFixture.scene='center'")
             result=positive.value.json()
@@ -243,7 +254,7 @@ try:
             assert ctx.request.get(url).json()["activity"]["unit_object"]=={"page":2,"word":"ball"}
             assert ctx.request.get(url+"/media").json()["vision"] is False
             click("打开摄像头");expect(page.locator(".camera-guide")).to_be_visible()
-            # A cup display is not the requested ball. It cannot auto-fail.
+            # A cup/apple photograph is not the requested ball. It cannot auto-fail.
             page.wait_for_timeout(700)
             assert ctx.request.get(url).json()["phase"]=="w-unit-object-2"
             expect(page.get_by_role("button",name="确认这是我找到的其他物品")).to_have_count(0)
@@ -259,7 +270,7 @@ try:
             assert any("/ball-detector.tflite" in u and code==200 for u,code in assets)
             assert any(".wasm" in u and code==200 for u,code in assets)
             vision=[event for event in writes if event["kind"]=="vision"]
-            assert len(vision)==1 and vision[0]["choice"]=="cup" and vision[0]["source"]=="local"
+            assert len(vision)==1 and vision[0]["choice"]==target and vision[0]["source"]=="local"
             assert all(set(event)<={"event_id","step_id","activity_id","kind","choice","confidence","source"} for event in writes)
             assert not external and not sockets and not provider_calls,(external,sockets,provider_calls)
             page.get_by_role("link",name="家长端",exact=True).click()
@@ -268,7 +279,7 @@ try:
             if profile.get_attribute("aria-pressed")!="true":profile.click()
             expect(page.get_by_role("region",name="原书单元学习证据")).to_contain_text("原页实物互动：1 / 2 项镜头匹配，1 项未验证")
             browser.close()
-            print(("HTTPS pilot: " if tls else "localhost: ")+"PASS real pinned camera detector observed cup on controlled 2D display; exact original page targets, explicit draft and restore, local-only structured evidence, skip second, 390/320, independent understanding and workbook, parent record.")
+            print(("HTTPS pilot: " if tls else "localhost: ")+f"PASS real pinned camera detector observed {target} on controlled photo canvas; exact original page targets, explicit draft and restore, local-only structured evidence, skip second, 390/320, independent understanding and workbook, parent record.")
 finally:
     if proxy:
         proxy.terminate();proxy.wait(timeout=10)

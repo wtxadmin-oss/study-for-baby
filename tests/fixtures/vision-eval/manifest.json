@@ -108,5 +108,53 @@
     "source_sha256": "0af6f5d2bdcfdb1ccf3942ee3fd068b45353626cd2e5b552483c43e47a65e008",
     "frame_sha256": "c2e1866c7f32752e08b1f933c0325461de6b45a62f7586e662dfc47f6ceb9cd0",
     "frame": "basketball.jpg"
+  },
+  {
+    "id": "apple-plate",
+    "target": "apple",
+    "author": "Fructibus",
+    "source": "https://commons.wikimedia.org/wiki/File:Red_apple_on_a_plate_2017_A.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/0/04/Red_apple_on_a_plate_2017_A.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "4de1eb5c433f10867327d8b6303bfc45635028e8c0eb416f167f10ddf3dbdf08",
+    "frame": "apple-plate.jpg",
+    "frame_sha256": "e9489aeb3dbcca8dd5eb768265eb37fa7db2f3db814ddc2691e8d3a15464c0f1",
+    "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+  },
+  {
+    "id": "apple-white",
+    "target": "apple",
+    "author": "Sprinno",
+    "source": "https://commons.wikimedia.org/wiki/File:Red_apple_on_white_background.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/1/1f/Red_apple_on_white_background.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "d4a7d9c025a0606b8ac1b79b3685b82e09990ea6c2a200932b479f95d7c8ff8f",
+    "frame": "apple-white.jpg",
+    "frame_sha256": "018d9904067c8e83c90dba076e3c3f0be2aba913e425b18cb943e55a7e69d228",
+    "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+  },
+  {
+    "id": "apple-red",
+    "target": "apple",
+    "author": "FTKelle",
+    "source": "https://commons.wikimedia.org/wiki/File:Apple_on_red_background.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/a/ad/Apple_on_red_background.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "2e8efb967ca543eb9c69475876db2588803cd813befd5a9e09c7aca0ba4862cc",
+    "frame": "apple-red.jpg",
+    "frame_sha256": "35d1821cf6af5c7a6c9562157b4e3ecd3f1344a2cfd3368d9de81bd3c126d3f4",
+    "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+  },
+  {
+    "id": "apple-golden",
+    "target": "apple",
+    "author": "Fructibus",
+    "source": "https://commons.wikimedia.org/wiki/File:Russet_Golden_Delicious_apple_2017_B1.jpg",
+    "download": "https://upload.wikimedia.org/wikipedia/commons/8/89/Russet_Golden_Delicious_apple_2017_B1.jpg",
+    "license": "CC0-1.0",
+    "source_sha256": "789b54ebba3d90cf0a42dfb656a91a57e3d7a16e41df770acc8a4fe6b28dcd22",
+    "frame": "apple-golden.jpg",
+    "frame_sha256": "e58a1ca400f5c015f3c800ee740cd368b89fb0152639b9bc5b7a450c963c04de",
+    "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
   }
 ]

@@ -6,7 +6,7 @@ import {
 import {LocalDraftControls} from './local-draft';
 import {ReviewControls} from './review';
 import {TeacherAvatar} from './teacher-avatar';
-import {isVisionTarget,visionTargets} from './vision-targets';
+import {isVisionTarget,visionTargets,unitVisionTargets} from './vision-targets';
 import {PilotTools} from './pilot-studio';
 import {takeKnowledgeHandoff} from './knowledge-handoff';
 import {Asset, assetLabels} from './toys';
@@ -396,7 +396,7 @@ export function Studio({embedded=false}:{embedded?:boolean}={}) {
         <p>演练不写入正式数据，也不会打开摄像头。</p>
         {room.feedback && <p role="status">{room.feedback}</p>}
         {room.activity?.kind === 'vision' && <div className="actions">
-          <button disabled={busy||!room.activity.target} onClick={()=>rehearse("vision",room.activity?.target??'ball',.9)}>模拟找到{room.activity.target?visionTargets[room.activity.target].label:'目标'}</button>
+          <button disabled={busy||!room.activity.target} onClick={()=>rehearse("vision",room.activity?.target??'ball',.9)}>模拟找到{room.activity.target?unitVisionTargets[room.activity.target].label:'目标'}</button>
           <button disabled={busy} onClick={()=>rehearse("vision","other",.9)}>模拟其他物体</button>
           <button disabled={busy} onClick={()=>rehearse("camera_unavailable")}>模拟摄像头不可用</button>
           <button disabled={busy} onClick={()=>rehearse("vision",room.activity?.target??'ball',.3)}>模拟置信度不足</button>

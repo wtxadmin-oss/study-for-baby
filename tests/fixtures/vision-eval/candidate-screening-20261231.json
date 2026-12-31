@@ -1,0 +1,1513 @@
+{
+  "date": "2026-12-31",
+  "model_sha256": "40338edf5ec70d43e318b0a716a84d4564cd1802759a7a07170c7e43796dbf58",
+  "method": "Controlled photo/canvas screening, same pinned SDK/CPU VIDEO/options, provisional exact candidate-label maps, only target and no alternative confirmation, unchanged freshness/hold/framing/threshold. Full, dim 0.55, edge, mismatched, first display and blank. Whole-source letterbox; no physical camera or general accuracy estimate. First batch and independent banana follow-up, no model or threshold change. Only apple demonstrated normal and dim holds on multiple sources; banana, orange and bowl remain unavailable. All original photos CC0; only apple derivatives retained in main regression. Recreate other derivatives from listed exact source and transform; no rejected photo is used in product.",
+  "sources": [
+    {
+      "id": "apple-plate",
+      "target": "apple",
+      "author": "Fructibus",
+      "source": "https://commons.wikimedia.org/wiki/File:Red_apple_on_a_plate_2017_A.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/0/04/Red_apple_on_a_plate_2017_A.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "4de1eb5c433f10867327d8b6303bfc45635028e8c0eb416f167f10ddf3dbdf08",
+      "frame": "apple-plate.jpg",
+      "frame_sha256": "e9489aeb3dbcca8dd5eb768265eb37fa7db2f3db814ddc2691e8d3a15464c0f1",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "apple-white",
+      "target": "apple",
+      "author": "Sprinno",
+      "source": "https://commons.wikimedia.org/wiki/File:Red_apple_on_white_background.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/1/1f/Red_apple_on_white_background.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "d4a7d9c025a0606b8ac1b79b3685b82e09990ea6c2a200932b479f95d7c8ff8f",
+      "frame": "apple-white.jpg",
+      "frame_sha256": "018d9904067c8e83c90dba076e3c3f0be2aba913e425b18cb943e55a7e69d228",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "apple-red",
+      "target": "apple",
+      "author": "FTKelle",
+      "source": "https://commons.wikimedia.org/wiki/File:Apple_on_red_background.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/a/ad/Apple_on_red_background.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "2e8efb967ca543eb9c69475876db2588803cd813befd5a9e09c7aca0ba4862cc",
+      "frame": "apple-red.jpg",
+      "frame_sha256": "35d1821cf6af5c7a6c9562157b4e3ecd3f1344a2cfd3368d9de81bd3c126d3f4",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "apple-golden",
+      "target": "apple",
+      "author": "Fructibus",
+      "source": "https://commons.wikimedia.org/wiki/File:Russet_Golden_Delicious_apple_2017_B1.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/8/89/Russet_Golden_Delicious_apple_2017_B1.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "789b54ebba3d90cf0a42dfb656a91a57e3d7a16e41df770acc8a4fe6b28dcd22",
+      "frame": "apple-golden.jpg",
+      "frame_sha256": "e58a1ca400f5c015f3c800ee740cd368b89fb0152639b9bc5b7a450c963c04de",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "banana-q503",
+      "target": "banana",
+      "author": "Sandra Fauconnier",
+      "source": "https://commons.wikimedia.org/wiki/File:Banana_-_Q503.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Banana_-_Q503.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "3f3cf9fa5d8a84d5d19fdeae4e4789a4a464ab156a668065056217e973d6d879",
+      "frame": "banana-q503.jpg",
+      "frame_sha256": "c8de55a3cc4cd3ecb58e5f191d560b9a3ea4504d6be6e7a7d598022ceff6e1ec",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "banana-ripe",
+      "target": "banana",
+      "author": "MartinThoma",
+      "source": "https://commons.wikimedia.org/wiki/File:Ripe-bananas.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/6/6c/Ripe-bananas.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "ffcd33d9d2588fa3d89d97c0bb8a1fa9226408075b073e61a4a23a2c28a5160a",
+      "frame": "banana-ripe.jpg",
+      "frame_sha256": "ca94d2661d0d9ef237bc9edef18fa1830dc205c7f55a71cc7c2cf2a81eba0647",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "orange-fruit",
+      "target": "orange",
+      "author": "Kuttykrishnan Photos",
+      "source": "https://commons.wikimedia.org/wiki/File:Orange_fruit_%28Citrus_%C3%97_sinensis%29.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/3/37/Orange_fruit_%28Citrus_%C3%97_sinensis%29.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "effc4384749972ee277464617851aa4fe5b01732a6a3145d7c9f67e2cc65f1c9",
+      "frame": "orange-fruit.jpg",
+      "frame_sha256": "61f8d23dc982e1124c7bfdcac451cd0945a685d0f52c0257641fc56e2a0a8fe3",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "rice-bowl",
+      "target": "bowl",
+      "author": "Douglas Perkins",
+      "source": "https://commons.wikimedia.org/wiki/File:A_bowl_of_rice.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/d/d6/A_bowl_of_rice.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "a68b087e328255f6103af4e3a954beb833c8564721c3bf9b65a35a75f479100f",
+      "frame": "rice-bowl.jpg",
+      "frame_sha256": "41bc44e20161e040df7348a32bbbe82b70e1133e608b50972f4b83eee473b7d8",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "storage-bowl",
+      "target": "bowl",
+      "author": "Khobbyyyy",
+      "source": "https://commons.wikimedia.org/wiki/File:Storage_Bowl.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/6/60/Storage_Bowl.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "cc0ccc9fc444c4d70bacebac3e0b699714e913bee501dcdeee4731e1c1737be8",
+      "frame": "storage-bowl.jpg",
+      "frame_sha256": "3f9f44cc4b685a77d4f484fc4f08b9d6b798def3cedfe35614acbf4339231491",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "banana-pic",
+      "target": "banana",
+      "author": "ArulkumarRajamani",
+      "source": "https://commons.wikimedia.org/wiki/File:Banana_pic.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/0/0a/Banana_pic.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "1b4ff4617e666ae1776231695372ee991291b5d3e165dac0350554a8cc9e9015",
+      "frame": "banana-pic.jpg",
+      "frame_sha256": "f338b67ebaf5e599cd22b7c5538961496dc5d8dd92c622f273389ceb707b0b2d",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    },
+    {
+      "id": "banana-overripe",
+      "target": "banana",
+      "author": "GALAXY 2018 A7",
+      "source": "https://commons.wikimedia.org/wiki/File:Overripe_banana_20211221_152406.jpg",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/4/48/Overripe_banana_20211221_152406.jpg",
+      "license": "CC0-1.0",
+      "source_sha256": "de47f4ee8040311d4bf6850673b4b9274f0caff0715b577ecb62c97c28b06601",
+      "frame": "banana-overripe.jpg",
+      "frame_sha256": "2fc50d8bbd66740bce17cbf163b58acb61430f2be68f5a203cf8385dab1b625f",
+      "derivative": "whole source oriented, aspect-preserving fit 560x400 on 640x480 neutral canvas; JPEG quality 80, no EXIF"
+    }
+  ],
+  "trials": [
+    {
+      "summary": {
+        "load_ms": 854.9,
+        "cases": 44,
+        "target_holds": 7,
+        "target_cases": 18,
+        "negative_target_holds": 0,
+        "negative_cases": 22,
+        "display_holds": 0,
+        "display_cases": 4,
+        "inference_frames": 399,
+        "median_ms": 177.1,
+        "p95_ms": 422.2,
+        "max_ms": 926.3,
+        "fresh_frames": 363,
+        "by_mode": {
+          "full": {
+            "held": 2,
+            "cases": 9
+          },
+          "dim": {
+            "held": 5,
+            "cases": 9
+          },
+          "edge": {
+            "held": 0,
+            "cases": 9
+          },
+          "display": {
+            "held": 0,
+            "cases": 4
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": "apple-plate",
+          "target": "apple",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.649
+        },
+        {
+          "id": "apple-plate",
+          "target": "apple",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.695
+        },
+        {
+          "id": "apple-plate",
+          "target": "apple",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-plate",
+          "target": "banana",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-white",
+          "target": "apple",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.786
+        },
+        {
+          "id": "apple-white",
+          "target": "apple",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.707
+        },
+        {
+          "id": "apple-white",
+          "target": "apple",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.78
+        },
+        {
+          "id": "apple-white",
+          "target": "banana",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-red",
+          "target": "apple",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.745
+        },
+        {
+          "id": "apple-red",
+          "target": "apple",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.793
+        },
+        {
+          "id": "apple-red",
+          "target": "apple",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.615
+        },
+        {
+          "id": "apple-red",
+          "target": "banana",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-golden",
+          "target": "apple",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-golden",
+          "target": "apple",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-golden",
+          "target": "apple",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.513
+        },
+        {
+          "id": "apple-golden",
+          "target": "banana",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-q503",
+          "target": "banana",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.632
+        },
+        {
+          "id": "banana-q503",
+          "target": "banana",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.672
+        },
+        {
+          "id": "banana-q503",
+          "target": "banana",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.549
+        },
+        {
+          "id": "banana-q503",
+          "target": "orange",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-ripe",
+          "target": "banana",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.635
+        },
+        {
+          "id": "banana-ripe",
+          "target": "banana",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": true,
+          "stableOther": false,
+          "max_score": 0.745
+        },
+        {
+          "id": "banana-ripe",
+          "target": "banana",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.472
+        },
+        {
+          "id": "banana-ripe",
+          "target": "orange",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "orange-fruit",
+          "target": "orange",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "orange-fruit",
+          "target": "orange",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "orange-fruit",
+          "target": "orange",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "orange-fruit",
+          "target": "bowl",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "rice-bowl",
+          "target": "bowl",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.422
+        },
+        {
+          "id": "rice-bowl",
+          "target": "bowl",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "rice-bowl",
+          "target": "bowl",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "rice-bowl",
+          "target": "apple",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "storage-bowl",
+          "target": "bowl",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "storage-bowl",
+          "target": "bowl",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "storage-bowl",
+          "target": "bowl",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "storage-bowl",
+          "target": "apple",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "apple-plate",
+          "target": "apple",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.485
+        },
+        {
+          "id": null,
+          "target": "apple",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-q503",
+          "target": "banana",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.564
+        },
+        {
+          "id": null,
+          "target": "banana",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "orange-fruit",
+          "target": "orange",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.463
+        },
+        {
+          "id": null,
+          "target": "orange",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "rice-bowl",
+          "target": "bowl",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0.571
+        },
+        {
+          "id": null,
+          "target": "bowl",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        }
+      ]
+    },
+    {
+      "summary": {
+        "load_ms": 1370.9,
+        "cases": 13,
+        "target_holds": 0,
+        "target_cases": 4,
+        "negative_target_holds": 0,
+        "negative_cases": 8,
+        "display_holds": 0,
+        "display_cases": 1,
+        "inference_frames": 144,
+        "median_ms": 148.1,
+        "p95_ms": 260.1,
+        "max_ms": 350.9,
+        "fresh_frames": 136,
+        "by_mode": {
+          "full": {
+            "held": 0,
+            "cases": 2
+          },
+          "dim": {
+            "held": 0,
+            "cases": 2
+          },
+          "edge": {
+            "held": 0,
+            "cases": 2
+          },
+          "display": {
+            "held": 0,
+            "cases": 1
+          }
+        }
+      },
+      "cases": [
+        {
+          "id": "banana-pic",
+          "target": "banana",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-pic",
+          "target": "banana",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-pic",
+          "target": "banana",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-pic",
+          "target": "orange",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-overripe",
+          "target": "banana",
+          "mode": "full",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-overripe",
+          "target": "banana",
+          "mode": "dim",
+          "expected": "target",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-overripe",
+          "target": "banana",
+          "mode": "edge",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-overripe",
+          "target": "orange",
+          "mode": "full",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": null,
+          "target": "apple",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": "banana-pic",
+          "target": "banana",
+          "mode": "display",
+          "expected": "image-only",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": null,
+          "target": "banana",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": null,
+          "target": "orange",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        },
+        {
+          "id": null,
+          "target": "bowl",
+          "mode": "blank",
+          "expected": "no-target-hold",
+          "stableTarget": false,
+          "stableOther": false,
+          "max_score": 0
+        }
+      ]
+    }
+  ],
+  "final_supported_regression": {
+    "description": "Final product frame rules, all 54 historical cases unchanged, 29 additional cases (including 11 cross-target old photos). Concurrent isolated regression load may affect fresh-frame acceptance; not a performance/accuracy benchmark.",
+    "summary": {
+      "load_ms": 1704.1,
+      "cases": 83,
+      "target_holds": 11,
+      "target_cases": 30,
+      "negative_target_holds": 0,
+      "negative_cases": 47,
+      "display_holds": 2,
+      "display_cases": 6,
+      "inference_frames": 694,
+      "median_ms": 213.9,
+      "p95_ms": 432.1,
+      "max_ms": 617.9,
+      "fresh_frames": 618,
+      "by_mode": {
+        "full": {
+          "held": 4,
+          "cases": 15
+        },
+        "dim": {
+          "held": 7,
+          "cases": 15
+        },
+        "edge": {
+          "held": 0,
+          "cases": 15
+        },
+        "display": {
+          "held": 2,
+          "cases": 6
+        }
+      }
+    },
+    "cases": [
+      {
+        "id": "soccer-ground",
+        "target": "ball",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "soccer-ground",
+        "target": "ball",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "soccer-ground",
+        "target": "ball",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "soccer-ground",
+        "target": "book",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "soccer-ground",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "coffee-mug",
+        "target": "cup",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.729
+      },
+      {
+        "id": "coffee-mug",
+        "target": "cup",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.757
+      },
+      {
+        "id": "coffee-mug",
+        "target": "cup",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.721
+      },
+      {
+        "id": "coffee-mug",
+        "target": "bottle",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "coffee-mug",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "tea-mug",
+        "target": "cup",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.776
+      },
+      {
+        "id": "tea-mug",
+        "target": "cup",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.811
+      },
+      {
+        "id": "tea-mug",
+        "target": "cup",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "tea-mug",
+        "target": "bottle",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "tea-mug",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-1",
+        "target": "bottle",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-1",
+        "target": "bottle",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-1",
+        "target": "bottle",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-1",
+        "target": "teddy-bear",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-1",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-2",
+        "target": "bottle",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-2",
+        "target": "bottle",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-2",
+        "target": "bottle",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-2",
+        "target": "teddy-bear",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-2",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-hours",
+        "target": "book",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-hours",
+        "target": "book",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-hours",
+        "target": "book",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-hours",
+        "target": "cup",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-hours",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-apocalypse",
+        "target": "book",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-apocalypse",
+        "target": "book",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-apocalypse",
+        "target": "book",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-apocalypse",
+        "target": "cup",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-apocalypse",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-striped",
+        "target": "teddy-bear",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.776
+      },
+      {
+        "id": "teddy-striped",
+        "target": "teddy-bear",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.768
+      },
+      {
+        "id": "teddy-striped",
+        "target": "teddy-bear",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-striped",
+        "target": "ball",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-striped",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-fat",
+        "target": "teddy-bear",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.433
+      },
+      {
+        "id": "teddy-fat",
+        "target": "teddy-bear",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-fat",
+        "target": "teddy-bear",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-fat",
+        "target": "ball",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-fat",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "water-bottle",
+        "target": "bottle",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.531
+      },
+      {
+        "id": "water-bottle",
+        "target": "bottle",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.689
+      },
+      {
+        "id": "water-bottle",
+        "target": "bottle",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "water-bottle",
+        "target": "teddy-bear",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "water-bottle",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "basketball",
+        "target": "ball",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "basketball",
+        "target": "ball",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "basketball",
+        "target": "ball",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "basketball",
+        "target": "book",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "basketball",
+        "target": "apple",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-plate",
+        "target": "apple",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.649
+      },
+      {
+        "id": "apple-plate",
+        "target": "apple",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.695
+      },
+      {
+        "id": "apple-plate",
+        "target": "apple",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-plate",
+        "target": "ball",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-white",
+        "target": "apple",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.786
+      },
+      {
+        "id": "apple-white",
+        "target": "apple",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.707
+      },
+      {
+        "id": "apple-white",
+        "target": "apple",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.78
+      },
+      {
+        "id": "apple-white",
+        "target": "ball",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-red",
+        "target": "apple",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.745
+      },
+      {
+        "id": "apple-red",
+        "target": "apple",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.793
+      },
+      {
+        "id": "apple-red",
+        "target": "apple",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.615
+      },
+      {
+        "id": "apple-red",
+        "target": "ball",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-golden",
+        "target": "apple",
+        "mode": "full",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-golden",
+        "target": "apple",
+        "mode": "dim",
+        "expected": "target",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-golden",
+        "target": "apple",
+        "mode": "edge",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.513
+      },
+      {
+        "id": "apple-golden",
+        "target": "ball",
+        "mode": "full",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "soccer-ground",
+        "target": "ball",
+        "mode": "display",
+        "expected": "image-only",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": null,
+        "target": "ball",
+        "mode": "blank",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "book-hours",
+        "target": "book",
+        "mode": "display",
+        "expected": "image-only",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": null,
+        "target": "book",
+        "mode": "blank",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "coffee-mug",
+        "target": "cup",
+        "mode": "display",
+        "expected": "image-only",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.787
+      },
+      {
+        "id": null,
+        "target": "cup",
+        "mode": "blank",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "glass-bottle-1",
+        "target": "bottle",
+        "mode": "display",
+        "expected": "image-only",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": null,
+        "target": "bottle",
+        "mode": "blank",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "teddy-striped",
+        "target": "teddy-bear",
+        "mode": "display",
+        "expected": "image-only",
+        "stableTarget": true,
+        "stableOther": false,
+        "max_score": 0.863
+      },
+      {
+        "id": null,
+        "target": "teddy-bear",
+        "mode": "blank",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      },
+      {
+        "id": "apple-plate",
+        "target": "apple",
+        "mode": "display",
+        "expected": "image-only",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0.485
+      },
+      {
+        "id": null,
+        "target": "apple",
+        "mode": "blank",
+        "expected": "no-target-hold",
+        "stableTarget": false,
+        "stableOther": false,
+        "max_score": 0
+      }
+    ]
+  }
+}
