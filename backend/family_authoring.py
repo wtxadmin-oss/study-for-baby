@@ -304,8 +304,10 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                 if source.get("reader_owner")!=str(fid):
                     raise HTTPException(409,"Private reader source owner does not match.")
                 expected=prepare_private_reader(job["request"])
+                reviewed_notes=source.get("reader_vocabulary") or any(pin.get("captions")
+                    for pin in source.get("unit_media_pins",{}).values())
                 if (Draft.model_validate(expected["draft"])!=draft or
-                        (source.get("reader_vocabulary") and job["result"].get("source")!=source)):
+                        (reviewed_notes and job["result"].get("source")!=source)):
                     raise HTTPException(409,"Private reader draft no longer matches the reviewed source.")
                 if source.get("workbook_audio_pins"):
                     from private_reading import workbook_bindings,checked_workbook_audio

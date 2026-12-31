@@ -1,6 +1,6 @@
 import {useState,useRef,useEffect} from 'react';
 import {familyRequest} from './family-api';
-import type {UnitMedia,UnitScene} from './paired-draft';
+import {isUnitCaptionCue,type UnitMedia,type UnitScene,type UnitCaptionCue,type UnitCaptionSelection} from './paired-draft';
 import {frameTime} from './visual-draft';
 
 type File={id:string;name:string;mime:string;size:number};
@@ -48,8 +48,14 @@ export function UnitMediaPicker({first,last,files,selected,disabled,onChange,onR
         {failed?<p role="alert">固定素材预览失败，可能已缺失或变化。请移除后重新核对并选择。</p>:
           file?.mime.startsWith('image/')?<img src={src} loading="lazy" alt="已选补充图片" onError={fail} style={{width:'100%',maxHeight:'34vh',objectFit:'contain'}}/>:
           file?.mime.startsWith('video/')?<video ref={node=>{if(node)videos.current.set(item.page,node);else videos.current.delete(item.page);}} src={src} controls playsInline preload="metadata" aria-label="已选补充视频" onError={fail} style={{width:'100%',maxHeight:'34vh'}}/>:null}
-        {file?.mime.startsWith('video/')&&<UnitScenePicker item={item} disabled={disabled||resolving}
-          getPosition={()=>videos.current.get(item.page)?.currentTime} onResolving={sceneResolving} onChange={updated=>onChange(selected.map(old=>old.page===item.page?updated:old))}/>}
+        {file?.mime.startsWith('video/')&&<>
+          {!item.captions&&<UnitScenePicker item={item} disabled={disabled||resolving}
+            getPosition={()=>videos.current.get(item.page)?.currentTime} onResolving={sceneResolving} onChange={updated=>onChange(selected.map(old=>old.page===item.page?updated:old))}/>}
+          {!item.scenes?.length&&<UnitCaptionPicker item={item} disabled={disabled||resolving}
+            seek={ms=>{const v=videos.current.get(item.page);if(v&&v.readyState>=1){v.pause();v.currentTime=ms/1000;}}}
+            onResolving={sceneResolving} onChange={updated=>onChange(selected.map(old=>old.page===item.page?updated:old))}/>}
+          {(!!item.scenes?.length||item.captions)&&<small>同一补充视频选择关键画面或原字幕其中一种；清除当前选择即可切换。</small>}
+        </>}
         <button type="button" className="secondary" disabled={disabled||resolving} onClick={()=>onChange(selected.filter(a=>a.page!==item.page))}>移除第 {item.page} 页补充素材</button>
       </article>;
     })}
@@ -134,5 +140,80 @@ function UnitScenePicker({item,disabled,getPosition,onResolving,onChange}:{
         }}>确认加入审核画面</button></>}
     </div>}
     {status&&<p role="status">{status}</p>}
+  </details>;
+}
+
+
+type CaptionTrack={index:number;codec:string;language:string;supported:boolean};
+type ExtractedUnitCaptions={media_sha:string;track_sha:string;track:CaptionTrack;cues:UnitCaptionCue[]};
+const cueSpan=(cue:UnitCaptionCue)=>(cue.start_ms/1000).toFixed(3)+'–'+(cue.end_ms/1000).toFixed(3)+' 秒';
+const plainCue=isUnitCaptionCue;
+
+function UnitCaptionPicker({item,disabled,seek,onResolving,onChange}:{
+  item:UnitMedia;disabled:boolean;seek:(ms:number)=>void;onResolving:(busy:boolean)=>void;onChange:(item:UnitMedia)=>void
+}){
+  const [tracks,setTracks]=useState<CaptionTrack[]>([]),[track,setTrack]=useState(item.captions?String(item.captions.track):'');
+  const [extracted,setExtracted]=useState<ExtractedUnitCaptions|null>(null);
+  const [status,setStatus]=useState(''),[working,setWorking]=useState(false);
+  const lock=useRef(false),generation=useRef(0);
+  useEffect(()=>()=>{generation.current++;},[]);
+  const root='family/library/media/'+encodeURIComponent(item.media_id);
+  const selection=item.captions;
+  const update=(next:UnitCaptionSelection|null)=>{
+    const {captions:old,...rest}=item;
+    onChange(next?{...rest,captions:next}:rest);
+  };
+  async function run(work:(live:()=>boolean)=>Promise<void>){
+    if(disabled||lock.current)return;
+    lock.current=true;setWorking(true);setStatus('');onResolving(true);
+    const id=++generation.current;const live=()=>generation.current===id;
+    try{await work(live);}catch{if(live())setStatus('无法核对固定原字幕，请检查原视频或重新提取。');}
+    finally{if(live()){lock.current=false;setWorking(false);onResolving(false);}}
+  }
+  async function analyze(){
+    await run(async live=>{
+      const data=await familyRequest<{caption_tracks:CaptionTrack[]}>(root+'/analyze','POST',{confirm:true});
+      if(!live())return;
+      setTracks(data.caption_tracks.filter(t=>t.supported));
+      setExtracted(null);
+      setTrack(selection?String(selection.track):'');
+      if(!data.caption_tracks.some(t=>t.supported))setStatus('此视频没有支持的内嵌文字字幕。可直接观看或选关键画面；不会自动生成字幕。');
+    });
+  }
+  async function extract(index:number){
+    await run(async live=>{
+      const data=await familyRequest<ExtractedUnitCaptions>(root+'/captions','POST',{confirm:true,track:index});
+      if(!live())return;
+      if(data.media_sha!==item.sha256||data.track.index!==index||!/^[a-f0-9]{64}$/.test(data.track_sha))throw new Error('revision');
+      if(selection&&(selection.track!==index||selection.track_sha!==data.track_sha||
+        selection.cues.some(c=>!data.cues.some(x=>x.index===c.index&&x.start_ms===c.start_ms&&x.end_ms===c.end_ms&&x.text===c.text))))
+        throw new Error('selection changed');
+      setExtracted(data);setTrack(String(index));setStatus(selection?'已核对现有固定字幕，可继续选择。':'请选择原字幕中需要带读的句子。');
+    });
+  }
+  const selected=selection?.cues??[];
+  const available=extracted?.cues.filter(c=>plainCue(c)&&!selected.some(s=>s.index===c.index))??[];
+  const [choice,setChoice]=useState('');
+  const candidate=available.find(c=>String(c.index)===choice);
+  return <details><summary>Momo 原字幕陪学（可选 · {selected.length}/3）</summary>
+    <p>从同一内嵌文字字幕轨选择最多三句，固定原字幕和时间。它不是自动转写或画面识别，不作答、不计分。</p>
+    {selected.map((c,i)=><article key={c.index} className="caption-teaching-card">
+      <small>审核字幕 {i+1} · {cueSpan(c)}</small><p lang="en">{c.text}</p>
+      <div className="actions"><button type="button" className="secondary" disabled={disabled} onClick={()=>seek(c.start_ms)}>定位字幕 {i+1}</button>
+        <button type="button" className="secondary" disabled={disabled} onClick={()=>{const next=selected.filter(n=>n.index!==c.index);update(next.length&&selection?{...selection,cues:next}:null);setChoice('');}}>移除字幕 {i+1}</button></div>
+    </article>)}
+    {selection?<button type="button" className="secondary" disabled={disabled||working} onClick={()=>void extract(selection.track)}>重新核对固定字幕轨</button>:
+      <><button type="button" className="secondary" disabled={disabled||working} onClick={()=>void analyze()}>检查原视频字幕轨</button>
+      {!!tracks.length&&<><label>原字幕轨<select disabled={disabled||working} value={track} onChange={e=>{setTrack(e.target.value);setExtracted(null);setChoice('');}}>
+        <option value="">选择内嵌文字字幕</option>{tracks.map(t=><option key={t.index} value={t.index}>{t.index} · {t.language} · {t.codec}</option>)}</select></label>
+        <button type="button" className="secondary" disabled={disabled||working||!track} onClick={()=>void extract(Number(track))}>提取原字幕</button></>}</>}
+    {extracted&&selected.length<3&&available.length>0&&<><label>选择原字幕句子<select disabled={disabled||working} value={choice} onChange={e=>setChoice(e.target.value)}>
+      <option value="">选择需要陪读的一句</option>{available.map(c=><option key={c.index} value={c.index}>{cueSpan(c)} · {c.text}</option>)}</select></label>
+      {candidate&&<article className="caption-teaching-card"><small>{cueSpan(candidate)}</small><p lang="en">{candidate.text}</p>
+        <button type="button" className="secondary" disabled={disabled} onClick={()=>seek(candidate.start_ms)}>定位并核对原字幕</button>
+        <button type="button" disabled={disabled||working} onClick={()=>{
+          update({track:extracted.track.index,track_sha:extracted.track_sha,cues:[...selected,candidate].sort((a,b)=>a.index-b.index)});setChoice('');
+        }}>确认加入审核字幕</button></article>}</>}
+    {working&&<p role="status">本机正在检查原视频字幕…</p>}{status&&<p role="status">{status}</p>}
   </details>;
 }

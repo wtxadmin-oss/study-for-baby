@@ -323,6 +323,19 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     if companion_scenes:
         companion_pin["scenes"]=companion_scenes
     paired_brief["unit_media"]=[companion_pin]
+    unit_caption_pin=None
+    if companion_scenes:
+        from test_family_caption import caption_fixture
+        caption_dir=tmp_path/"unit-caption-recovery";caption_dir.mkdir()
+        caption_file=caption_fixture(caption_dir)
+        unit_caption_bytes=caption_file.read_bytes()
+        caption_upload=owner.post(family+"/library/media",files={"file":(caption_file.name,unit_caption_bytes,"video/webm")})
+        assert caption_upload.status_code==201,caption_upload.text
+        cid=caption_upload.json()["id"]
+        extracted=owner.post(family+"/library/media/"+cid+"/captions",json={"confirm":True,"track":1}).json()
+        unit_caption_pin={"page":2,"media_id":cid,"sha256":extracted["media_sha"],"label":"Watch the original video.",
+                          "captions":{"track":1,"track_sha":extracted["track_sha"],"cues":extracted["cues"]}}
+        paired_brief["unit_media"].append(unit_caption_pin)
     vocab=[{"page":1,"phrase":"school","explanation":"A place to learn."},{"page":2,"phrase":"table","explanation":"A piece of furniture."}]
     paired_brief["reader_vocabulary"]=vocab
     companion_path=source/"family-media"/owner_id.hex/companion.json()["id"].replace("-","")
@@ -350,6 +363,22 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         response=owner.post(paired_url+"/events",json=payload)
         assert response.status_code==200,response.text
         paired_room=response.json()
+    unit_caption_room=None
+    if unit_caption_pin:
+        assert paired_room["phase"]=="w-unit-media-2"
+        caption_url=paired_url+"/source-unit-captions/w-unit-media-2"
+        assert owner.get(caption_url).json()=={"cues":unit_caption_pin["captions"]["cues"]}
+        unit_caption_child=owner.post(family+"/learners",json={"label":"Synthetic caption recovery","consent":True}).json()["id"]
+        unit_caption_room=owner.post(family+"/learners/"+unit_caption_child+"/classrooms",json={"course_id":paired_course.json()["course_id"]}).json()
+        unit_caption_base="/api/classrooms/"+unit_caption_room["session_id"]
+        for kind,choice in (("continue",None),("continue",None),("continue",None),("picture","choice-a")):
+            payload={"event_id":str(uuid4()),"activity_id":unit_caption_room["phase"],"kind":kind}
+            if choice:payload["choice"]=choice
+            unit_caption_room=owner.post(unit_caption_base+"/events",json=payload).json()
+        unit_caption_url=unit_caption_base+"/source-unit-captions/w-unit-media-2"
+        assert owner.get(unit_caption_url).json()=={"cues":unit_caption_pin["captions"]["cues"]}
+        assert other.get(unit_caption_url).status_code==404
+        paired_room=owner.post(paired_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-unit-media-2","kind":"continue"}).json()
     first_attempt={"event_id":str(uuid4()),"activity_id":paired_room["phase"],"kind":"workbook_attempt"}
     paired_room=owner.post(paired_url+"/events",json=first_attempt).json()
     assert paired_room["phase"]=="w-workbook-2" and paired_room["workbook_progress"]["attempted"]==1
@@ -714,6 +743,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(private_room_page).status_code == 409
         assert negative.get(workbook_url).status_code==409
         assert negative.get(companion_replay).status_code==409
+        if unit_caption_room:
+            assert negative.get(unit_caption_url).status_code==409
         if companion_scenes:
             assert negative.get(companion_frames+"0").status_code==409
         assert negative.get(voice_audio_url).status_code==409
@@ -768,6 +799,11 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(workbook_url).content==workbook_png
         assert recovered.get(companion_url).json()==companion_room
         assert recovered.get(companion_replay).content==companion_bytes
+        if unit_caption_room:
+            assert recovered.get(unit_caption_base).json()==unit_caption_room
+            assert recovered.get(unit_caption_url).json()=={"cues":unit_caption_pin["captions"]["cues"]}
+            assert recovered.get(unit_caption_base+"/source-media?step_id=w-unit-media-2").content==unit_caption_bytes
+            assert recovered.get(unit_caption_base+"/source-unit-captions/w-unit-media-1").status_code==404
         for i,scene in enumerate(companion_scenes):
             response=recovered.get(companion_frames+str(i))
             assert response.status_code==200 and hashlib.sha256(response.content).hexdigest()==scene["frame_sha"]

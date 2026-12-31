@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {isUnitCaptionCue} from './paired-draft';
 import type {Classroom,SourceReview,CaptionReview} from './api';
 import {Asset} from './toys';
 import {MultiTranscriptMedia} from './multi-transcript-media';
@@ -156,13 +157,34 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
   const companion=room.activity?.unit_companion===true;
   const unitScenes=room.activity?.unit_scenes??[];
   const unitVisual=companion&&unitScenes.length>0;
-  const cues:CaptionReview[]=unitVisual?unitScenes.map((cue,index)=>({index,start_ms:cue.at_ms,end_ms:cue.at_ms,text:cue.description,frame_sha:cue.frame_sha})):room.caption_teaching??[];
+  const unitCaptionCount=companion?room.activity?.unit_caption_count??0:0;
+  const unitCaption=unitCaptionCount>0;
+  const [unitCues,setUnitCues]=useState<CaptionReview[]>([]);
+  const [captionState,setCaptionState]=useState<'loading'|'ready'|'failed'>('loading');
+  useEffect(()=>{
+    if(!unitCaption)return;
+    const controller=new AbortController();
+    setCaptionState('loading');setUnitCues([]);
+    void fetch('/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-unit-captions/'+encodeURIComponent(room.phase),
+      {cache:'no-store',signal:controller.signal}).then(async r=>{
+      if(!r.ok)throw new Error('captions unavailable');
+      const result:unknown=await r.json();
+      if(controller.signal.aborted)return;
+      if(typeof result!=='object'||result===null||!('cues' in result)||!Array.isArray(result.cues)||
+        result.cues.length!==unitCaptionCount||!result.cues.every(isUnitCaptionCue))throw new Error('captions changed');
+      setUnitCues(result.cues);setCaptionState('ready');
+    }).catch(()=>{if(!controller.signal.aborted)setCaptionState('failed');});
+    return ()=>controller.abort();
+  },[unitCaption,unitCaptionCount,room.session_id,room.phase,attempt]);
+  const cues:CaptionReview[]=unitVisual?unitScenes.map((cue,index)=>({index,start_ms:cue.at_ms,end_ms:cue.at_ms,text:cue.description,frame_sha:cue.frame_sha})):
+    unitCaption?unitCues:room.caption_teaching??[];
   const transcript=room.timed_source_kind==="transcript";
   const image=room.timed_source_kind==="image";
   const visual=room.timed_source_kind==="scene"||image||unitVisual;
   const [sceneIndex,setSceneIndex]=useState(0);
   const [seenScenes,setSeenScenes]=useState<number[]>([]);
-  const allScenesReady=!visual||cues.every(c=>seenScenes.includes(c.index));
+  const allScenesReady=unitCaption?captionState==='ready'&&cues.length===unitCaptionCount&&cues.every(c=>seenScenes.includes(c.index)):
+    !visual||cues.every(c=>seenScenes.includes(c.index));
   const clip=room.transcript_window;
   const clipStart=(clip?.start_ms??0)/1000,clipEnd=(clip?.end_ms??0)/1000;
   const source='/api/classrooms/'+encodeURIComponent(room.session_id)+'/source-media?retry='+attempt+
@@ -171,11 +193,11 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
   const companionPrompt=companion?room.activity?.prompt:null;
   const narrated=useRef(false);
   useEffect(()=>{
-    if(!companionPrompt||unitVisual||narrated.current||busy||document.hidden||!['ready','complete'].includes(state)
+    if(!companionPrompt||unitVisual||unitCaption||narrated.current||busy||document.hidden||!['ready','complete'].includes(state)
       ||player.current&&!player.current.paused)return;
     narrated.current=true;
     onReadCaption(companionPrompt);
-  },[companionPrompt,unitVisual,state,busy,onReadCaption]);
+  },[companionPrompt,unitVisual,unitCaption,state,busy,onReadCaption]);
   useEffect(()=>{
     const media=player.current;
     const pause=()=>media?.pause();
@@ -235,8 +257,16 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
     onReadCaption(cue.text);
   };
   const narratedFrames=useRef<number[]>([]);
+  useEffect(()=>{
+    const current=unitCaption&&captionState==='ready'&&['ready','complete'].includes(state)?unitCues[sceneIndex]:undefined;
+    if(!current||busy||document.hidden)return;
+    setSeenScenes(old=>old.includes(current.index)?old:[...old,current.index]);
+    if(player.current?.paused&&!narratedFrames.current.includes(current.index)){
+      narratedFrames.current.push(current.index);onReadCaption(current.text);
+    }
+  },[unitCaption,captionState,state,unitCues,sceneIndex,busy,onReadCaption]);
   const props={controls:true,preload:'metadata',src:source,onPlay:playing,onEnded:ended,onError:fail,
-    onSeeking:unitVisual?onStopPlayback:undefined,
+    onSeeking:unitVisual||unitCaption?onStopPlayback:undefined,
     onTimeUpdate:position,onSeeked:position,
     onLoadedMetadata:loaded,style:{width:'100%',maxHeight:'55vh'},'aria-label':'家庭原素材'};
   const mediaElement=kind==='video'?<video key={attempt} ref={node=>{player.current=node;}} {...props} playsInline/>:
@@ -247,13 +277,13 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
     <h2>{companion?'和 Momo 看补充素材':'和 Momo 看原素材'}</h2>
     <p>{companion?'这是家长选的补充图片或视频，不是教材原页；看完或跳过都能继续原书课堂。':'先看或听家长选好的内容，之后再做对应的补充练习。素材不会发给模型。'}</p>
     {companionPrompt&&<div>
-      {unitVisual&&(state==='loading'||state==='failed')?<UnitSceneCoach text={companionPrompt} waitingLabel="Momo 等画面准备好"/>:
+      {(unitVisual||unitCaption)&&(state==='loading'||state==='failed'||unitCaption&&captionState!=='ready')?<UnitSceneCoach text={companionPrompt} waitingLabel={unitCaption?"Momo 等原字幕准备好":"Momo 等画面准备好"}/>:
         <p lang="en" className="prompt">{companionPrompt}</p>}
       <button type="button" className="secondary" disabled={busy||state==='loading'||state==='failed'}
         onClick={()=>{player.current?.pause();narrated.current=true;onReadCaption(companionPrompt);}}>听 Momo 说</button>
     </div>}
     {clip&&<p role="status">本课只学习原素材 {clipStart.toFixed(3)}–{clipEnd.toFixed(3)} 秒选段，未转写其余内容。</p>}
-    {!unitVisual&&mediaElement}
+    {!unitVisual&&!unitCaption&&mediaElement}
     {visual&&cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label="Momo 审核画面带学" className="studio-current">
       <h3>{image?"和 Momo 一起看原图":"和 Momo 看这 "+cues.length+" 个画面"}</h3>
       <p>{unitVisual?"先跟 Momo 看全部审核画面，再播放原视频到结束。两部分都完成才继续原书；不计分。":image?"观察原图，逐条听家长审核的描述；不代表机器识别。":"逐张看家长核对的原视频画面，再听 Momo 读描述。画面附近时间仅为定位，不代表机器理解。"}</p>
@@ -278,8 +308,25 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
       </article>
       {!allScenesReady&&<p role="status">{image?"请先查看所有审核描述。":"请先查看所有审核画面。"}</p>}
     </section>}
-    {unitVisual&&<div><h3>观看原视频</h3>{mediaElement}</div>}
-    {!visual&&cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label={transcript?"Momo 核对后的转写带读":"Momo 原字幕带读"} className="studio-current">
+    {unitCaption&&captionState==='ready'&&cues[sceneIndex]&&(state==='ready'||state==='complete')&&<section aria-label="Momo 原字幕陪学" className="studio-current">
+      <h3>和 Momo 读这 {cues.length} 句原字幕</h3>
+      <p>先逐句看家长核对的原字幕，再播放完整补充视频到结束。字幕不是机器转写或听懂证明，不计分。</p>
+      <article className="caption-teaching-card">
+        <small>字幕 {sceneIndex+1} / {cues.length} · {(cues[sceneIndex].start_ms/1000).toFixed(3)}–{(cues[sceneIndex].end_ms/1000).toFixed(3)} 秒</small>
+        <UnitSceneCoach text={cues[sceneIndex].text} waitingLabel="Momo 等你跟读"/>
+        <div className="actions"><button type="button" className="secondary" disabled={busy} onClick={()=>seek(cues[sceneIndex])}>定位原字幕</button>
+          <button type="button" disabled={busy} onClick={()=>read(cues[sceneIndex])}>听 Momo 读字幕</button></div>
+        <div className="actions"><button type="button" className="secondary" disabled={busy||sceneIndex===0} onClick={()=>{player.current?.pause();onStopPlayback();setSceneIndex(i=>i-1);}}>上一句字幕</button>
+          <button type="button" disabled={busy||sceneIndex===cues.length-1} onClick={()=>{player.current?.pause();onStopPlayback();setSceneIndex(i=>i+1);}}>下一句字幕</button></div>
+      </article>
+      {!allScenesReady&&<p role="status">请先查看全部审核字幕。</p>}
+    </section>}
+    {unitCaption&&captionState==='loading'&&<p role="status">正在核对固定原字幕…</p>}
+    {unitCaption&&captionState==='failed'&&<div role="alert">固定原字幕暂不可用，请重试或跳过补充视频。<button type="button" className="secondary" onClick={()=>{
+      player.current?.pause();onStopPlayback();setSeenScenes([]);setSceneIndex(0);narratedFrames.current=[];setState('loading');setAttempt(n=>n+1);
+    }}>重试核对原字幕</button></div>}
+    {(unitVisual||unitCaption)&&<div><h3>观看原视频</h3>{mediaElement}</div>}
+    {!visual&&!unitCaption&&cues.length>0&&(state==='ready'||state==='complete')&&<section aria-label={transcript?"Momo 核对后的转写带读":"Momo 原字幕带读"} className="studio-current">
       <h3>和 Momo 一起读这 {cues.length} 段</h3>
       <p>{transcript?"家长听原音确认或校对后的离线转写。可定位对应时间并听 Momo 读，不代表已验证发音或画面。":"家长核对的原字幕。可定位到对应位置，或暂停视频听 Momo 读；字幕不代表已验证声音和画面。"}</p>
       {cues.map((cue,i)=><article key={cue.index} className={'caption-teaching-card'+(mediaTime>=cue.start_ms&&mediaTime<cue.end_ms?' is-current':'')}>
@@ -292,8 +339,8 @@ function SingleOriginalMedia({room,busy,onStopPlayback,onReadCaption,onContinue,
     {state==='loading'&&<p role="status">正在加载原素材…</p>}
     {state==='ready'&&<p>{clip?'播放到选段结束后再继续。':'播放到结束后再继续。'}</p>}
     {state==='failed'&&<div role="alert">原素材暂不可用，可重试或跳过，不会记录为已观看。{room.caption_course&&(visual?' 本次画面理解题将保持未验证。':transcript?' 本次语音转写理解题将保持未验证。':' 本次字幕理解题将保持未验证。')}
-      <button type="button" className="secondary" onClick={()=>{onStopPlayback();setMediaTime(0);setSeenScenes([]);setSceneIndex(0);setState('loading');setAttempt(n=>n+1);}}>重试加载原素材</button></div>}
-    {state==='complete'&&<p role="status">{unitVisual?'补充视频已播放到结束。':companion?'补充素材已显示或播放到结束。':clip?'所选原素材片段已播放到结束。':'原素材已显示或播放到结束。'}还不能判断是否理解。</p>}
+      <button type="button" className="secondary" onClick={()=>{onStopPlayback();setMediaTime(0);setSeenScenes([]);setSceneIndex(0);narratedFrames.current=[];setState('loading');setAttempt(n=>n+1);}}>重试加载原素材</button></div>}
+    {state==='complete'&&<p role="status">{unitVisual||unitCaption?'补充视频已播放到结束。':companion?'补充素材已显示或播放到结束。':clip?'所选原素材片段已播放到结束。':'原素材已显示或播放到结束。'}还不能判断是否理解。</p>}
     <div className="actions"><button disabled={busy||state!=='complete'||!allScenesReady} onClick={()=>{player.current?.pause();onContinue();}}>{companion?'看完了，继续原书课堂':'看完了，继续练习'}</button>
       <button disabled={busy} className="secondary" onClick={()=>{player.current?.pause();onSkip();}}>{room.caption_course?(visual?'结束本次课堂（画面未验证）':transcript?'结束本次课堂（转写未验证）':'结束本次课堂（字幕未验证）'):companion?'跳过补充素材，继续课堂':'跳过原素材（未验证）'}</button></div>
   </section>;

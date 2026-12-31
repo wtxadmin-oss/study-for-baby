@@ -7,7 +7,16 @@ export const newExercise=(page:number):Exercise=>({key:crypto.randomUUID(),page,
 
 type SavedExercise={page:number;printed_page:number|null;label:string;hint:string;scan_region:WorkbookRegion|null;audio:AudioRequirement|null};
 export type UnitScene={at_ms:number;frame_sha:string;description:string};
-export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[]};
+export type UnitCaptionCue={index:number;start_ms:number;end_ms:number;text:string};
+export function isUnitCaptionCue(value:unknown):value is UnitCaptionCue{
+  return typeof value==='object'&&value!==null&&'index' in value&&'start_ms' in value&&'end_ms' in value&&'text' in value&&
+    typeof value.index==='number'&&Number.isInteger(value.index)&&value.index>=0&&value.index<200&&
+    typeof value.start_ms==='number'&&Number.isInteger(value.start_ms)&&
+    typeof value.end_ms==='number'&&Number.isInteger(value.end_ms)&&value.start_ms>=0&&value.end_ms<=3600000&&value.end_ms>value.start_ms&&
+    typeof value.text==='string'&&!!value.text.trim()&&value.text.length<=600&&!/[<>\u0000-\u001f]|:\/\//.test(value.text);
+}
+export type UnitCaptionSelection={track:number;track_sha:string;cues:UnitCaptionCue[]};
+export type UnitMedia={page:number;media_id:string;sha256:string;label:string;scenes?:UnitScene[];captions?:UnitCaptionSelection};
 export type VocabularyNote=ReaderVocabulary&{page:number};
 export type PairedDraft={objective:string;checks:ReadingCheck[];exercises:SavedExercise[];pupil_audio:(AudioRequirement&{page:number})[];unit_media?:UnitMedia[];reader_vocabulary?:VocabularyNote[]};
 export type DraftReceipt={manifest_id:string;manifest_digest:string;revision:number;draft:PairedDraft|null;updated_at:string|null};

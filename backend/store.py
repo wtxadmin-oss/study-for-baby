@@ -242,6 +242,9 @@ class PostgreSQL:
             pin=(source or {}).get("unit_media_pins",{}).get(activity["id"],{})
             if pin.get("scenes"):
                 activity["unit_scenes"]=pin["scenes"]
+            if pin.get("captions"):
+                # Only a count is projected; verified cues use the phase-bound endpoint.
+                activity["unit_caption_count"]=len(pin["captions"]["cues"])
         if activity.get("kind")=="reading" and source and source.get("reader_vocabulary"):
             from reader_vocabulary import public_notes
             if notes:=public_notes(source,activity):

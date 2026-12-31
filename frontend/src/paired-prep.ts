@@ -1,4 +1,4 @@
-import type {PairedDraft,Exercise} from './paired-draft';
+import type {PairedDraft,Exercise,UnitCaptionSelection} from './paired-draft';
 
 export const prepSteps = ['goal','reading','workbook','review'] as const;
 export type PrepStep = typeof prepSteps[number];
@@ -35,7 +35,8 @@ export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,w
     media.some(m=>!inRange(m.page,pupil)||!text(m.label)||!/^[a-f0-9]{64}$/.test(m.sha256)||
       (m.scenes??[]).length>3||(m.scenes??[]).some((s,i,all)=>!Number.isInteger(s.at_ms)||s.at_ms<0||s.at_ms>=3600000||
         !text(s.description)||/[<>\u0000-\u001f]|:\/\//.test(s.description)||!/^[a-f0-9]{64}$/.test(s.frame_sha)||i>0&&all[i-1].at_ms>=s.at_ms)||
-      new Set((m.scenes??[]).map(s=>s.frame_sha)).size!==(m.scenes??[]).length))
+      new Set((m.scenes??[]).map(s=>s.frame_sha)).size!==(m.scenes??[]).length||
+      !!m.captions&&(!validCaptions(m.captions)||!!m.scenes?.length)))
     issues.reading.push('重新核对补充素材的位置、提示和固定版本。');
   if(exercises.length<1||exercises.length>12||!ordered(exercises)||exercises.some(e=>!inRange(e.page,workbook)||
     e.printed_page!==null&&(!Number.isInteger(e.printed_page)||e.printed_page<1||e.printed_page>9999)))
@@ -49,5 +50,12 @@ export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,w
   if(exercises.some(e=>!e.confirm_reviewed))
     issues.workbook.push('逐道核对原题和提示，完成本次勾选。');
   return issues;
+}
+function validCaptions(selection:UnitCaptionSelection){
+  return Number.isInteger(selection.track)&&selection.track>=0&&selection.track<=7&&/^[a-f0-9]{64}$/.test(selection.track_sha)&&
+    selection.cues.length>=1&&selection.cues.length<=3&&selection.cues.every((c,i,all)=>
+      Number.isInteger(c.index)&&c.index>=0&&c.index<200&&Number.isInteger(c.start_ms)&&Number.isInteger(c.end_ms)&&
+      c.start_ms>=0&&c.end_ms<=3600000&&c.end_ms>c.start_ms&&text(c.text,600)&&!/[<>\u0000-\u001f]|:\/\//.test(c.text)&&
+      (i===0||all[i-1].index<c.index&&all[i-1].start_ms<=c.start_ms));
 }
 export function prepComplete(issues:PrepIssues){return Object.values(issues).every(items=>items.length===0);}

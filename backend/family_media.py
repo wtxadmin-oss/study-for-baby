@@ -115,7 +115,7 @@ def install_classroom_media(app,database,cookie_name):
                 if step_id!=activity["id"]:
                     raise HTTPException(404,"No companion in the requested activity.")
                 from unit_media import checked_companion
-                path,mime=checked_companion(db,source,activity["id"],activity["media_sha"],activity["media_kind"],activity["prompt"],verify_scenes=False)
+                path,mime=checked_companion(db,source,activity["id"],activity["media_sha"],activity["media_kind"],activity["prompt"],verify_teaching=False)
                 return FileResponse(path,media_type=mime,content_disposition_type="inline",
                                     headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
             if source.get("transcript_windows"):
@@ -132,6 +132,29 @@ def install_classroom_media(app,database,cookie_name):
             path,_=checked_media(owner["family_id"],row,source["media_sha"])
         return FileResponse(path,media_type=row["mime"],content_disposition_type="inline",
                             headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+    @app.get("/api/classrooms/{sid}/source-unit-captions/{step_id}")
+    def unit_captions(sid:UUID,step_id:str,request:Request,response:Response):
+        from unit_media import checked_companion,bindings
+        room=database.restore(sid,request.cookies.get(cookie_name(sid)),require_browser_token=True)
+        activity=room.get("activity") or {}
+        if (not activity.get("unit_companion") or activity.get("id")!=step_id
+                or not activity.get("unit_caption_count")):
+            raise HTTPException(404,"No reviewed companion subtitle for this activity.")
+        with database.transaction() as db:
+            owner=db.execute("""SELECT f.family_id,f.source_snapshot FROM family_courses f
+                JOIN classrooms c USING(course_id,version) JOIN learners l ON l.id=c.learner_id
+                WHERE c.session_id=%s AND l.family_id=f.family_id AND c.phase=%s
+                AND c.expires_at>now() FOR SHARE OF c""",(sid,step_id)).fetchone()
+            if not owner:
+                raise HTTPException(404,"No reviewed companion subtitle for this activity.")
+            source=owner["source_snapshot"]
+            pin=bindings(source).get(step_id,{})
+            if source.get("reader_owner")!=str(owner["family_id"]) or not pin.get("captions"):
+                raise HTTPException(404,"No reviewed companion subtitle for this activity.")
+            checked_companion(db,source,step_id,activity["media_sha"],activity["media_kind"],activity["prompt"])
+        response.headers["Cache-Control"]="private, no-store"
+        return {"cues":pin["captions"]["cues"]}
 
     @app.get("/api/classrooms/{sid}/source-unit-scene/{step_id}/{index}")
     def unit_scene(sid: UUID, step_id: str, index: int, request: Request):
@@ -153,7 +176,7 @@ def install_classroom_media(app,database,cookie_name):
             pin=bindings(source).get(step_id,{})
             if source.get("reader_owner")!=str(owner["family_id"]) or pin.get("scenes")!=scenes:
                 raise HTTPException(404,"No reviewed companion frame for this activity.")
-            path,mime=checked_companion(db,source,step_id,activity["media_sha"],activity["media_kind"],activity["prompt"],verify_scenes=False)
+            path,mime=checked_companion(db,source,step_id,activity["media_sha"],activity["media_kind"],activity["prompt"],verify_teaching=False)
             cue=scenes[index]
             data,_=decode_frame(path,mime,cue["at_ms"],cue["frame_sha"])
             checked_media(owner["family_id"],{"id":UUID(pin["media_id"]),"size":pin["size"],"mime":mime},pin["sha256"])

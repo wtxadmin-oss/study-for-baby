@@ -550,7 +550,8 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
               <small>正确：{check.correct||'未填'} · 其他：{check.alternate||'未填'} · 原页证据：{check.evidence||'未填'}</small>
             </div>)}
             {unitMedia.filter(item=>item.page===page).map(item=><div className="sfb-prep-timeline-item" key={item.page}><strong>家庭补充素材</strong><p lang="en">{item.label}</p><small>固定版本 {item.sha256.slice(0,12)} · 不计分</small>
-              {item.scenes?.map(scene=><p key={scene.frame_sha} lang="en">{(scene.at_ms/1000).toFixed(3)}s · {scene.description}</p>)}</div>)}
+              {item.scenes?.map(scene=><p key={scene.frame_sha} lang="en">{(scene.at_ms/1000).toFixed(3)}s · {scene.description}</p>)}
+              {item.captions?.cues.map(c=><p key={c.index} lang="en">原字幕 {(c.start_ms/1000).toFixed(3)}–{(c.end_ms/1000).toFixed(3)}s · {c.text}</p>)}</div>)}
           </article>)}
           <h4>读完原书后 · 配套练习</h4>
           {exercises.map((exercise,index)=><article key={exercise.key}><strong>原题 {index+1} · PDF {exercise.page}</strong><p lang="en">{exercise.label||'尚未填写原题'}</p><small>提示：{exercise.hint||'未填'} · {exercise.confirm_reviewed?'本次已核对':'尚未核对'}{exercise.audio?' · 原音 '+(exercise.audio.track_label||'待填写')+(exercise.audio.media_id?'':'（未提供）'):''}</small></article>)}

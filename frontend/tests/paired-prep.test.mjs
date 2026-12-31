@@ -44,3 +44,17 @@ test('optional original vocabulary is retained in the draft, bounded and validat
   for(const notes of [[{...note,page:7}],[{...note,phrase:''}],[{...note,explanation:'<script>'}],[note,{...note,phrase:'GREEN CHAIR'}]])
     assert.equal(prepComplete(prepIssues(packet(notes),[exercise],pupil,workbook)),false);
 });
+
+test('unit subtitle cues retain exact track identity and exclude mixed frames or duplicate timings',()=>{
+  const cue={index:0,start_ms:20,end_ms:400,text:'A blue kite.'};
+  const captions={track:1,track_sha:'a'.repeat(64),cues:[cue,{...cue,index:2,start_ms:500,end_ms:900}]};
+  const pin={page:4,media_id:'test',sha256:'b'.repeat(64),label:'Watch.',captions};
+  assert.deepEqual(pairedDraftPayload('Learn',[check],[exercise],{},[pin]).unit_media,[pin]);
+  assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[pin])),true);
+  for(const invalid of [{...pin,captions:{...captions,cues:[cue,cue]}},
+    {...pin,captions:{...captions,cues:[{...cue,start_ms:800}]}},
+    {...pin,captions:{...captions,track_sha:'bad'}},
+    {...pin,captions:{...captions,cues:[{...cue,text:'<a>'}]}},
+    {...pin,scenes:[{at_ms:20,frame_sha:'a'.repeat(64),description:'Frame.'}]}])
+    assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[invalid])),false);
+});
