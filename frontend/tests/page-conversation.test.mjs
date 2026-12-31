@@ -1,0 +1,45 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {pageConversationPlan,startPageConversation,advancePageConversation,pausePageConversation,conversationHint} from '../src/page-conversation.ts';
+import {sourcePassages} from '../src/speaking-coach.ts';
+const planFor=(source,cues)=>pageConversationPlan(source,sourcePassages(source),cues);
+const notes=[{phrase:'table',explanation:'A piece of furniture.'},{phrase:'chair',explanation:'For sitting.'}];
+test('three ungraded turns use only the current original text and reviewed vocabulary, with no learner text retained',()=>{
+ const plan=planFor('The book is on the table. A chair is nearby.',notes);
+ assert.equal(plan.line,'The book is on the table.');
+ assert.deepEqual(plan.vocabulary,notes[0]);
+ const first=startPageConversation(plan);
+ assert.match(first.prompt,/The book is on the table/);
+ const second=advancePageConversation(first,'confirm','private synthetic words');
+ assert.equal(second.turn,1);
+ assert.match(second.prompt,/A piece of furniture/);
+ assert.ok(!JSON.stringify(second).includes('private synthetic'));
+ const third=advancePageConversation(second,'confirm','This table is blue.');
+ assert.match(third.prompt,/use table in a sentence/);
+ assert.ok(!JSON.stringify(third).includes('This table is blue'));
+ const done=advancePageConversation(third,'skip');
+ assert.equal(done.turn,3);assert.equal(done.confirmed,2);assert.equal(done.skipped,1);
+ assert.equal(advancePageConversation(done,'confirm','not another turn'),done);
+});
+test('nonmatching or ambiguous input gives neutral scaffolding, never correctness, cannot skip while paused',()=>{
+ const initial=startPageConversation(planFor('A red ball. A book.',[{phrase:'book',explanation:'Pages to read.'}]));
+ assert.equal(advancePageConversation(initial,'confirm','  '),initial);
+ assert.equal(advancePageConversation(initial,'confirm','a'.repeat(301)),initial);
+ const paused=pausePageConversation(initial,true);
+ assert.equal(advancePageConversation(paused,'skip'),paused);
+ const second=advancePageConversation(pausePageConversation(paused,false),'skip');
+ const third=advancePageConversation(second,'confirm','notebook');
+ assert.match(third.prompt,/Look at the page again/);
+ assert.ok(!JSON.stringify(third).includes('notebook'));
+ assert.match(conversationHint(second),/Pages to read/);
+ assert.equal(third.confirmed,1);
+ assert.equal(third.skipped,1);
+});
+test('only an actual source line creates an offer; notes from another source are not used',()=>{
+ assert.equal(planFor('',notes),null);
+ assert.equal(planFor('12. 34.',notes),null);
+ const plan=planFor('A red ball.',notes);
+ assert.equal(plan.vocabulary,null);
+ const state=advancePageConversation(startPageConversation(plan),'confirm','ball');
+ assert.match(state.prompt,/Tell me one word you see/);
+});

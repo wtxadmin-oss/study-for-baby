@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,useSyncExternalStore,type RefObject} from 'react';
 import {coachIntent,coachReply,sourceCoachReply,sourcePassages,sourceVoiceRequestIntent,guidedCoachIntent,guidedCoachReply,vocabularyIntent,vocabularyReply,type VocabularyCue,type SourceCoachMode,type CoachAction,type CoachPace,type CoachReply} from './speaking-coach';
 import {spokenChoice} from './spoken-choice';
+import {pageConversationPlan,startPageConversation,advancePageConversation,pausePageConversation,conversationLabels,conversationHint,type PageConversation,type PageConversationPlan} from './page-conversation';
 import {teacherAudio} from './teacher-audio';
 import {TeacherAvatar} from './teacher-avatar';
 import {createNativeRecorder,nativeRecordingMime,supportedNativeFormats} from './native-recording-format';
@@ -8,7 +9,7 @@ import {createNativeRecorder,nativeRecordingMime,supportedNativeFormats} from '.
 type SpeechPanelProps={
   sessionId:string;activityId:string;approvedPrompt:string;onTranscript?:(value:string)=>void;
   choiceOptions?:readonly {id:string;label:string}[];onChoice?:(id:string)=>void;
-  sourceMode?:SourceCoachMode;disabled?:boolean;initialGuided?:boolean;vocabulary?:readonly VocabularyCue[];
+  sourceMode?:SourceCoachMode;disabled?:boolean;initialGuided?:boolean;conversationPlan?:PageConversationPlan;onCloseConversation?:()=>void;vocabulary?:readonly VocabularyCue[];
   onRead:(text:string,pace?:CoachPace)=>void;onStopRead:()=>void;onPauseTeacher:()=>void;onCaptureChange:(active:boolean)=>void
 };
 
@@ -18,23 +19,38 @@ function GuidedTeacher({waiting}:{waiting:boolean}){
 }
 
 export function SourceCoach(props:SpeechPanelProps & {sourceMode:SourceCoachMode}) {
-  const [open,setOpen]=useState<'help'|'guided'|null>(null);
+  const [open,setOpen]=useState<'help'|'guided'|'conversation'|null>(null);
   const passages=props.sourceMode==='reading'?sourcePassages(props.approvedPrompt):[];
+  const conversationPlan=props.sourceMode==='reading'?pageConversationPlan(props.approvedPrompt,passages,props.vocabulary??[]):null;
   return <section className="studio-current" aria-label="原书课堂互动">
     <div className="coach-actions source-coach-actions">
+      {!open&&conversationPlan&&<button type="button" disabled={props.disabled} onClick={()=>{
+        if(document.hidden)return;props.onPauseTeacher();setOpen('conversation');props.onRead(startPageConversation(conversationPlan).prompt);
+      }}>和 Momo 聊聊这页</button>}
       {!open&&passages.length>1&&<button type="button" disabled={props.disabled} onClick={()=>{
         props.onPauseTeacher();setOpen('guided');props.onRead(passages[0]);
       }}>Momo 分句带读</button>}
       {!open&&!!props.vocabulary?.length&&<button type="button" className="secondary" disabled={props.disabled} onClick={()=>setOpen('help')}>Momo 讲词汇</button>}
       <button type="button" className="secondary" disabled={props.disabled} aria-expanded={open!==null}
-        onClick={()=>setOpen(value=>value?null:'help')}>{open?'收起 Momo 互动':'请 Momo 帮忙'}</button>
+        onClick={()=>setOpen(value=>value?null:'help')}>{open==='conversation'?'结束这次交流':open?'收起 Momo 互动':'请 Momo 帮忙'}</button>
     </div>
-    {open&&<SpeechPanel {...props} initialGuided={open==='guided'}/>}
+    {open&&<SpeechPanel {...props} initialGuided={open==='guided'} conversationPlan={open==='conversation'?conversationPlan??undefined:undefined} onCloseConversation={()=>setOpen(null)}/>}
   </section>;
 }
 
-export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,choiceOptions,onChoice,disabled=false,initialGuided=false,vocabulary=[]}:SpeechPanelProps) {
+export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,onRead,onStopRead,onPauseTeacher,onCaptureChange,sourceMode,choiceOptions,onChoice,disabled=false,initialGuided=false,conversationPlan,onCloseConversation,vocabulary=[]}:SpeechPanelProps) {
   const choiceMode=choiceOptions!==undefined;
+  const conversationMode=!!conversationPlan&&sourceMode==='reading'&&!choiceMode;
+  const [conversation,setConversation]=useState<PageConversation|null>(()=>conversationMode?startPageConversation(conversationPlan!):null);
+  const conversationRef=useRef(conversation);
+  type VoiceDraft={target:'own_computer'|'private_server';revision:string};
+  const [voiceDraft,setVoiceDraftState]=useState<VoiceDraft|null>(null);
+  const voiceDraftRef=useRef<VoiceDraft|null>(null);
+  const setVoiceDraft=(next:VoiceDraft|null)=>{voiceDraftRef.current=next;setVoiceDraftState(next);};
+  const confirmAbort=useRef<AbortController|null>(null);
+  const [confirming,setConfirming]=useState(false);
+  const setPageConversation=(next:PageConversation|null)=>{conversationRef.current=next;setConversation(next);};
+  const abortConfirm=()=>{confirmAbort.current?.abort();confirmAbort.current=null;setConfirming(false);};
   const passages=sourceMode==='reading'?sourcePassages(approvedPrompt):[];
   const [guideIndex,setGuideIndex]=useState<number|null>(()=>initialGuided&&passages.length>1?0:null);
   const currentPassage=guideIndex===null?null:passages[guideIndex]??null;
@@ -63,6 +79,22 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   const cleanup=useRef<()=>void>(()=>{});
   const stop=useRef<()=>void>(()=>{});
   const base='/api/classrooms/'+encodeURIComponent(sessionId)+'/media';
+  const conversationUrl=base+'/conversation?activity_id='+encodeURIComponent(activityId);
+  async function conversationGrant(signal:AbortSignal){
+    const bounded=new AbortController();
+    const abort=()=>bounded.abort();
+    if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+    const timer=window.setTimeout(abort,5000);
+    try{
+      const r=await fetch(conversationUrl,{cache:'no-store',signal:bounded.signal});
+      const data=r.ok?await r.json():null;
+      return data?.available===true&&(data.target==='private_server'||data.target==='own_computer')&&typeof data.revision==='string'&&
+        /^[0-9]{1,19}$/.test(data.revision)?{target:data.target as 'own_computer'|'private_server',revision:data.revision}:null;
+    }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+  }
+  const clearVoiceDraft=(message:string)=>{
+    setVoiceDraft(null);setText('');setNotice(message);abortConfirm();onStopRead();
+  };
   const invalidateDialogue=()=>{run.current++;dialogueAbort.current?.abort();dialogueAbort.current=null;};
   const clearDialogue=()=>{invalidateDialogue();setWaiting(false);setFeedback('');};
   const resetCapture=()=>{
@@ -78,6 +110,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   const cancelCapture=()=>{
     resetCapture();
     setCapturing(false);setRecording(false);setCapturePurpose(null);
+    if(conversationMode){setVoiceDraft(null);setText('');}
     setNotice('录音已取消，回到课堂后可重新开始。');
   };
   useEffect(()=>{
@@ -99,21 +132,34 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   },[base,sourceMode,choiceMode]);
   useEffect(()=>{
     setCapturing(false);setRecording(false);setCapturePurpose(null);setNotice('');setText('');setChoiceDraft(false);setCoach(null);setUsedAsRequest(false);setPaused(false);clearDialogue();
-    return ()=>{invalidateDialogue();resetCapture();onStopRead();};
+    if(conversationMode){setVoiceDraft(null);abortConfirm();}
+    return ()=>{invalidateDialogue();confirmAbort.current?.abort();resetCapture();onStopRead();};
   },[base,activityId]);
   useEffect(()=>{
-    const pause=()=>{clearDialogue();if(captureActive.current)cancelCapture();if(choiceMode){setText('');setChoiceDraft(false);setNotice('');}};
+    const pause=()=>{clearDialogue();if(captureActive.current)cancelCapture();if(choiceMode){setText('');setChoiceDraft(false);setNotice('');}
+      if(conversationMode){clearVoiceDraft('已清除本轮文字，回来后可继续。');
+        if(conversationRef.current)setPageConversation(pausePageConversation(conversationRef.current,true));}
+    };
     const onVisibility=()=>{if(document.hidden)pause();};
     document.addEventListener('visibilitychange',onVisibility);
     window.addEventListener('pagehide',pause);
     return ()=>{
       document.removeEventListener('visibilitychange',onVisibility);
       window.removeEventListener('pagehide',pause);
-      resetCapture();
+      confirmAbort.current?.abort();resetCapture();
     };
   },[]);
+  useEffect(()=>{
+    if(!conversationMode||!voiceDraft)return;
+    let active=true,checking=false;const controller=new AbortController();
+    const check=async()=>{if(checking)return;checking=true;try{const grant=await conversationGrant(controller.signal);
+      if(active&&voiceDraftRef.current===voiceDraft&&(!grant||grant.target!==voiceDraft.target||grant.revision!==voiceDraft.revision))clearVoiceDraft('语音授权已变化，本轮识别文字已清除。可重新录音或输入文字。');
+    }catch{if(active&&voiceDraftRef.current===voiceDraft&&!controller.signal.aborted)clearVoiceDraft('无法核对语音授权，本轮识别文字已清除。');}finally{checking=false;}};
+    const timer=window.setInterval(()=>void check(),3000);
+    return ()=>{active=false;clearInterval(timer);controller.abort();};
+  },[voiceDraft,conversationMode,conversationUrl]);
   async function begin(purpose:'draft'|'request'='draft') {
-    if(disabled||captureActive.current||document.hidden||!speechMode)return;
+    if(disabled||captureActive.current||document.hidden||!speechMode||conversationMode&&(conversationRef.current!==conversation||confirmAbort.current!==null||conversationRef.current?.paused||conversationRef.current?.turn===3||speechMode!=='local'))return;
     const local=speechMode==='local';
     const privateServer=local&&speechTarget==='private_server';
     const destination=privateServer?'通过 HTTPS 发给私有试点服务器离线转写（不是手机本地识别）':'发送给自己的电脑离线转写（不是手机本地识别）';
@@ -121,7 +167,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const unsupported='当前浏览器不支持兼容的离线录音格式，可使用文字或求助按钮。';
     const candidates=local?supportedNativeFormats(mime=>MediaRecorder.isTypeSupported(mime)):[];
     if(local&&!candidates.length){setNotice(unsupported);return;}
-    if(!window.confirm(choiceMode?'本次最多录音 5 秒，'+destination+'。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
+    if(!window.confirm(conversationMode?'本轮最多录音 5 秒，'+destination+'。不外发、不保存。核对文字后才继续这次交流，不评分、不翻页。':choiceMode?'本次最多录音 5 秒，'+destination+'。不外发、不保存录音或识别文字。只有你确认选择后才会提交答案。':purpose==='request'
       ?(privateServer?'本次私有试点服务器英文语音求助，':'本次本机英文语音求助，')+'最多录音 5 秒，'+destination+'。仅明确称呼 Momo 的重复、慢读、求助、等待指令会直接回应。不交给外部服务、不保存录音或转写、不评分、不翻页。'
       :local?(privateServer?'本次最多录音 5 秒，'+destination+'，不交给外部服务、不保存录音或转写记录。可以改用文字。':'本次最多录音 5 秒，发送给你自己的电脑上的离线语音模型（不是手机本地识别），不交给外部服务、不保存录音或转写记录。可以改用文字。'):'允许本次将最多 5 秒的麦克风录音发送给已配置的个人语音服务？不录制则可直接输入文字。'))return;
     if(document.hidden)return;
@@ -129,7 +175,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     const current=speechRun.current;
     captureActive.current=true;
     onCaptureChange(true);
-    setCapturing(true);setCapturePurpose(purpose);setText('');setChoiceDraft(false);setCoach(null);setUsedAsRequest(false);clearDialogue();setNotice('正在请求麦克风权限…');
+    setCapturing(true);setCapturePurpose(purpose);setText('');setVoiceDraft(null);setChoiceDraft(false);setCoach(null);setUsedAsRequest(false);clearDialogue();setNotice('正在请求麦克风权限…');
     const live=()=>speechRun.current===current&&!document.hidden;
     const finish=(message:string)=>{
       if(!live())return;
@@ -138,6 +184,15 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
     };
     try {
       let privateTicket:string|undefined;
+      let turnGrant:{target:'own_computer'|'private_server';revision:string}|null=null;
+      if(conversationMode){
+        const abort=new AbortController();cleanup.current=()=>abort.abort();
+        turnGrant=await conversationGrant(abort.signal);
+        if(!live())return;
+        if(!turnGrant||turnGrant.target!==speechTarget){
+          setSpeechMode(null);finish('本轮未获当前离线语音授权，可以输入文字。');return;
+        }
+      }
       if(choiceMode){
         const abort=new AbortController();
         cleanup.current=()=>abort.abort();
@@ -202,7 +257,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
           cleanup.current=()=>{clearTimeout(deadline);ws.close();};
           ws.onopen=()=>{
             if(!live()){ws.close();return;}
-            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),...(local?{activity_id:activityId}:{}),...(privateTicket?{private_ticket:privateTicket}:{})}));}
+            try{ws.send(JSON.stringify({kind:'speech',consent:true,mime,payload:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join('')),...(local?{activity_id:activityId}:{}),...(turnGrant?{conversation_revision:turnGrant.revision}:{}),...(privateTicket?{private_ticket:privateTicket}:{})}));}
             catch{finish('语音服务不可用，可输入文字。');}
           };
           ws.onmessage=e=>{
@@ -211,6 +266,7 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
               const result=JSON.parse(e.data);
               if(local&&result.status==='draft'&&typeof result.text==='string'){
                 setText(result.text);
+                if(conversationMode&&turnGrant)setVoiceDraft(turnGrant);
                 if(choiceMode)setChoiceDraft(true);
                 if(purpose==='request'){
                   const note=vocabularyIntent(result.text,vocabulary,approvedPrompt,true);
@@ -311,8 +367,77 @@ export function SpeechPanel({sessionId,activityId,approvedPrompt,onTranscript,on
   function changeText(value:string){
     clearDialogue();setCoach(null);setUsedAsRequest(false);onStopRead();setText(value);
   }
+  function conversationAction(action:'repeat'|'slow'|'help'|'wait'|'ready'){
+    const current=conversationRef.current;
+    if(!current||current.turn===3||disabled||captureActive.current||confirmAbort.current||document.hidden)return;
+    onPauseTeacher();
+    if(action==='wait'){setPageConversation(pausePageConversation(current,true));setNotice('Momo 在等你，准备好再继续。');return;}
+    if(action==='ready'){setPageConversation(pausePageConversation(current,false));setNotice('');onRead(current.prompt);return;}
+    if(current.paused)return;
+    setNotice('');onRead(action==='help'?conversationHint(current):current.prompt,action==='slow'?'slow':'normal');
+  }
+  function applyConversationTurn(kind:'confirm'|'skip',value:string,expected:PageConversation){
+    if(conversationRef.current!==expected||disabled||captureActive.current||document.hidden)return;
+    const next=advancePageConversation(expected,kind,value);
+    if(next===expected)return;
+    setPageConversation(next);setText('');setVoiceDraft(null);setNotice(kind==='confirm'?'本轮文字已确认并清除（不计分）。':'这一轮先跳过，不算答错。');
+    onPauseTeacher();onRead(next.prompt);
+  }
+  async function submitConversation(){
+    const current=conversationRef.current;
+    if(!current||current!==conversation||current.paused||current.turn===3||disabled||captureActive.current||confirmAbort.current||document.hidden||!text.trim())return;
+    const value=text;
+    if(voiceDraft){
+      const controller=new AbortController();confirmAbort.current=controller;setConfirming(true);
+      try{
+        const grant=await conversationGrant(controller.signal);
+        if(confirmAbort.current!==controller||voiceDraftRef.current!==voiceDraft||document.hidden)return;
+        if(!grant||grant.target!==voiceDraft.target||grant.revision!==voiceDraft.revision){
+          clearVoiceDraft('语音授权已变化，本轮识别文字已清除。可重新输入文字。');return;
+        }
+      }catch{
+        if(confirmAbort.current===controller)clearVoiceDraft('无法核对语音授权，本轮识别文字已清除。');
+        return;
+      }finally{if(confirmAbort.current===controller){confirmAbort.current=null;setConfirming(false);}}
+      if(controller.signal.aborted||document.hidden)return;
+    }
+    applyConversationTurn('confirm',value,current);
+  }
   function readText(value=text){
     if(!captureActive.current&&!document.hidden&&value.trim())onRead(value.trim());
+  }
+  if(conversationMode&&conversation){
+    const ended=conversation.turn===3;
+    const blocked=disabled||capturing||confirming||conversation.paused||ended;
+    return <section className="speaking-coach page-conversation" aria-label="Momo 三轮原页交流">
+      <div className="guided-reading-head"><GuidedTeacher waiting={capturing||conversation.paused}/><div>
+        <strong>{ended?'和 Momo 聊完啦':conversationLabels[conversation.turn as 0|1|2]}</strong>
+        <small>{ended?'回到原书后继续本节课':'第 '+(conversation.turn+1)+' / 3 轮 · 当前原页 · 不计分'}</small></div></div>
+      <div className="conversation-steps" aria-label="交流进度">{conversationLabels.map((label,index)=><span key={label}
+        className={index<conversation.turn?'done':index===conversation.turn?'active':''} aria-current={index===conversation.turn?'step':undefined}>{index+1}</span>)}</div>
+      <p className="conversation-prompt" lang="en" aria-live="polite">{conversation.prompt}</p>
+      <small>这次交流基于原页与已核对的词汇；本地引导，不判断发音或理解，不改变课堂步骤。</small>
+      {!ended&&<>
+        <div className="coach-actions">
+          {(['repeat','slow','help'] as const).map((a,i)=><button key={a} type="button" className="secondary" disabled={blocked} onClick={()=>conversationAction(a)}>{['再听本轮','慢一点','给我提示'][i]}</button>)}
+          <button type="button" className="secondary" disabled={disabled||capturing||confirming} onClick={()=>conversationAction(conversation.paused?'ready':'wait')}>{conversation.paused?'我准备好了':'等一下'}</button>
+        </div>
+        {conversation.paused?<p role="status">交流已暂停。Momo 不会自动录音。</p>:<>
+          {speechMode==='local'?<div className="actions"><button type="button" disabled={disabled||confirming||capturing&&!recording}
+            onClick={()=>recording?stop.current():void begin()}>{recording?'结束本轮录音':capturing?'正在处理本轮…':'说给 Momo 听'}</button>
+            {capturing&&<button type="button" className="secondary" onClick={cancelCapture}>取消本轮录音</button>}</div>:<small>没有当前离线语音授权或兼容能力时，可以直接打字。</small>}
+          <label>本轮文字（可修改）<input maxLength={300} value={text} disabled={disabled||capturing||confirming} onChange={e=>changeText(e.target.value)}/></label>
+          {voiceDraft&&<small>仅识别草稿；核对后确认。确认会清除文字，不保存学习记录。</small>}
+          <div className="coach-actions">
+            <button type="button" disabled={blocked||!text.trim()} onClick={()=>void submitConversation()}>{confirming?'核对语音授权…':'确认本轮并继续'}</button>
+            <button type="button" className="secondary" disabled={blocked} onClick={()=>applyConversationTurn('skip','',conversation)}>本轮先跳过</button>
+            {text&&<button type="button" className="secondary" disabled={blocked} onClick={()=>clearVoiceDraft('本轮文字已清除。')}>清除本轮文字</button>}
+          </div>
+        </>}
+      </>}
+      {ended&&<><p>本次确认 {conversation.confirmed} 轮，跳过 {conversation.skipped} 轮（仅在当前页面显示）。</p><button type="button" onClick={onCloseConversation} disabled={disabled}>回到原书课堂</button></>}
+      {notice&&<p role="status">{notice}</p>}
+    </section>;
   }
   if(choiceMode){
     if(!speechMode)return notice?<p role="status">{notice}</p>:null;

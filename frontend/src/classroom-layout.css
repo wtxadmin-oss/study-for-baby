@@ -111,3 +111,13 @@
 .vocabulary-reply .guided-reading-head p{margin:.25rem 0;overflow-wrap:anywhere}
 .vocabulary-reply>button{width:100%;margin-top:.4rem;min-height:2.6rem}
 .vocabulary-reply .guided-reading-teacher{width:2.8rem;flex:0 0 2.8rem}
+
+/* Private source conversation: compact one-turn focus, not a chat log. */
+.page-conversation{display:grid;gap:10px}
+.conversation-steps{display:flex;gap:8px;align-items:center}
+.conversation-steps span{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#e8efeb;color:#38564f;font-weight:700}
+.conversation-steps span.active{background:#087f70;color:#fff}
+.conversation-steps span.done{background:#cce8dc;color:#174e41}
+.conversation-prompt{margin:0;padding:12px;border-radius:12px;background:#edf6ed;color:#183e36;font-size:1.08rem;line-height:1.5;overflow-wrap:anywhere}
+.page-conversation label{display:grid;gap:5px;font-size:.9rem}
+.page-conversation input{min-width:0;width:100%;box-sizing:border-box}

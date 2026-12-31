@@ -300,7 +300,8 @@ try:
             response=page.goto(origin+"/?mode=family")
             assert response.header_value("permissions-policy")=="camera=(self), microphone=()"
             ok(page,"/api/family/login","POST",{"key":key})
-            raw=base64.b64encode(pdf_bytes(["A red ball. A blue book.","A green chair."])).decode()
+            conversation_lane=os.getenv("SFB_PILOT_CONVERSATION")=="1"
+            raw=base64.b64encode(pdf_bytes(["Unit 1 Our new school. A red ball." if conversation_lane else "A red ball. A blue book.","A green chair."])).decode()
             uploaded=page.evaluate("""async raw=>{
               const data=new FormData();
               data.append('title','Synthetic private server original');data.append('rights','true');
@@ -313,7 +314,24 @@ try:
                   "objective":"Read the two pages","first_page":1,"last_page":2,"confirm_reviewed":True,
                   "understanding":{"page":2,"question":"What color is the chair?","correct":"Green","alternate":"Red","evidence":"green chair"},
                   "homework":{"page":1,"question":"What color is the ball?","correct":"Red","alternate":"Blue","evidence":"red ball"}}
-            ok(page,"/api/family/reader-authoring-jobs","POST",brief,202)
+            if conversation_lane:
+                workbook_raw=base64.b64encode(pdf_bytes(["Unit 1 Our new school","2 Draw a chair."])).decode()
+                workbook=page.evaluate("""async raw=>{
+                  const data=new FormData();data.append('title','Synthetic original workbook');data.append('rights','true');
+                  data.append('file',new Blob([Uint8Array.from(atob(raw),x=>x.charCodeAt(0))],{type:'application/pdf'}),'workbook.pdf');
+                  const r=await fetch('/api/family/library/readers',{method:'POST',body:data});return {status:r.status,data:await r.json()};
+                }""",workbook_raw)
+                assert workbook["status"]==201
+                def component(reader,isbn):
+                    return {"reader_id":reader["id"],"series":"Power Up","edition":"second","level":"1","isbn":isbn,
+                            "first_page":1,"last_page":2,"printed_first_page":6,"coverage":"guardian_reviewed_full","confirm_reviewed":True}
+                pair=ok(page,"/api/family/library/unit-sources","POST",{"unit_number":1,"unit_title":"Our new school",
+                    "pupil_book":component(uploaded["data"],"9781009810029"),"activity_book":component(workbook["data"],"9781009810081")},201)
+                brief={"request_id":brief["request_id"],"manifest_id":pair["id"],"objective":"Read the two pages",
+                    "understanding":brief["understanding"],"workbook":{"page":2,"printed_page":7,"label":"2 Draw a chair.","hint":"Think about its legs.","confirm_reviewed":True},
+                    "reader_vocabulary":[{"page":1,"phrase":"ball","explanation":"A round thing used for play."},{"page":2,"phrase":"chair","explanation":"A seat for one person."}],"confirm_reviewed":True}
+                ok(page,"/api/family/paired-reader-authoring-jobs","POST",brief,202)
+            else:ok(page,"/api/family/reader-authoring-jobs","POST",brief,202)
             job="/api/family/authoring-jobs/"+brief["request_id"]
             for _ in range(160):
                 info=ok(page,job)
@@ -379,6 +397,111 @@ try:
             conn.close()
             transfer(page,sid)
             assert page.evaluate("isSecureContext")
+            if os.getenv("SFB_PILOT_CONVERSATION")=="1":
+                assert not webkit
+                import re
+                region=page.get_by_role("region",name="Momo 三轮原页交流")
+                click(page,"和 Momo 聊聊这页")
+                expect(region.get_by_text("第 1 / 3 轮",exact=False)).to_be_visible()
+                expect(region.get_by_text("Listen to this line. Unit 1 Our new school.",exact=False)).to_be_visible()
+                assert page.evaluate("voiceTest.streams.length===0 && voiceTest.sent.length===0")
+                text=region.get_by_label("本轮文字（可修改）")
+                record=region.get_by_role("button",name="说给 Momo 听",exact=True)
+                confirm=region.get_by_role("button",name="确认本轮并继续",exact=True)
+                def record_round():
+                    expect(record).to_be_visible()
+                    record.click()
+                    expect(region.get_by_role("button",name="结束本轮录音",exact=True)).to_be_visible()
+                    expect(text).to_have_value(re.compile(r"book|table",re.I),timeout=35000)
+                    expect(confirm).to_be_enabled()
+                    assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+                record_round()
+                expect(region.get_by_text("第 1 / 3 轮",exact=False)).to_be_visible()
+                assert ok(page,path)==room and len(calls)==1
+                assert page.evaluate("voiceTest.sent[0].conversation_revision==='1'")
+                text.fill("A red ball.")
+                confirm.click()
+                expect(region.get_by_text("第 2 / 3 轮",exact=False)).to_be_visible()
+                expect(text).to_have_value("")
+                expect(region.get_by_text("A round thing used for play.",exact=False)).to_be_visible()
+                assert ok(page,path)==room
+                region.scroll_into_view_if_needed();page.screenshot(path=str(storage/"conversation-round-two-390.png"))
+                # Waiting interrupts teacher speech, not a learner answer.
+                region.get_by_role("button",name="等一下",exact=True).click()
+                expect(region.get_by_text("交流已暂停",exact=False)).to_be_visible()
+                assert page.evaluate("!voiceTest.playing")
+                region.get_by_role("button",name="我准备好了",exact=True).click()
+                record_round()
+                assert len(calls)==2
+                ok(page,consent,"PUT",{"consent":False})
+                ok(page,consent,"PUT",{"consent":True})
+                if confirm.is_enabled():confirm.click()
+                expect(text).to_have_value("")
+                expect(region.get_by_text("第 2 / 3 轮",exact=False)).to_be_visible()
+                assert ok(page,path)==room
+                record_round()
+                assert len(calls)==3 and page.evaluate("voiceTest.sent.at(-1).conversation_revision==='3'")
+                text.fill("ball");confirm.click()
+                expect(region.get_by_text("第 3 / 3 轮",exact=False)).to_be_visible()
+                expect(region.get_by_text("Let's use ball in a sentence.",exact=False)).to_be_visible()
+                expect(text).to_have_value("")
+                # Hidden/leave boundary clears an unsubmitted draft and pauses
+                # without auto-recording or auto-advancing the actual course.
+                text.fill("PRIVATE_SYNTHETIC_DRAFT")
+                page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+                expect(region.get_by_text("交流已暂停",exact=False)).to_be_visible()
+                region.get_by_role("button",name="我准备好了",exact=True).click()
+                expect(text).to_have_value("")
+                assert page.evaluate("voiceTest.sent.length===3")
+                page.set_viewport_size({"width":320,"height":740})
+                text.fill("A synthetic sentence not in the book.")
+                confirm.click()
+                expect(region.get_by_text("和 Momo 聊完啦",exact=True)).to_be_visible()
+                expect(region.get_by_text("本次确认 3 轮，跳过 0 轮",exact=False)).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+                assert ok(page,path)==room
+                assert page.evaluate("!voiceTest.lines.some(s=>s.includes('synthetic sentence')||s.includes('PRIVATE_SYNTHETIC'))")
+                assert page.evaluate("!JSON.stringify(sessionStorage).includes('PRIVATE_SYNTHETIC')&&!JSON.stringify(localStorage).includes('synthetic sentence')")
+                region.scroll_into_view_if_needed()
+                page.screenshot(path=str(storage/"conversation-complete-320.png"))
+                region.get_by_role("button",name="回到原书课堂",exact=True).click()
+                click(page,"和 Momo 聊聊这页")
+                expect(region.get_by_text("第 1 / 3 轮",exact=False)).to_be_visible()
+                # Closing the panel during active capture releases the mic
+                # and invalidates the recorder generation before socket send.
+                expect(record).to_be_visible();record.click()
+                expect(region.get_by_role("button",name="结束本轮录音",exact=True)).to_be_visible()
+                click(page,"结束这次交流")
+                expect(region).to_have_count(0)
+                page.wait_for_timeout(600)
+                assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended')) && voiceTest.sent.length===3")
+                click(page,"读完这一页，继续")
+                expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+                click(page,"和 Momo 聊聊这页")
+                expect(region.get_by_text("Listen to this line. A green chair.",exact=False)).to_be_visible()
+                expect(text).to_have_value("")
+                region.scroll_into_view_if_needed()
+                page.screenshot(path=str(storage/"conversation-next-page-320.png"))
+                # Typed coaching remains available without any current voice grant.
+                click(page,"结束这次交流")
+                ok(page,consent,"PUT",{"consent":False})
+                click(page,"和 Momo 聊聊这页")
+                expect(region.get_by_text("没有当前离线语音授权",exact=False)).to_be_visible()
+                expect(record).to_have_count(0)
+                text.fill("Chair")
+                confirm.click()
+                expect(region.get_by_text("第 2 / 3 轮",exact=False)).to_be_visible()
+                expect(region.get_by_text("A seat for one person.",exact=False)).to_be_visible()
+                expect(region.get_by_text("A round thing used for play.",exact=False)).to_have_count(0)
+                assert page.evaluate("voiceTest.sent.length===3")
+                with db.transaction() as conn:
+                    evidence=conn.execute("SELECT input,result FROM classroom_events WHERE session_id=%s",(sid,)).fetchall()
+                    assert len(evidence)==1 and evidence[0]["result"]=="reading_viewed" and "synthetic" not in str(evidence).lower()
+                    assert conn.execute("SELECT count(*) AS n FROM private_speech_tickets WHERE session_id=%s AND activity_id='w-read-1' AND expires_at>now()",(sid,)).fetchone()["n"]<=1
+                assert len(calls)==3
+                print("PASS actual HTTPS/WSS three-turn source conversation, native ASR/confirmation, revoke-regrant invalidated draft, hidden/close cleanup, independent page progression and no learner text persisted; 390/320 px.",flush=True)
+                browser.close()
+                raise SystemExit(0)
             click(page,"请 Momo 帮忙")
             expect(page.get_by_text("私有试点服务器离线英文求助",exact=False)).to_be_visible()
             unsupported="当前浏览器不支持兼容的离线录音格式，可使用文字或求助按钮。"

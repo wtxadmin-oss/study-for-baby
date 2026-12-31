@@ -99,7 +99,7 @@ def consume_ticket(database,sid,activity_id,token,browser_cookie,*,choice=False)
     if not token or not browser_cookie:
         return None
     table,grant=ticket_scope(choice)
-    generation=",l.private_choice_speech_generation AS generation" if choice else ""
+    generation=",l.private_choice_speech_generation AS generation" if choice else ",l.private_speech_generation AS generation"
     with database.transaction() as db:
         row=db.execute(f"""DELETE FROM {table} t USING classrooms c,learners l,family_sessions fs
             WHERE t.session_id=%s AND t.ticket_hash=%s AND t.activity_id=%s AND t.expires_at>now()
@@ -117,11 +117,28 @@ def still_authorized(database,sid,activity_id,authorization,browser_cookie,*,cho
         return False
     guardian_hash,generation=authorization
     _,grant=ticket_scope(choice)
-    revision=" AND l.private_choice_speech_generation=%s" if choice else ""
-    params=(sid,activity_id,digest(browser_cookie),guardian_hash)+((generation,) if choice else ())
+    revision=" AND l.private_choice_speech_generation=%s" if choice else " AND l.private_speech_generation=%s"
+    params=(sid,activity_id,digest(browser_cookie),guardian_hash,generation)
     with database.transaction() as db:
         return db.execute(f"""SELECT 1 FROM classrooms c JOIN learners l ON l.id=c.learner_id
             JOIN family_sessions fs ON fs.family_id=l.family_id
             WHERE c.session_id=%s AND c.phase=%s AND c.expires_at>now() AND c.browser_token_hash=%s
               AND l.{grant} AND l.consent_at IS NOT NULL
               AND fs.token_hash=%s AND fs.expires_at>now(){revision}""",params).fetchone() is not None
+
+
+def ungraded_revision(database,sid,activity_id,browser_cookie,mode):
+    """Revision for the currently authorized room and phase, with no learner
+    text, identity or media persisted or returned. Internal mode selects
+    the grant; no client can select a different learner or grant."""
+    if not browser_cookie or mode not in {"private_server","own_computer"}:
+        return None
+    grant,generation=("private_speech_consent","private_speech_generation") if mode=="private_server" else (
+        "local_speech_consent","local_speech_generation")
+    with database.transaction() as db:
+        row=db.execute(f"""SELECT l.{generation} AS generation FROM classrooms c
+            JOIN learners l ON l.id=c.learner_id
+            WHERE c.session_id=%s AND c.phase=%s AND c.expires_at>now()
+              AND c.browser_token_hash=%s AND l.consent_at IS NOT NULL AND l.{grant}""",
+              (sid,activity_id,digest(browser_cookie))).fetchone()
+    return str(row["generation"]) if row else None

@@ -33,6 +33,7 @@ class LocalSpeechRequest(BaseModel):
     consent: Literal[True]
     activity_id: str = Field(min_length=1,max_length=100)
     private_ticket: str | None = Field(default=None,pattern=r"^[A-Za-z0-9_-]{43}$")
+    conversation_revision: str | None = Field(default=None,pattern=r"^[0-9]{1,19}$")
     mime: str
     payload: str = Field(max_length=540_000)
 
@@ -153,6 +154,20 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 result["choice_speech_target"]="private_server"
         return result
 
+    @app.get("/api/classrooms/{sid}/media/conversation")
+    async def conversation_capability(sid:UUID,request:Request,activity_id:str):
+        room=await current_room(sid,request)
+        if not room:
+            raise HTTPException(404,"Classroom unavailable.")
+        activity=room.get("activity") or {}
+        mode=native_mode(request)
+        if (not mode or activity.get("kind")!="reading" or room["phase"]!=activity_id
+                or activity.get("id")!=activity_id or not await local_turn_allowed(sid,request,activity_id,mode)):
+            return {"available":False}
+        revision=await asyncio.to_thread(private_speech.ungraded_revision,database,sid,activity_id,
+            request.cookies.get(cookie_name(sid)),mode)
+        return {"available":True,"target":mode,"revision":revision} if revision is not None else {"available":False}
+
     @app.websocket("/api/classrooms/{sid}/media/local-speech")
     async def local_turn(socket:WebSocket,sid:UUID):
         await native_turn(socket,sid,False)
@@ -182,6 +197,15 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 raise ValueError("Current activity and specific guardian permission required.")
             authorization=None
             browser_cookie=socket.cookies.get(cookie_name(sid))
+            revision=None
+            if item.conversation_revision is not None:
+                room=await current_room(sid,socket)
+                if choice or not room or (room.get("activity") or {}).get("kind")!="reading":
+                    raise ValueError("Conversation speech requires the active original reading page.")
+            if not choice:
+                revision=await asyncio.to_thread(private_speech.ungraded_revision,database,sid,item.activity_id,browser_cookie,mode)
+                if revision is None or (item.conversation_revision is not None and item.conversation_revision!=revision):
+                    raise ValueError("Native speech consent changed.")
             if mode=="private_server":
                 authorization=await asyncio.to_thread(private_speech.consume_ticket,database,sid,item.activity_id,item.private_ticket,browser_cookie,choice=choice)
                 if not authorization:
@@ -199,6 +223,7 @@ def install_media(app, database, cookie_name, guardian_media_allowed=None):
                 return
             result=worker.result()
             if (not await allowed(sid,socket,item.activity_id,mode) or
+                (not choice and revision!=await asyncio.to_thread(private_speech.ungraded_revision,database,sid,item.activity_id,browser_cookie,mode)) or
                 (mode=="private_server" and not await asyncio.to_thread(private_speech.still_authorized,database,sid,item.activity_id,authorization,browser_cookie,choice=choice))):
                 result={"status":"unverified"}
             await socket.send_json(result)

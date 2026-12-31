@@ -160,7 +160,7 @@ def install_family(app, database, require_editor, pilot):
         if body.consent and not private_speech.enabled_for(request):
             raise HTTPException(403,"Private server speech is not enabled.")
         with database.transaction() as db:
-            row=db.execute("""UPDATE learners SET private_speech_consent=%s WHERE id=%s AND family_id=%s
+            row=db.execute("""UPDATE learners SET private_speech_consent=%s, private_speech_generation=private_speech_generation+1 WHERE id=%s AND family_id=%s
                 RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",
                 (body.consent,learner_id,fid)).fetchone()
             if not row:
@@ -306,7 +306,7 @@ def install_family(app, database, require_editor, pilot):
     @router.put("/learners/{learner_id}/local-speech-consent")
     def local_speech_consent(learner_id:UUID,body:LocalSpeechConsent,fid:UUID=Depends(guardian)):
         with database.transaction() as db:
-            row=db.execute("""UPDATE learners SET local_speech_consent=%s WHERE id=%s AND family_id=%s
+            row=db.execute("""UPDATE learners SET local_speech_consent=%s, local_speech_generation=local_speech_generation+1 WHERE id=%s AND family_id=%s
                   RETURNING id,label,consent_at,media_consent,local_speech_consent,private_speech_consent,choice_speech_consent,private_choice_speech_consent""",(body.consent,learner_id,fid)).fetchone()
         if not row:
             raise HTTPException(404,"Learner not found.")
