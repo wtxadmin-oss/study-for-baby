@@ -13,6 +13,7 @@ from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,mod
 from authoring_queue import AuthoringQueue
 from curriculum import Draft,validate_course_template,MAX_READER_CHECKS
 from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection, bindings as unit_media_bindings
+from reader_vocabulary import ReaderVocabulary, MAX_VOCABULARY, check_vocabulary
 from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,native_text,write_revision,read_revision
 
 Title=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=100)]
@@ -134,6 +135,7 @@ class PairedUnitBrief(ReadingChecksBrief):
     workbook_exercises:list[WorkbookExercise]|None=Field(default=None,min_length=2,max_length=12)
     pupil_audio:list[PupilAudio]=Field(default_factory=list,max_length=MAX_PAGES)
     unit_media:list[UnitMedia]=Field(default_factory=list,max_length=MAX_COMPANIONS)
+    reader_vocabulary:list[ReaderVocabulary]=Field(default_factory=list,max_length=MAX_VOCABULARY)
     confirm_reviewed:StrictBool
 
     @model_validator(mode="after")
@@ -577,6 +579,9 @@ def prepare_private_reader(request:dict):
         brief=PairedUnitBrief.model_validate(request["unit"])
         pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
         _check_evidence(pages,brief.selected_checks())
+        check_vocabulary(pages,brief.reader_vocabulary)
+        if source.get("reader_vocabulary",[])!=[note.model_dump(mode="json") for note in brief.reader_vocabulary]:
+            raise HTTPException(409,"Vocabulary no longer matches the reviewed unit.")
         check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
         companions=unit_media_bindings(source,brief.unit_media)
@@ -882,6 +887,8 @@ def install_private_reading(router,database,guardian):
             workbook["first_page"],workbook["last_page"]).items() if page in selected_pages}
         if workbook_scans:
             source["workbook"]["scan_texts"]=workbook_scans
+        if brief.reader_vocabulary:
+            source["reader_vocabulary"]=[note.model_dump(mode="json") for note in brief.reader_vocabulary]
         # Bind owned bytes, never a URL or a client-supplied digest.
         with database.transaction() as db:
             pin_workbook_audio(db,fid,source)
@@ -902,6 +909,8 @@ def install_private_reading(router,database,guardian):
             unit.pop("pupil_audio",None)
         if not brief.unit_media:
             unit.pop("unit_media",None)
+        if not brief.reader_vocabulary:
+            unit.pop("reader_vocabulary",None)
         # Exact source and selected exercise validated now, on worker and at approval.
         prepare_private_reader(request)
         return queue.enqueue(brief.request_id,request,fid)

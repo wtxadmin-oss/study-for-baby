@@ -68,24 +68,39 @@ INIT="""
 })();
 """
 
-def setup(browser):
+def setup(browser,vocabulary=False):
     ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,permissions=["microphone"])
     ctx.route("**/*",lambda r:r.continue_() if r.request.url.startswith(origin+"/") else r.abort())
     editor={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}
     def api(path,method="GET",data=None,status=200,headers=None,**kwargs):
         r=ctx.request.fetch(origin+path,method=method,data=data,headers=headers,**kwargs)
-        assert r.status==status,(path,r.status)
+        assert r.status==status,(path,r.status,r.text())
         return r.json()
     key=api("/api/studio/families","POST",headers=editor)["key"]
     api("/api/family/login","POST",{"key":key})
-    raw=pdf_bytes(["A red ball. A blue book.","Momo, please wait. A green chair."])
+    raw=pdf_bytes([("Unit 1 Synthetic voice unit. " if vocabulary else "")+"A red ball. A blue book.","Momo, please wait. A green chair."])
     reader=api("/api/family/library/readers","POST",status=201,multipart={
         "title":"Synthetic request unit","rights":"true","file":{"name":"original.pdf","mimeType":"application/pdf","buffer":raw}})
     brief={"request_id":str(uuid4()),"reader_id":reader["id"],"title":"Synthetic Momo request unit",
            "objective":"Read two original pages.", "first_page":1,"last_page":2,"confirm_reviewed":True,
            "understanding":{"page":2,"question":"What color is the chair?","correct":"Green","alternate":"Yellow","evidence":"green chair"},
            "homework":{"page":1,"question":"What color is the ball?","correct":"Red","alternate":"Blue","evidence":"red ball"}}
-    api("/api/family/reader-authoring-jobs","POST",brief,status=202)
+    if vocabulary:
+        workbook=api("/api/family/library/readers","POST",status=201,multipart={
+            "title":"Synthetic exercise","rights":"true","file":{"name":"workbook.pdf","mimeType":"application/pdf","buffer":pdf_bytes(["Unit 1 Synthetic voice unit. 2 Draw a ball.","3 Draw a chair."])}})
+        def component(id):
+            return {"reader_id":id,"series":"Synthetic series","edition":"first","level":"1",
+                    "first_page":1,"last_page":2,"printed_first_page":1,"coverage":"guardian_reviewed_full","confirm_reviewed":True}
+        pair=api("/api/family/library/unit-sources","POST",{"unit_number":1,"unit_title":"Synthetic voice unit",
+            "pupil_book":component(reader["id"]),
+            "activity_book":component(workbook["id"])},status=201)
+        brief={k:brief[k] for k in ("request_id","objective","understanding","confirm_reviewed")}
+        brief.update(manifest_id=pair["id"],workbook={"page":2,"label":"3 Draw a chair.","hint":"Think of a seat.","confirm_reviewed":True},
+            reader_vocabulary=[{"page":1,"phrase":"book","explanation":"Something with pages to read."},
+                               {"page":2,"phrase":"chair","explanation":"Something to sit on."}])
+        api("/api/family/paired-reader-authoring-jobs","POST",brief,status=202)
+    else:
+        api("/api/family/reader-authoring-jobs","POST",brief,status=202)
     job="/api/family/authoring-jobs/"+brief["request_id"]
     for _ in range(200):
         info=api(job)
@@ -219,6 +234,41 @@ try:
             page.screenshot(path=str(Path(os.environ["SFB_MOMO_QA_DIR"])/"momo-request-mobile.png"))
         print("PASS native repeat speaks only selected original sentence, guide unchanged",flush=True)
         ctx.close();browser.close()
+        if os.getenv("SFB_MOMO_VOCABULARY_WAV"):
+            browser=launch(pw,"SFB_MOMO_VOCABULARY_WAV")
+            ctx,page,current=setup(browser,vocabulary=True)
+            original=current();click(page,"Momo 分句带读")
+            guide=page.get_by_role("region",name="本页分句带读")
+            vocab=page.get_by_role("region",name="当前原页词汇")
+            expect(guide.get_by_text("Unit 1 Synthetic voice unit.",exact=True)).to_be_visible()
+            click(page,"下一句")
+            expect(guide.get_by_text("A red ball.",exact=True)).to_be_visible()
+            assert original["activity"]["reader_vocabulary"]==[{"phrase":"book","explanation":"Something with pages to read."}]
+            start_request(page)
+            result=received(page,1)
+            assert result["status"]=="draft" and re.fullmatch(r"Mo ?mo[.,:]? what does book mean[.!?]?",result["text"],re.I),result
+            expect(vocab.get_by_text("book. Something with pages to read.",exact=True)).to_be_visible()
+            expect(vocab.locator(".teacher-speak")).to_be_visible()
+            assert page.evaluate("voiceTest.lines.at(-1).text")=="book. Something with pages to read."
+            assert current()==original
+            assert page.evaluate("voiceTest.streams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))")
+            click(page,"回到原书带读")
+            expect(guide.get_by_text("A red ball.",exact=True)).to_be_visible()
+            assert page.evaluate("voiceTest.lines.at(-1).text")=="A red ball."
+            click(page,"读完这一页，继续")
+            expect(page.get_by_role("img",name="原书第 2 页",exact=True)).to_be_visible()
+            second=current();click(page,"请 Momo 帮忙")
+            expect(vocab.get_by_role("button",name="chair",exact=True)).to_be_visible()
+            expect(vocab.get_by_role("button",name="book",exact=True)).to_have_count(0)
+            before=page.evaluate("voiceTest.lines.length")
+            start_request(page)
+            result=received(page,2)
+            assert result["status"]=="draft" and re.fullmatch(r"Mo ?mo[.,:]? what does book mean[.!?]?",result["text"],re.I),result
+            expect(page.get_by_text("没有自动执行课堂请求。",exact=False)).to_be_visible()
+            assert page.evaluate("voiceTest.lines.length")==before
+            assert current()==second
+            print("PASS native exact vocabulary question on active page, local explanation and same passage, future/previous page rejection",flush=True)
+            ctx.close();browser.close()
         browser=launch(pw,"SFB_MOMO_NOISE_WAV")
         ctx,page,current=setup(browser)
         original=current();click(page,"请 Momo 帮忙")

@@ -560,7 +560,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
 
   const sourceCoach=room?.activity&&(room.activity.kind==='reading'||room.activity.kind==='workbook')&&originalPageReady&&!pending.current?
     <SourceCoach key={'source-coach:'+room.session_id+':'+room.activity.id} sessionId={room.session_id} activityId={room.activity.id}
-      sourceMode={room.activity.kind} disabled={busy}
+      sourceMode={room.activity.kind} disabled={busy} vocabulary={room.activity.kind==='reading'?room.activity.reader_vocabulary:undefined}
       approvedPrompt={room.activity.kind==='reading'&&'reader_text' in room.activity&&typeof room.activity.reader_text==='string'?room.activity.reader_text:''}
       onRead={readPractice} onStopRead={stopPractice} onPauseTeacher={()=>stopPlayback('paused')} onCaptureChange={captureChanged}/>:null;
 

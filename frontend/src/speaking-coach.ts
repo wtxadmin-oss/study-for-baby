@@ -3,7 +3,8 @@
 export type CoachAction='repeat'|'slow'|'help'|'wait'|'ready'|'skip'|'greeting'|'other';
 export type CoachPace='normal'|'slow';
 export type SourceCoachMode='reading'|'workbook';
-export type CoachReply={text:string;pace:CoachPace;speak:boolean;action:CoachAction};
+export type CoachReply={text:string;pace:CoachPace;speak:boolean;action:CoachAction|'vocabulary'};
+export type VocabularyCue={phrase:string;explanation:string};
 
 const commands:Record<Exclude<CoachAction,'other'>,ReadonlySet<string>>={
   repeat:new Set(['again','again please','repeat','repeat please','please repeat','please repeat that','say it again','please say it again','say it again please',
@@ -43,6 +44,29 @@ export function sourceVoiceRequestIntent(value:string,approvedPage:string):Voice
   if(source.includes(text))return null;
   const action=coachIntent(text.slice(5));
   return action==='repeat'||action==='slow'||action==='help'||action==='wait'?action:null;
+}
+
+/** Only a full explicit question naming a unique approved current-page phrase
+ * can select an explanation. A voiced question must address Momo and must
+ * not reproduce text from the page itself. */
+export function vocabularyIntent(value:string,cues:readonly VocabularyCue[],page:string,addressed=false):VocabularyCue|null{
+  // Some offline transcribers split the name or insert punctuation after
+  // a separately spoken address. No other word (for example "mobile")
+  // substitutes for the explicit name.
+  const canonicalAddress=(s:string)=>s.replace(/\bmo ?mo[.:]?\s+/g,'momo ');
+  const text=canonicalAddress(normalizedRequest(value));
+  const prefix=text.startsWith('momo ');
+  if(addressed&&!prefix)return null;
+  if(addressed&&canonicalAddress(sourcePassages(page).map(normalizedRequest).join(' ')).includes(text))return null;
+  const query=prefix?text.slice(5):text;
+  const phrase=/^what does (.+) mean$/.exec(query)?.[1]??/^what is the meaning of (.+)$/.exec(query)?.[1]??/^(.+)是什么意思$/.exec(query)?.[1];
+  if(!phrase)return null;
+  const matches=cues.filter(n=>normalizedRequest(n.phrase)===phrase);
+  return matches.length===1?matches[0]:null;
+}
+
+export function vocabularyReply(cue:VocabularyCue):CoachReply{
+  return {action:'vocabulary',text:cue.phrase+'. '+cue.explanation,pace:'normal',speak:true};
 }
 
 export function coachReply(action:CoachAction,approvedPrompt:string):CoachReply{

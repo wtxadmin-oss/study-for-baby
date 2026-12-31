@@ -242,6 +242,10 @@ class PostgreSQL:
             pin=(source or {}).get("unit_media_pins",{}).get(activity["id"],{})
             if pin.get("scenes"):
                 activity["unit_scenes"]=pin["scenes"]
+        if activity.get("kind")=="reading" and source and source.get("reader_vocabulary"):
+            from reader_vocabulary import public_notes
+            if notes:=public_notes(source,activity):
+                activity["reader_vocabulary"]=notes
         if activity.get("kind")=="reading" and source and source.get("pupil_audio"):
             from private_reading import pupil_audio_binding,checked_pupil_audio
             audio=pupil_audio_binding(source,activity["id"])

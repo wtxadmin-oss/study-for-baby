@@ -25,6 +25,11 @@ export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,w
     issues.reading.push('理解题问题不能重复。');
   if(packet.pupil_audio.some(a=>!inRange(a.page,pupil)||!text(a.track_label,80)))
     issues.reading.push('填写已选择的学生用书印刷音轨标识。');
+  const vocabulary=packet.reader_vocabulary??[];
+  if(vocabulary.length>20||!ordered(vocabulary)||new Set(vocabulary.map(n=>n.page+':'+normalized(n.phrase))).size!==vocabulary.length||
+    vocabulary.some(n=>!inRange(n.page,pupil)||!text(n.phrase,64)||!text(n.explanation)||!/^[A-Za-z]+(?:[ '\-][A-Za-z]+)*$/.test(normalized(n.phrase))||
+      /[<>\u0000-\u001f]|:\/\//.test(n.explanation)||vocabulary.filter(other=>other.page===n.page).length>4))
+    issues.reading.push('核对学生用书词汇页码和短语，每页最多 4 条，解释须为简短纯文本。');
   const media=packet.unit_media??[];
   if(media.length>4||!ordered(media)||new Set(media.map(m=>m.page)).size!==media.length||
     media.some(m=>!inRange(m.page,pupil)||!text(m.label)||!/^[a-f0-9]{64}$/.test(m.sha256)||

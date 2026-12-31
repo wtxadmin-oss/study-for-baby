@@ -102,3 +102,12 @@
 .classroom-page .unit-scene-coach .teacher-owl figcaption{margin:0;font-size:.65rem;line-height:1.15}
 .classroom-page .unit-scene-coach .teacher-owl figcaption b{font-size:.7rem}
 .classroom-page .unit-scene-coach p{font-size:clamp(1rem,4vw,1.2rem);line-height:1.25;overflow-wrap:anywhere;margin:0}
+
+.reader-vocabulary{background:#f2faf6;border:1px solid #b8dbcd;border-radius:.8rem;padding:.7rem;margin:.45rem 0;overflow-wrap:anywhere}
+.reader-vocabulary>small{display:block;margin:.3rem 0;color:#365d54}
+.reader-vocabulary .coach-actions button{white-space:normal;overflow-wrap:anywhere;min-width:0}
+.reader-vocabulary .vocabulary-reply{margin:.6rem 0 0;padding:.65rem;background:white;border-radius:.65rem;border:1px solid #bddfd2}
+.vocabulary-reply .guided-reading-head{align-items:flex-start}
+.vocabulary-reply .guided-reading-head p{margin:.25rem 0;overflow-wrap:anywhere}
+.vocabulary-reply>button{width:100%;margin-top:.4rem;min-height:2.6rem}
+.vocabulary-reply .guided-reading-teacher{width:2.8rem;flex:0 0 2.8rem}

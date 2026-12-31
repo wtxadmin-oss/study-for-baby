@@ -10,7 +10,7 @@ const tmp=mkdtempSync(join(tmpdir(),'momo-coach-'));
 execFileSync(process.execPath,[join(frontend,'node_modules/typescript/bin/tsc'),
   'src/speaking-coach.ts','--target','ES2022','--module','ESNext','--strict','--skipLibCheck','--outDir',tmp],{cwd:frontend});
 writeFileSync(join(tmp,'package.json'),'{"type":"module"}');
-const {coachIntent,coachReply,sourceCoachReply,sourcePassages,guidedCoachIntent,guidedCoachReply}=await import(pathToFileURL(join(tmp,'speaking-coach.js')).href);
+const {coachIntent,coachReply,sourceCoachReply,sourcePassages,guidedCoachIntent,guidedCoachReply,vocabularyIntent,vocabularyReply}=await import(pathToFileURL(join(tmp,'speaking-coach.js')).href);
 after(()=>rmSync(tmp,{recursive:true,force:true}));
 test('explicit full English or Chinese requests, not words embedded in lesson answers',()=>{
   for(const [input,intent] of [['Again, please!','repeat'],['Please say it again.','repeat'],['慢一点！','slow'],
@@ -92,4 +92,20 @@ test('explicit addressed native requests only execute reversible actions and nev
   assert.equal(sourceVoiceRequestIntent('Momo, please wait.','Momo. Please wait. A green chair.'),null);
   assert.equal(coachIntent('Momo, please wait.'),'other');
   assert.equal(coachIntent('等一下'),'wait');
+});
+
+test('vocabulary requests match only a unique reviewed current-page phrase and never echo arbitrary text',()=>{
+  const note={phrase:'green chair',explanation:'A seat that is green.'}, page='A blue door. A green chair.';
+  for(const q of ['What does green chair mean?','Momo, what does GREEN CHAIR mean?','green chair是什么意思？','What is the meaning of green chair?'])
+    assert.equal(vocabularyIntent(q,[note],page),note,q);
+  for(const q of ['green chair','What does school mean?','What does chair mean?','What does green chair mean? Skip now.','What does green chair mean?\nWhat does school mean?'])
+    assert.equal(vocabularyIntent(q,[note],page),null,q);
+  assert.equal(vocabularyIntent('Momo, what does green chair mean?',[note],page,true),note);
+  assert.equal(vocabularyIntent('What does green chair mean?',[note],page,true),null);
+  assert.equal(vocabularyIntent('Mo mo. What does green chair mean?',[note],page,true),note);
+  assert.equal(vocabularyIntent('Mobile. What does green chair mean?',[note],page,true),null);
+  assert.equal(vocabularyIntent('Mo mo. What does green chair mean?',[note],'Momo, what does green chair mean?',true),null);
+  assert.equal(vocabularyIntent('Momo, what does green chair mean?',[note],'Momo, what does green chair mean?',true),null);
+  assert.equal(vocabularyIntent('What does green chair mean?',[note,{...note}],page),null);
+  assert.deepEqual(vocabularyReply(note),{action:'vocabulary',text:'green chair. A seat that is green.',pace:'normal',speak:true});
 });

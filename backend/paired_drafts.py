@@ -15,6 +15,8 @@ from family_unit_sources import _digest
 from private_reading import ScanRegion
 from reader_storage import MAX_PAGES
 from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection
+from reader_vocabulary import DraftVocabulary, MAX_VOCABULARY, MAX_PER_PAGE
+from collections import Counter
 
 
 Text = Annotated[str, StringConstraints(max_length=160, strict=True)]
@@ -59,6 +61,7 @@ class PairedDraft(BaseModel):
     exercises: list[DraftExercise] = Field(min_length=1, max_length=12)
     pupil_audio: list[DraftPupilAudio] = Field(default_factory=list, max_length=MAX_PAGES)
     unit_media: list[UnitMedia] = Field(default_factory=list, max_length=MAX_COMPANIONS)
+    reader_vocabulary: list[DraftVocabulary] = Field(default_factory=list, max_length=MAX_VOCABULARY)
 
 
 class SaveDraft(BaseModel):
@@ -83,9 +86,10 @@ def owned_manifest(db, fid, manifest_id, *, lock=False):
 def validate_draft(db, fid, draft, manifest):
     pupil, workbook = manifest["pupil_book"], manifest["activity_book"]
     if (
-        any(not pupil["first_page"] <= x.page <= pupil["last_page"] for x in (*draft.checks, *draft.pupil_audio))
+        any(not pupil["first_page"] <= x.page <= pupil["last_page"] for x in (*draft.checks, *draft.pupil_audio, *draft.reader_vocabulary))
         or any(not workbook["first_page"] <= x.page <= workbook["last_page"] for x in draft.exercises)
         or len({x.page for x in draft.pupil_audio}) != len(draft.pupil_audio)
+        or any(n>MAX_PER_PAGE for n in Counter(x.page for x in draft.reader_vocabulary).values())
     ):
         raise HTTPException(422, "Draft page outside reviewed source scope.")
     if draft.unit_media:
@@ -134,7 +138,7 @@ def install_paired_drafts(router, database, guardian):
             saved = read_saved(db, manifest_id)
             current = response(manifest, saved)
             revision = current["revision"]
-            payload = body.draft.model_dump(mode="json",exclude={"unit_media"} if not body.draft.unit_media else set())
+            payload = body.draft.model_dump(mode="json",exclude={key for key in ("unit_media","reader_vocabulary") if not getattr(body.draft,key)})
             # Same-content save, including retry of a committed request whose
             # response was lost, is idempotent. Never overwrite newer content.
             if saved and saved["draft"] == payload and body.expected_revision in (revision, revision-1):

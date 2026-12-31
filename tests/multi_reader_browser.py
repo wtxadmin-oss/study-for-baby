@@ -195,6 +195,19 @@ try:
             reviewed.check()
             share=form.get_by_label("我有权发送当前固定学生用书的教育文字",exact=False)
             share.check()
+            # Bind original page vocabulary, then explicitly re-review.
+            form.get_by_text("原书词汇讲解（可选，0 条）",exact=True).click()
+            form.get_by_role("button",name="添加原书词汇",exact=True).click()
+            first_vocab=form.get_by_role("group",name="词汇 1",exact=True)
+            first_vocab.get_by_label("原书词或短语").fill("school")
+            first_vocab.get_by_label("Momo 英语解释").fill("A place where children learn.")
+            form.get_by_role("button",name="添加原书词汇",exact=True).click()
+            second_vocab=form.get_by_role("group",name="词汇 2",exact=True)
+            second_vocab.get_by_label("词汇原书 PDF 页码").select_option("2")
+            second_vocab.get_by_label("原书词或短语").fill("green chair")
+            second_vocab.get_by_label("Momo 英语解释").fill("A seat that is green.")
+            expect(reviewed).not_to_be_checked()
+            reviewed.check()
             # Persist the actual paired form but not approval or consent flags.
             save=form.get_by_role("button",name="保存备课草稿",exact=True)
             expect(save).to_be_enabled()
@@ -202,6 +215,9 @@ try:
             expect(form.get_by_text("备课草稿已保存，可在另一设备继续编辑。",exact=False)).to_be_visible()
             saved=ctx.request.get(draft_path).json()
             assert saved["revision"]==2 and len(saved["draft"]["checks"])==3
+            assert saved["draft"]["reader_vocabulary"]==[
+                {"page":1,"phrase":"school","explanation":"A place where children learn."},
+                {"page":2,"phrase":"green chair","explanation":"A seat that is green."}]
             assert "confirm_reviewed" not in str(saved["draft"]) and "consent" not in saved["draft"]
             expect(reviewed).to_be_checked()
             expect(save).to_be_disabled()
@@ -222,6 +238,8 @@ try:
                 return result
             peer_form=reopen_pair(other_page)
             expect(peer_form.get_by_label("本次原页学习目标")).to_have_value("Read the two classroom pages.")
+            peer_form.get_by_text("原书词汇讲解（可选，2 条）",exact=True).click()
+            expect(peer_form.get_by_role("group",name="词汇 2",exact=True).get_by_label("原书词或短语")).to_have_value("green chair")
             expect(peer_form.get_by_label("原题编号与短语（从该页复制）")).to_have_value("2 Draw a chair.")
             expect(peer_form.get_by_label("我核对了练习册实际题号、原文与提示。")).not_to_be_checked()
             expect(peer_form.get_by_label("我核对了原书理解题、选定原页和原练习册活动。")).not_to_be_checked()
@@ -312,6 +330,9 @@ try:
             expect(page.get_by_text("理解检查 · 原书第 1 页",exact=True)).to_be_visible()
             expect(page.get_by_text("理解检查 · 原书第 2 页",exact=True)).to_have_count(2)
             expect(page.get_by_text("原练习册第 2 页 · 未评分",exact=True)).to_be_visible()
+            preview=page.get_by_role("region",name="已固定的原页词汇讲解")
+            expect(preview.get_by_text("school",exact=True)).to_be_visible()
+            expect(preview.get_by_text("A seat that is green.",exact=True)).to_be_visible()
             confirm.click()
             expect(page.get_by_role("button",name="创建孩子的学习档案",exact=True)).to_be_visible()
             learner=ctx.request.post(origin+"/api/family/learners",data={"label":"Synthetic multi-check learner","consent":True}).json()["id"]
@@ -332,6 +353,7 @@ try:
                 assert page.evaluate("workbookSpeech")==[], "source spoken before exact image"
             expect(page.get_by_role("button",name=re.compile("播放英语|重新播放|再听一次"))).to_be_disabled()
             expect(page.get_by_role("button",name="读完这一页，继续")).to_be_disabled()
+            expect(page.get_by_role("button",name="Momo 讲词汇")).to_have_count(0)
             delayed.pop().continue_()
             page.unroute("**/api/classrooms/*/reader-page/1")
             first_image=page.get_by_role("img",name="原书第 1 页",exact=True)
@@ -351,7 +373,18 @@ try:
             original=ctx.request.get(room_url).json()
             def coach_click(name):
                 page.get_by_role("button",name=name,exact=True).click()
-            coach_click("请 Momo 帮忙")
+            assert original["activity"]["reader_vocabulary"]==[{"phrase":"school","explanation":"A place where children learn."}]
+            assert "A seat that is green." not in str(original)
+            coach_click("Momo 讲词汇")
+            vocab=page.get_by_role("region",name="当前原页词汇")
+            expect(vocab.get_by_role("button",name="school",exact=True)).to_be_visible()
+            expect(vocab.get_by_role("button",name="green chair",exact=True)).to_have_count(0)
+            coach_click("school")
+            expect(page.get_by_text("school. A place where children learn.",exact=True)).to_be_visible()
+            page.wait_for_function("workbookSpeech.at(-1)==='school. A place where children learn.'")
+            coach_click("回到原书带读")
+            page.wait_for_function("workbookSpeech.at(-1)==='Unit 1 Our new school'")
+            assert ctx.request.get(room_url).json()==original
             coach_click("慢一点")
             expect(page.get_by_text("Take it slowly. Unit 1 Our new school",exact=True)).to_be_visible()
             coach_click("等一下")
@@ -376,6 +409,8 @@ try:
             page.get_by_role("button",name="读完这一页，继续").click()
             expect(page.get_by_text("理解检查第 1 / 3 题",exact=False)).to_be_visible()
             expect(page.get_by_role("button",name="请 Momo 帮忙",exact=True)).to_have_count(0)
+            expect(page.get_by_role("region",name="当前原页词汇")).to_have_count(0)
+            assert "reader_vocabulary" not in ctx.request.get(room_url).json()["activity"]
             assert not ctx.request.get(room_url+"/media").json()["local_speech"]
             sid=page.evaluate("sessionStorage.getItem('study-for-baby-s04')")
             room_url=origin+"/api/classrooms/"+sid
@@ -416,6 +451,39 @@ try:
             expect(guide.get_by_text("A green chair.",exact=True)).to_be_visible()
             expect(guide.get_by_role("button",name="下一句")).to_be_disabled()
             page.wait_for_function("workbookSpeech.at(-1)==='A green chair.'")
+            assert original["activity"]["reader_vocabulary"]==[{"phrase":"green chair","explanation":"A seat that is green."}]
+            expect(vocab.get_by_role("button",name="school",exact=True)).to_have_count(0)
+            page.get_by_text("用语音或文字请老师帮忙",exact=True).click()
+            question=page.get_by_label("课堂请求")
+            question.fill("What does school mean?")
+            coach_click("让 Momo 回应（本地）")
+            expect(page.get_by_text("A place where children learn.",exact=False)).to_have_count(0)
+            question.fill("What does green chair mean?")
+            page.evaluate("window.holdGuideSpeech=true")
+            coach_click("让 Momo 回应（本地）")
+            expect(page.get_by_text("green chair. A seat that is green.",exact=True)).to_be_visible()
+            page.wait_for_function("workbookSpeech.at(-1)==='green chair. A seat that is green.'")
+            expect(vocab.locator(".guided-reading-teacher .teacher-speak")).to_be_visible()
+            expect(guide.locator(".guided-reading-teacher")).to_have_count(0)
+            vocab.screenshot(path=os.path.join(os.environ["TEMP"],"sfb-vocabulary-speaking-390.png"))
+            page.set_viewport_size({"width":320,"height":844})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            expect(vocab.get_by_role("button",name="回到原书带读")).to_be_visible()
+            vocab.screenshot(path=os.path.join(os.environ["TEMP"],"sfb-vocabulary-speaking-320.png"))
+            page.set_viewport_size({"width":390,"height":844})
+            page.evaluate("window.holdGuideSpeech=false;window.oldVocabularyUtterance=window.heldGuidedUtterance")
+            coach_click("回到原书带读")
+            page.wait_for_function("workbookSpeech.at(-1)==='A green chair.'")
+            page.evaluate("window.oldVocabularyUtterance.onend?.()")
+            expect(guide.get_by_text("A green chair.",exact=True)).to_be_visible()
+            assert ctx.request.get(room_url).json()==original
+            # Narrow screen retains the selected vocabulary button without horizontal scroll.
+            page.set_viewport_size({"width":320,"height":844})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            expect(vocab.get_by_role("button",name="green chair",exact=True)).to_be_visible()
+            vocab.screenshot(path=os.path.join(os.environ["TEMP"],"sfb-vocabulary-320.png"))
+            page.set_viewport_size({"width":390,"height":844})
+            page.get_by_text("用语音或文字请老师帮忙",exact=True).click()
             coach_click("慢一点")
             expect(page.get_by_text("Take it slowly. A green chair.",exact=True)).to_be_visible()
             page.wait_for_function("workbookSpeech.at(-1)==='Take it slowly. A green chair.'")

@@ -323,13 +323,15 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     if companion_scenes:
         companion_pin["scenes"]=companion_scenes
     paired_brief["unit_media"]=[companion_pin]
+    vocab=[{"page":1,"phrase":"school","explanation":"A place to learn."},{"page":2,"phrase":"table","explanation":"A piece of furniture."}]
+    paired_brief["reader_vocabulary"]=vocab
     companion_path=source/"family-media"/owner_id.hex/companion.json()["id"].replace("-","")
     draft_companion_path=source/"family-media"/owner_id.hex/draft_only.json()["id"].replace("-","")
     draft_url=family+"/library/unit-sources/"+pair["id"]+"/draft"
     draft_payload={"objective":"Incomplete synthetic recovery draft",
                    "checks":[{**paired_brief["understanding"],"alternate":""}],
                    "exercises":[{k:v for k,v in e.items() if k!="confirm_reviewed"} for e in paired_brief["workbook_exercises"]],
-                   "pupil_audio":[], "unit_media":[unit_pin(draft_only,2)]}
+                   "pupil_audio":[], "unit_media":[unit_pin(draft_only,2)], "reader_vocabulary":vocab}
     draft_response=owner.put(draft_url,json={"manifest_digest":pair["digest"],"expected_revision":0,"draft":draft_payload})
     assert draft_response.status_code==200,draft_response.text
     saved_draft=draft_response.json()
@@ -771,6 +773,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             assert response.status_code==200 and hashlib.sha256(response.content).hexdigest()==scene["frame_sha"]
         resumed=recovered.post(companion_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-unit-media-1","kind":"continue"}).json()
         assert resumed["phase"]=="w-read-2" and resumed["result"]=="media_viewed"
+        assert resumed["activity"]["reader_vocabulary"]==[{"phrase":"table","explanation":"A piece of furniture."}]
+        assert "A place to learn." not in str(resumed)
         assert recovered.get(companion_replay).status_code==404
         if companion_scenes:
             assert recovered.get(companion_frames+"0").status_code==404

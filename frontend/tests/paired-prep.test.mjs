@@ -34,3 +34,13 @@ test('reviewed companion frames use ordered distinct real locators; invalid inpu
   for(const scenes of [[next,frame],[frame,{...next,frame_sha:frame.frame_sha}],[{...frame,description:''}],[{...frame,at_ms:-2}],[{...frame,frame_sha:'bad'}]])
     assert.ok(issues('Learn',[check],[exercise],{},[{...pin,scenes}]).reading.length);
 });
+
+test('optional original vocabulary is retained in the draft, bounded and validated for local completeness',()=>{
+  const note={page:4,phrase:'green chair',explanation:'A seat that is green.'};
+  const packet=notes=>pairedDraftPayload('Learn',[check],[exercise],{},[],notes);
+  assert.deepEqual(packet([note]).reader_vocabulary,[note]);
+  assert.equal('reader_vocabulary' in packet([]),false);
+  assert.equal(prepComplete(prepIssues(packet([note]),[exercise],pupil,workbook)),true);
+  for(const notes of [[{...note,page:7}],[{...note,phrase:''}],[{...note,explanation:'<script>'}],[note,{...note,phrase:'GREEN CHAIR'}]])
+    assert.equal(prepComplete(prepIssues(packet(notes),[exercise],pupil,workbook)),false);
+});
