@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitMediaPicker} from './unit-media-picker';
 import {UnitObjectPicker} from './unit-object-picker';
+import {WorkbookCandidatePicker} from './workbook-candidate-picker';
 import {prepSteps,prepLabels,prepIssues,prepComplete,type PrepStep} from './paired-prep';
 import type {WorkbookRegion} from './api';
 import {prepareLocatorKey,readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
@@ -506,6 +507,9 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <section hidden={!visible('workbook')} className="sfb-prep-part" aria-label="原练习册">
     <h4>原练习册活动（按出现顺序，未评分）</h4>
     <p>Momo 陪孩子做实际原题，绘画、手写和操作题保持原样。只记录尝试，不自动评分。</p>
+    <WorkbookCandidatePicker manifestId={detail.id} digest={detail.digest} sha={workbook.sha256} readerId={workbook.reader_id}
+      first={workbook.first_page} last={workbook.last_page} exercises={exercises} disabled={editingBlocked}
+      onChange={items=>{setExercises(items);setReviewed(false);}}/>
     {exercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
       <legend>原练习册第 {index+1} 题</legend>
       <label>练习册 PDF 页码<input type="number" min={workbook.first_page} max={workbook.last_page} required value={exercise.page} onChange={e=>changeExercise(exercise.key,{page:Number(e.target.value),scan_region:undefined})}/></label>

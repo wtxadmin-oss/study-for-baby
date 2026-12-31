@@ -836,6 +836,35 @@ def install_private_reading(router,database,guardian):
         return {"suggestion":suggestion,"source_sha256":row["sha256"],
                 "first_page":body.first_page,"last_page":body.last_page,"requires_review":True}
 
+    @router.get("/library/unit-sources/{manifest_id}/workbook-candidates")
+    def workbook_candidates(manifest_id:UUID,manifest_digest:str,fid:UUID=Depends(guardian)):
+        from family_unit_sources import _digest
+        from workbook_candidates import collect_candidates
+        with database.transaction() as db:
+            record=db.execute("SELECT digest,manifest FROM family_unit_sources WHERE id=%s AND family_id=%s",
+                              (manifest_id,fid)).fetchone()
+        if not record:
+            raise HTTPException(404,"Family unit source manifest not found.")
+        manifest=record["manifest"]
+        if record["digest"]!=manifest_digest or _digest(manifest)!=manifest_digest:
+            raise HTTPException(409,"Fixed unit source manifest changed.")
+        workbook=manifest.get("activity_book")
+        if not workbook:
+            raise HTTPException(422,"A paired original workbook is required.")
+        for component in (manifest["pupil_book"],workbook):
+            row=owned(component["reader_id"],fid)
+            if row["sha256"]!=component["sha256"] or row["page_count"]!=component["page_count"]:
+                raise HTTPException(409,"Original component revision changed.")
+            _,data=read_revision(component["sha256"],fid)
+        reader=inspect_pdf(data)
+        first,last=workbook["first_page"],workbook["last_page"]
+        if not 1<=first<=last<=len(reader.pages):
+            raise HTTPException(409,"Original workbook page range changed.")
+        scans=scan_pages(workbook["reader_id"],fid,first,last)
+        return {"manifest_id":str(manifest_id),"manifest_digest":manifest_digest,
+                "source_sha256":workbook["sha256"],"first_page":first,"last_page":last,
+                "requires_review":True,"pages":collect_candidates(reader,first,last,workbook["printed_first_page"],scans)}
+
     @router.post("/library/unit-sources/{manifest_id}/suggestions")
     def paired_suggestions(manifest_id:UUID,body:PairedSuggestionRequest,request:Request,fid:UUID=Depends(guardian)):
         from family_unit_sources import _digest

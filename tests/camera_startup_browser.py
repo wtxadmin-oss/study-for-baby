@@ -109,6 +109,14 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
             assert page.evaluate("cameraTest.stream.getTracks().every(t=>t.readyState==='live')")
             expect(page.get_by_text("正在加载本地识别模型…",exact=True)).to_be_visible()
 
+        def advance_to_event(page,ms):
+            # The virtual clock drains JS timers, not the asynchronous browser
+            # network route. Observe the real intercepted POST response before
+            # checking its single exact payload.
+            with page.expect_response(lambda r:r.url.endswith(f"/api/classrooms/{sid}/events") and r.request.method=="POST") as receipt:
+                page.clock.run_for(ms)
+            assert receipt.value.status==200
+
         def released(page):
             page.wait_for_function("cameraTest.stream.getTracks().every(t=>t.readyState==='ended')")
             assert page.evaluate("document.querySelector('video').srcObject === null")
@@ -195,7 +203,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         page.clock.run_for(1200)
         assert events==[], "A tiny edge detection advanced the activity"
         detections(page,"sports ball")
-        page.clock.run_for(1200)
+        advance_to_event(page,1200)
         assert len(events)==1 and events[0]["choice"]=="ball" and events[0]["source"]=="local",events
         released(page)
         ctx.close()
@@ -264,7 +272,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         detections(page,"sports ball",score=.99)
         add_inference_cost(page,400)
         page.evaluate("cameraTest.finishModel()")
-        page.clock.run_for(1800)
+        advance_to_event(page,1800)
         assert len(events)==1 and events[0]["kind"]=="vision" and events[0]["choice"]=="ball", (
             "Continuous valid frames at simulated 400ms inference should be accepted once",
             events,page.evaluate("cameraTest.startTimes"))
@@ -284,7 +292,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         page.clock.run_for(80)
         expect(page.get_by_text("设备识别较慢，Momo 暂时没看清。也可以跳过识别。",exact=True)).to_be_visible()
         assert events==[]
-        page.clock.run_for(1000)
+        advance_to_event(page,1000)
         assert len(events)==1 and events[0]["kind"]=="timeout",events
         released(page);ctx.close()
 
@@ -294,7 +302,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         grant(page);detections(page,"sports ball",score=.99)
         add_inference_cost(page,400)
         page.evaluate("cameraTest.finishModel()")
-        page.clock.run_for(1000)
+        advance_to_event(page,1000)
         starts,finishes=page.evaluate("[cameraTest.startTimes,cameraTest.finishTimes]")
         assert len(starts)==3 and starts[2]-starts[0]<1000<=finishes[2]-starts[0],(starts,finishes)
         assert len(events)==1 and events[0]["kind"]=="timeout",events
@@ -317,7 +325,7 @@ Object.defineProperty(HTMLVideoElement.prototype,'getVideoPlaybackQuality',{valu
         }''')
         assert 0<=timing["age"]<550 and timing["remaining"]<=0,timing
         assert events==[],events
-        page.clock.run_for(1000)
+        advance_to_event(page,1000)
         assert len(events)==1 and events[0]["kind"]=="timeout",events
         released(page);ctx.close()
         browser.close()
