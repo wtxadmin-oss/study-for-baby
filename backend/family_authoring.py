@@ -316,6 +316,11 @@ def install_family_authoring(router: APIRouter, database, guardian) -> None:
                     for step_id,exercise in workbook_bindings(source):
                         if exercise.audio and exercise.audio.media_id:
                             checked_workbook_audio(db,source,step_id,exercise)
+                if source.get("pupil_activity_audio_pins"):
+                    from private_reading import pupil_exercise_bindings,checked_pupil_activity_audio
+                    for step_id,exercise in pupil_exercise_bindings(source):
+                        if exercise.audio and exercise.audio.media_id:
+                            checked_pupil_activity_audio(db,source,step_id,exercise)
                 if source.get("pupil_audio"):
                     from private_reading import pupil_audio_bindings,checked_pupil_audio
                     for step_id,audio in pupil_audio_bindings(source):

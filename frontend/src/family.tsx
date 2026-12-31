@@ -16,7 +16,7 @@ type UnitProgress={series:string;edition:string;level:string;unit_number:string;
   review_comparisons?:UnitReviewComparison[];
   media?:{total:number;viewed:number;unverified:number};
   objects?:{total:number;observed:number;unverified:number};
-  pupil_activities?:{total:number;attempted:number;unverified:number};
+  pupil_activities?:{total:number;attempted:number;unverified:number;audio_played?:number};
   reading:{total:number;viewed:number;audio_played:number;audio_skipped:number};
   understanding:{total:number;correct:number;incorrect:number;unverified:number};
   workbook:{total:number;attempted:number;unverified:number;audio_played:number}};
@@ -77,7 +77,7 @@ function UnitProgressCard({unit}:{unit:UnitProgress}) {
       <div><small>原页共读</small><strong>{reading.viewed} / {reading.total} 页</strong><progress max={Math.max(1,reading.total)} value={reading.viewed} aria-label="原页浏览"/></div>
       <div><small>独立理解题</small><strong>{understanding.correct} / {understanding.total} 题答对</strong>
         <p>答错 {understanding.incorrect} · 未验证 {understanding.unverified} · 未答 {pendingChecks}</p></div>
-      {unit.pupil_activities&&<div><small>学生用书课堂原题</small><strong>{unit.pupil_activities.attempted} / {unit.pupil_activities.total} 道尝试（未评分）</strong><p>未验证 {unit.pupil_activities.unverified} · 未尝试 {unit.pupil_activities.total-unit.pupil_activities.attempted-unit.pupil_activities.unverified}</p></div>}
+      {unit.pupil_activities&&<div><small>学生用书课堂原题</small><strong>{unit.pupil_activities.attempted} / {unit.pupil_activities.total} 道尝试（未评分）</strong><p>未验证 {unit.pupil_activities.unverified} · 未尝试 {unit.pupil_activities.total-unit.pupil_activities.attempted-unit.pupil_activities.unverified}</p>{unit.pupil_activities.audio_played!==undefined&&<p>课堂原题原音播放结束 {unit.pupil_activities.audio_played} 道（观察记录）</p>}</div>}
       <div><small>原练习册</small><strong>{workbook.attempted} / {workbook.total} 道尝试（未评分）</strong>
         <p>未验证 {workbook.unverified} · 未尝试 {pendingWorkbook}</p></div>
     </div>
@@ -370,7 +370,7 @@ export function Family({onClassroom,initialNotice=""}:{onClassroom:(room:Classro
                   vary_examples:'试不同场景复测；不能据此认定已经掌握。',
                 }[x.advisory]}</small>}
               </article>)}
-              {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result==="physical_correct"?"镜头识别到目标（观察，不证明是实物或已掌握）":e.result==="workbook_audio_completed"?"练习册原音播放结束（未验证听懂）":e.result==="pupil_audio_completed"?"学生用书原音播放结束（未验证听懂）":e.result==="pupil_audio_unavailable"?"学生用书原音跳过（未验证）":e.result}：{e.count} 次</p>)}</details>}
+              {!!data.evidence.length&&<details><summary>查看活动证据明细</summary>{data.evidence.map(e=><p key={JSON.stringify(e)}>{e.course_id} V{e.version} · {e.review_days?'计划第 '+e.review_days+' 天复习':'常规课堂'} · {e.stage} · {e.result==="physical_correct"?"镜头识别到目标（观察，不证明是实物或已掌握）":e.result==="workbook_audio_completed"?"练习册原音播放结束（未验证听懂）":e.result==="pupil_activity_audio_completed"?"课堂原题原音播放结束（未验证听懂）":e.result==="pupil_audio_completed"?"学生用书原音播放结束（未验证听懂）":e.result==="pupil_audio_unavailable"?"学生用书原音跳过（未验证）":e.result}：{e.count} 次</p>)}</details>}
           </section>}
           <details className="sfb-panel" key={learner.id}><summary>档案设置与隐私</summary>
             <p>录音分别授权；不影响不录音的课堂。离线录音需先在个人电脑安装并启用本机语音模型，不发送给外部语音服务。</p>

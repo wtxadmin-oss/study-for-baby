@@ -283,6 +283,15 @@ def install_classroom_media(app,database,cookie_name):
                 if audio.page!=activity.get("reader_page") or source["reader_sha"]!=activity.get("reader_sha"):
                     raise HTTPException(409,"Pupil page changed.")
                 path,mime=checked_pupil_audio(db,source,step_id,audio)
+            elif kind=="pupil_activity":
+                from private_reading import pupil_exercise_binding,checked_pupil_activity_audio
+                exercise=pupil_exercise_binding(source,step_id)
+                if not exercise or not exercise.audio or not exercise.audio.media_id:
+                    raise HTTPException(404,"Original pupil activity audio was not supplied.")
+                if (exercise.label!=activity.get("prompt") or exercise.page!=activity.get("reader_page")
+                        or source["reader_sha"]!=activity.get("reader_sha") or activity.get("reader_id")!="family-pupil-activity"):
+                    raise HTTPException(409,"Pupil activity changed.")
+                path,mime=checked_pupil_activity_audio(db,source,step_id,exercise)
             else:
                 exercise=workbook_binding(source,step_id)
                 if not exercise or not exercise.audio or not exercise.audio.media_id:
@@ -298,6 +307,10 @@ def install_classroom_media(app,database,cookie_name):
     @app.get("/api/classrooms/{sid}/workbook-audio/{step_id}")
     def workbook_audio(sid:UUID,step_id:str,request:Request):
         return original_audio(sid,step_id,request,"workbook")
+
+    @app.get("/api/classrooms/{sid}/pupil-activity-audio/{step_id}")
+    def pupil_activity_audio(sid:UUID,step_id:str,request:Request):
+        return original_audio(sid,step_id,request,"pupil_activity")
 
     @app.get("/api/classrooms/{sid}/pupil-audio/{step_id}")
     def pupil_audio(sid:UUID,step_id:str,request:Request):

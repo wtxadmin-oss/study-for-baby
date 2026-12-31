@@ -41,10 +41,10 @@ export function addCandidates(exercises:Exercise[],receipt:WorkbookCandidateRece
 }
 
 
-// Printed pupil-book activities initially exclude potentially audio-dependent
-// instructions. They never inherit workbook draft wiring or source identity.
+// Audio candidates require a concrete printed locator before import; assets
+// and approval are never inferred from the page or workbook.
 export function eligiblePupilCandidates(exercises:Exercise[],receipt:WorkbookCandidateReceipt):Candidate[]{
-  return eligibleCandidates(exercises,receipt).filter(c=>!c.audio_may_be_required);
+  return eligibleCandidates(exercises,receipt).filter(c=>!c.audio_may_be_required||!!c.track_locator_suggestion);
 }
 export function addPupilCandidates(exercises:Exercise[],receipt:WorkbookCandidateReceipt,selected:Set<string>):Exercise[]{
   const allowed=eligiblePupilCandidates(exercises,receipt).filter(c=>selected.has(candidateKey(c)));

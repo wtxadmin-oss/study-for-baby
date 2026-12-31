@@ -44,3 +44,13 @@ test('original printed classroom activities survive saves separately, but requir
   assert.deepEqual(pairedDraftPayload('',[],[],{},[],[],[],restored.pupilExercises),packet);
   assert.equal('pupil_exercises' in pairedDraftPayload('',[],[],{}),false);
 });
+
+test('pupil activity audio persists independently of reading and workbook and reopens unreviewed',()=>{
+ const original={key:'p',page:3,printed_page:7,label:'1 1.07 Listen and point.',hint:'Listen carefully.',audio:{track_label:'1.07',media_id:'activity'},confirm_reviewed:true};
+ const packet=pairedDraftPayload('',[],[],{3:{track_label:'1.01',media_id:'reading'}},[],[],[],[original]);
+ assert.deepEqual(packet.pupil_exercises[0].audio,original.audio);
+ const restored=restorePairedDraft(packet);
+ assert.deepEqual(restored.pupilExercises[0].audio,original.audio);
+ assert.deepEqual(restored.pupilAudio[3],{track_label:'1.01',media_id:'reading'});
+ assert.equal(restored.pupilExercises[0].confirm_reviewed,false);
+});

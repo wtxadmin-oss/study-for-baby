@@ -43,3 +43,10 @@ test('third source-role selection is bounded independently and excludes unknown 
  assert.ok(!validPreviewSelection(togglePreviewCandidate(s,'pupil','p2',true),expanded));
  assert.ok(!validPreviewSelection({...s,pupil:new Set(['workbook'])},expanded));
 });
+
+test('pupil track candidates require deliberate opt-in even when capacity is available',()=>{
+ const available={reading:[],workbook:[],readingCapacity:0,workbookCapacity:0,pupil:['paper','audio'],pupilDefault:['paper'],pupilCapacity:2,goalEmpty:false};
+ const selection=defaultPreviewSelection(available);
+ assert.deepEqual([...selection.pupil],['paper']);
+ assert.equal(validPreviewSelection(togglePreviewCandidate(selection,'pupil','audio',true),available),true);
+});

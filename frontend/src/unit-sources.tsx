@@ -487,7 +487,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     <button type="button" className="secondary" disabled={busy||checks.length>=MAX_READING_CHECKS} onClick={addCheck}>添加理解检查</button>
     <small>已选择 {checks.length} / {MAX_READING_CHECKS} 道理解题。{!checksOrdered&&' 请将题目页码调整为所选范围内的原页顺序。'}</small>
     <details><summary>学生用书课堂原题（可选，{pupilExercises.length} 道）</summary>
-      <p>选择学生用书中真实的纸面活动。带读对应原页后、理解检查前由 Momo 陪做，不作为课后练习册，不自动评分。本次仅编排无需原音的活动；听音题暂不要加入此处。</p>
+      <p>选择学生用书中真实的活动。带读对应原页后、理解检查前由 Momo 陪做，不作为课后练习册，不自动评分。听音题独立选择编号和原音文件，不自动使用课文原音。</p>
       {pupilExercises.map((exercise,index)=><fieldset key={exercise.key} className="sfb-form" disabled={busy}>
         <legend>学生用书课堂原题 {index+1}</legend>
         <label>课堂原题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} value={exercise.page} onChange={e=>changePupilExercise(exercise.key,{page:Number(e.target.value),scan_region:undefined})}/></label>
@@ -495,7 +495,14 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         <WorkbookPagePreview sourceLabel="学生用书" readerId={pupil.reader_id} readerSha={pupil.sha256} page={exercise.page} onSelect={label=>changePupilExercise(exercise.key,{label})} region={exercise.scan_region} onRegion={scan_region=>changePupilExercise(exercise.key,{scan_region})}/>
         <label>课堂原题编号与短语<input maxLength={160} value={exercise.label} onChange={e=>changePupilExercise(exercise.key,{label:e.target.value})}/></label>
         <label>课堂原题 Momo 英语提示<textarea maxLength={160} value={exercise.hint} onChange={e=>changePupilExercise(exercise.key,{hint:e.target.value})}/></label>
-        <label className="sfb-check"><input type="checkbox" checked={exercise.confirm_reviewed} onChange={e=>{setPupilExercises(old=>old.map(item=>item.key===exercise.key?{...item,confirm_reviewed:e.target.checked}:item));setReviewed(false);}}/>我已核对这道无需原音的课堂原题及提示。</label>
+        <label className="sfb-check"><input type="checkbox" checked={!!exercise.audio} onChange={e=>changePupilExercise(exercise.key,{audio:e.target.checked?{track_label:'',media_id:null}:undefined})}/>这道课堂原题需要原版音频</label>
+        {exercise.audio&&<div className="sfb-form">
+          <label>课堂原题印刷音轨标识<input maxLength={80} value={exercise.audio.track_label} onChange={e=>changePupilExercise(exercise.key,{audio:{...exercise.audio!,track_label:e.target.value}})}/></label>
+          <label>课堂原题对应原音<select value={exercise.audio.media_id??''} onChange={e=>changePupilExercise(exercise.key,{audio:{...exercise.audio!,media_id:e.target.value||null}})}><option value="">未提供原音（此题未验证）</option>{exercise.audio.media_id&&!audioFiles.some(file=>file.id===exercise.audio!.media_id)&&<option value={exercise.audio.media_id}>已保存原音暂不可用，请重选</option>}{audioFiles.map(file=><option key={file.id} value={file.id}>{file.name} · {Math.ceil(file.size/1024)} KB · {file.id.slice(0,8)}</option>)}</select></label>
+          {exercise.audio.media_id&&<audio key={exercise.audio.media_id} src={'/api/family/library/media/'+encodeURIComponent(exercise.audio.media_id)+'/content'} controls preload="metadata" style={{width:'100%'}} aria-label="试听课堂原题原音"/>}
+          <small>原题编号与短语须包含该题印刷音轨（如 1.05 或 Track 3）。请核对实际录音，未获得时只跳过本题；不能用 Momo 配音代替。</small>
+        </div>}
+        <label className="sfb-check"><input type="checkbox" checked={exercise.confirm_reviewed} onChange={e=>{setPupilExercises(old=>old.map(item=>item.key===exercise.key?{...item,confirm_reviewed:e.target.checked}:item));setReviewed(false);}}/>我已核对这道课堂原题、提示及原音要求（含尚未提供的情况）。</label>
         <button type="button" className="secondary" onClick={()=>{setPupilExercises(old=>old.filter(item=>item.key!==exercise.key));setReviewed(false);}}>移除课堂原题 {index+1}</button>
       </fieldset>)}
       <button type="button" className="secondary" disabled={busy||pupilExercises.length>=12} onClick={()=>{setPupilExercises(old=>[...old,newExercise(old.at(-1)?.page??pupil.first_page)]);setReviewed(false);}}>添加学生用书课堂原题</button>
@@ -576,7 +583,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         <ol>
           <li><strong>原书共读 · {pupil.last_page-pupil.first_page+1} 页</strong><small>按固定 PDF 页码顺序；{pupil.coverage==='partial'?'部分范围':'家长核对的范围'}。学生用书原音 {Object.keys(pupilAudio).length} 项（未提供原音可跳过）。</small></li>
           {vocabulary.length>0&&<li><strong>原书词汇讲解 · {vocabulary.length} 条</strong><small>在对应原页按需讲解，不计分。</small></li>}
-          {!!pupilExercises.length&&<li><strong>学生用书课堂原题 · {pupilExercises.length} 道</strong><small>每页带读之后、理解检查之前；原题尝试不计分。</small></li>}
+          {!!pupilExercises.length&&<li><strong>学生用书课堂原题 · {pupilExercises.length} 道</strong><small>每页带读之后、理解检查之前；原题尝试不计分。独立听力 {pupilExercises.filter(e=>e.audio).length} 道。</small></li>}
           <li><strong>阅读理解 · {checks.length} 道</strong><small>在对应原页带读之后穿插独立选择题，依据仍需核对。</small></li>
           {!!unitObjects.length&&<li><strong>原书实物互动 · {unitObjects.length} 项</strong><small>本地设备看见目标的独立观察，不计分，不上传画面。</small></li>}
           <li><strong>家庭补充素材 · {unitMedia.length} 项</strong><small>在指定原页及其理解题之后查看/播放，不是出版社原题、不计分。</small></li>
@@ -587,7 +594,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
             <strong>PDF {page} · 原书共读</strong>
             {pupilAudio[page]&&<small>学生用书原音：{pupilAudio[page].track_label||'待填写'}{pupilAudio[page].media_id?'':'（未提供）'}</small>}
             {vocabulary.filter(n=>n.page===page).map((n,i)=><div key={'vocab-'+i} className="sfb-prep-timeline-item"><strong>原页词汇：{n.phrase||'尚未填写'}</strong><p lang="en">{n.explanation||'尚未填写解释'}</p></div>)}
-            {pupilExercises.filter(exercise=>exercise.page===page).map(exercise=><div key={exercise.key} className="sfb-prep-timeline-item"><strong>学生用书课堂原题（未评分）</strong><p lang="en">{exercise.label||"尚未填写原题"}</p><small>提示：{exercise.hint||"未填"} · {exercise.confirm_reviewed?"本次已核对":"尚未核对"}</small></div>)}
+            {pupilExercises.filter(exercise=>exercise.page===page).map(exercise=><div key={exercise.key} className="sfb-prep-timeline-item"><strong>学生用书课堂原题（未评分）</strong><p lang="en">{exercise.label||"尚未填写原题"}</p><small>提示：{exercise.hint||"未填"} · {exercise.confirm_reviewed?"本次已核对":"尚未核对"}{exercise.audio?" · 原音 "+(exercise.audio.track_label||"待填写")+(exercise.audio.media_id?"":"（未提供）"):""}</small></div>)}
             {checks.map((check,index)=>check.page===page&&<div className="sfb-prep-timeline-item" key={check.key}>
               <strong>理解题 {index+1}</strong><p lang="en">{check.question||'尚未填写问题'}</p>
               <small>正确：{check.correct||'未填'} · 其他：{check.alternate||'未填'} · 原页证据：{check.evidence||'未填'}</small>

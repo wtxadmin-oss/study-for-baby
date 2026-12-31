@@ -25,6 +25,7 @@ function availableFor(props:Props,receipt:UnitPreviewReceipt):AvailablePreview{
     readingCapacity:8-existingReadingChecks(props.checks,receipt.reading.first_page).length,
     workbookCapacity:12-existingExercises(props.exercises,receipt.workbook.first_page).length,
     pupil:receipt.pupil_activities?eligiblePupilCandidates(props.pupilExercises,receipt.pupil_activities).map(candidateKey):[],
+    pupilDefault:receipt.pupil_activities?eligiblePupilCandidates(props.pupilExercises,receipt.pupil_activities).filter(c=>!c.audio_may_be_required).map(candidateKey):[],
     pupilCapacity:12-existingExercises(props.pupilExercises,props.pupil.first_page).length,goalEmpty:!props.objective.trim()};
 }
 export function UnitPrepPreview(props:Props){
@@ -90,13 +91,13 @@ export function UnitPrepPreview(props:Props){
               <small style={{display:'block'}}>建议答案：{c.correct} · 其他选项：{c.alternate}{!eligible?' · 已有同题或草稿需排序':''}</small></span>
           </label>;})}</section>)}</details>
       {receipt.pupil_activities&&receipt.pupil_activities.pages.some(p=>p.candidates.length>0)&&<details><summary>学生用书课堂原题 · 已选 {selection.pupil?.size??0} / 可选 {available.pupil?.length??0}</summary>
-        <p>只自动提议明确的纸面原题。疑似需要原音的题目前不可加入本次纸面活动。</p>
+        <p>纸面原题可直接选择。含明确印刷音轨的听力原题可手动选入，之后核对原音；无明确标识的题需手工填写，不猜测音轨。</p>
         {receipt.pupil_activities.pages.map(p=><section key={p.page} className="sfb-result"><strong style={{display:"block"}}>{pageTitle(p)} · {p.candidates.length} 条</strong>
           <small style={{display:'block'}}>{reason[p.status]}</small><a href={pageLink(pupil.reader_id,p.page)} target="_blank" rel="noreferrer">查看学生用书课堂原题所在页</a>
           {p.candidates.map(c=>{const key=candidateKey({...c,page:p.page}),eligible=!!available.pupil?.includes(key);return <label key={key} className="sfb-check">
             <input type="checkbox" disabled={locked||!eligible||!selection.pupil?.has(key)&&(selection.pupil?.size??0)>=(available.pupilCapacity??0)}
               checked={eligible&&!!selection.pupil?.has(key)} onChange={e=>setSelection(old=>togglePreviewCandidate(old,'pupil',key,e.target.checked))}/>
-            <span><strong lang="en">{c.label}</strong>{c.audio_may_be_required?<small> · 疑似需要原音，暂不可加入纸面原题</small>:!eligible?<small> · 已有同题或需手动排序</small>:null}</span>
+            <span><strong lang="en">{c.label}</strong>{c.audio_may_be_required?<small> · 需原音{c.track_locator_suggestion?' · 疑似印刷音轨 '+c.track_locator_suggestion+'，需选择文件并核对':' · 印刷标识不明，请手工填写'}</small>:!eligible?<small> · 已有同题或需手动排序</small>:null}</span>
           </label>;})}</section>)}</details>}
       <details><summary>原练习册 · 已选 {selection.workbook.size} / 可选 {available.workbook.length}</summary>
         {receipt.workbook.pages.map(p=><section key={p.page} className="sfb-result"><strong style={{display:"block"}}>{pageTitle(p)} · {p.candidates.length} 条</strong>

@@ -53,6 +53,8 @@ def summarize_unit(workflow, events):
                 objects["unverified"] += 1
         elif step["kind"] == "pupil_activity":
             pupil_activities["total"] += 1
+            if "pupil_activity_audio_completed" in results:
+                pupil_activities["audio_played"]=pupil_activities.get("audio_played",0)+1
             terminal=results & {"pupil_activity_attempted","pupil_activity_unavailable"}
             if terminal=={"pupil_activity_attempted"}:
                 pupil_activities["attempted"] += 1

@@ -106,7 +106,7 @@ class WorkbookAudio(BaseModel):
     media_id:UUID|None=None
 
 
-class PupilExercise(BaseModel):
+class OriginalExercise(BaseModel):
     model_config=ConfigDict(extra="forbid")
     page:int=Field(ge=1,le=MAX_PAGES)
     printed_page:int|None=Field(default=None,ge=1,le=9999)
@@ -122,7 +122,11 @@ class PupilExercise(BaseModel):
         return self
 
 
-class WorkbookExercise(PupilExercise):
+class PupilExercise(OriginalExercise):
+    audio:WorkbookAudio|None=None
+
+
+class WorkbookExercise(OriginalExercise):
     audio:WorkbookAudio|None=None
 
 
@@ -249,20 +253,32 @@ def pupil_exercise_bindings(source):
             for i,item in enumerate(items,1)]
 
 
+def check_pupil_activity_locator(exercise):
+    from workbook_candidates import AUDIO
+    if AUDIO.search(exercise.label) and not exercise.audio:
+        raise HTTPException(422,"Original pupil audio activities require an explicit audio binding.")
+    if exercise.audio:
+        # A track printed elsewhere on the page is not this activity's
+        # locator. Require it inside the selected literal exercise label.
+        locator=" ".join(exercise.audio.track_label.split())
+        if (not re.fullmatch(r"(?:[0-9]{1,2}\.[0-9]{1,3}|(?:track|audio|cd(?: [0-9]+)?) [0-9]{1,3}(?:\.[0-9]{1,3})?)",locator,re.I)
+                or not re.search(r"(?<![\w.])"+re.escape(locator)+r"(?!\w|\.[0-9])", " ".join(exercise.label.split()),re.I)):
+            raise HTTPException(422,"Include the numbered printed track locator in the selected pupil activity label.")
+
+
 def checked_pupil_exercises(source,reader,brief=None):
     bindings=pupil_exercise_bindings(source)
     if brief is not None and [e for _,e in bindings]!=brief.pupil_exercises:
         raise HTTPException(422,"Pupil activities do not match the reviewed original.")
     previous_page,previous_end=0,0
     for _,exercise in bindings:
-        from workbook_candidates import AUDIO
-        if AUDIO.search(exercise.label):
-            raise HTTPException(422,"Original pupil audio activities require an explicit audio binding; not supported by this printed lane.")
+        check_pupil_activity_locator(exercise)
         location=_workbook_label_location(source,reader,exercise,unique=True)
         if exercise.page<previous_page or (exercise.page==previous_page and
                 (location is None or previous_end is None or location[0]<previous_end)):
             raise HTTPException(422,"Select pupil activities in original page order; one per scanned page.")
         previous_page,previous_end=exercise.page,location[1] if location else None
+    validate_track_pins(source,"pupil_activity_audio_pins",[(step,e.audio) for step,e in bindings])
     return bindings
 
 
@@ -278,11 +294,16 @@ def checked_pupil_exercise_step(source,step):
             or (step.reader_page,step.prompt,step.workbook_hint,step.printed_page)!=(exercise.page,exercise.label,exercise.hint,exercise.printed_page)):
         raise HTTPException(409,"Original pupil activity no longer matches the reviewed source.")
     _,data=read_revision(step.reader_sha,UUID(source["reader_owner"]))
-    from workbook_candidates import AUDIO
-    if AUDIO.search(exercise.label):
-        raise HTTPException(409,"Original pupil activity requires an audio binding.")
+    check_pupil_activity_locator(exercise)
     _workbook_label_location(source,inspect_pdf(data),exercise,unique=True)
     return exercise
+
+
+def checked_pupil_activity_audio(db,source,step_id,exercise):
+    check_pupil_activity_locator(exercise)
+    _,data=read_revision(source["reader_sha"],UUID(source["reader_owner"]))
+    _workbook_label_location(source,inspect_pdf(data),exercise,unique=True)
+    return checked_track(db,source,step_id,exercise.audio,"pupil_activity_audio_pins")
 
 
 def validate_workbook_audio_pins(source,bindings):
@@ -1023,7 +1044,7 @@ def install_private_reading(router,database,guardian):
             source["workbook"]["scan_texts"]=workbook_scans
         if brief.pupil_exercises:
             source["pupil_exercises"]=[e.model_dump(mode="json",exclude_none=True) for e in brief.pupil_exercises]
-            source["summary"]+=" Original printed pupil-book classroom activities are separately selected and ungraded."
+            source["summary"]+=" Original pupil-book classroom activities are separately selected and ungraded." if any(e.audio for e in brief.pupil_exercises) else " Original printed pupil-book classroom activities are separately selected and ungraded."
         if brief.reader_vocabulary:
             source["reader_vocabulary"]=[note.model_dump(mode="json") for note in brief.reader_vocabulary]
         if brief.unit_objects:
@@ -1031,6 +1052,7 @@ def install_private_reading(router,database,guardian):
         # Bind owned bytes, never a URL or a client-supplied digest.
         with database.transaction() as db:
             pin_workbook_audio(db,fid,source)
+            pin_tracks(db,fid,source,"pupil_activity_audio_pins",[(step,e.audio) for step,e in pupil_exercise_bindings(source)])
             if brief.pupil_audio:
                 source["pupil_audio"]=[a.model_dump(mode="json") for a in brief.pupil_audio]
                 pin_tracks(db,fid,source,"pupil_audio_pins",pupil_audio_bindings(source))
@@ -1044,7 +1066,9 @@ def install_private_reading(router,database,guardian):
             unit["workbook_exercises"]=[workbook_dump(e) for e in brief.selected_exercises()]
         request={"course_id":"family-"+brief.request_id.hex,"target":"private-reading",
             "source":source,"mode":"template","unit":unit}
-        if not brief.pupil_exercises:
+        if brief.pupil_exercises:
+            unit["pupil_exercises"]=[e.model_dump(mode="json",exclude={"audio"} if e.audio is None else set()) for e in brief.pupil_exercises]
+        else:
             unit.pop("pupil_exercises",None)
         if not brief.pupil_audio:
             unit.pop("pupil_audio",None)

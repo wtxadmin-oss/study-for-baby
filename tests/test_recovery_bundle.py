@@ -458,10 +458,18 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     scan_workbook_png=owner.get(scan_workbook_url).content
     assert scan_workbook_png.startswith(b"\x89PNG")
     assert owner.put(scan_review,json={"text":"Later correction of editable transcription.","confirm":True}).status_code==200
-    # A separate printed pupil activity resumes at its exact original page,
-    # with its own attempted count independent from the final workbook.
+    # A separate pupil activity resumes at its exact original page and audio,
+    # with its own attempted/playback count independent from the final workbook.
     from test_pupil_activities import paired as pupil_activity_pair
-    _,printed_brief,_,_,_=pupil_activity_pair(owner)
+    _,printed_brief,_,_,_=pupil_activity_pair(owner,listening=True)
+    printed_brief["pupil_exercises"]=printed_brief["pupil_exercises"][:2]
+    from test_workbook_audio import wav_bytes
+    printed_audio_bytes=wav_bytes(875)
+    printed_upload=owner.post(family+"/library/media",files={"file":("pupil-activity.wav",printed_audio_bytes,"audio/wav")})
+    assert printed_upload.status_code==201,printed_upload.text
+    printed_asset=printed_upload.json()["id"]
+    printed_audio_path=source/"family-media"/owner_id.hex/printed_asset.replace("-","")
+    printed_brief["pupil_exercises"][1]["audio"]["media_id"]=printed_asset
     assert owner.post(family+"/paired-reader-authoring-jobs",json=printed_brief).status_code==202
     printed_job=queue.claim(allow_model=False)
     queue.succeed(printed_job,prepare_family(printed_job["request"]),[])
@@ -477,6 +485,14 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     assert printed_room["pupil_activity_progress"]["attempted"]==1 and printed_room["workbook_progress"]["attempted"]==0
     printed_page=printed_url+"/pupil-activity-page/2"
     printed_png=owner.get(printed_page).content
+    printed_audio_url=printed_url+"/pupil-activity-audio/w-pupil-activity-2"
+    printed_audio=owner.get(printed_audio_url)
+    assert printed_audio.status_code==200 and printed_audio.content==printed_audio_bytes,printed_audio.status_code
+    assert other.get(printed_audio_url).status_code==404
+    played=owner.post(printed_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-pupil-activity-2","kind":"pupil_activity_audio_played"})
+    assert played.status_code==200,played.text
+    printed_room=played.json()
+    assert printed_room["pupil_activity_progress"]["audio_played"]==1
     assert printed_png.startswith(b"\x89PNG")
     assert other.get(printed_page).status_code==404
     # This fixture represents an older course, so the additional recovery
@@ -789,6 +805,12 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
     pupil_path.write_bytes(pupil_bytes)
+    # Distinct file: the old page-reading and workbook pins cannot mask a
+    # missing new pupil-activity pin when checking this same-size corruption.
+    printed_audio_path.write_bytes(printed_audio_bytes[:-1]+bytes([printed_audio_bytes[-1]^1]))
+    with pytest.raises(RecoveryError,match="pinned workbook audio revision"):
+        snapshot(source,bundle,source_pg,REVISION,quiesced=True)
+    printed_audio_path.write_bytes(printed_audio_bytes)
     image_path.write_bytes(reviewed_image_bytes[:-1]+bytes([reviewed_image_bytes[-1]^1]))
     with pytest.raises(RecoveryError,match="pinned family media revision"):
         snapshot(source,bundle,source_pg,REVISION,quiesced=True)
@@ -843,6 +865,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert negative.get(private_room_page).status_code == 409
         assert negative.get(workbook_url).status_code==409
         assert negative.get(printed_page).status_code==409
+        assert negative.get(printed_audio_url).status_code==409
+        assert not negative.get(printed_url).json()["activity"]["pupil_activity_audio"]["played"]
         assert negative.get(companion_replay).status_code==409
         if unit_caption_room:
             assert negative.get(unit_caption_url).status_code==409
@@ -913,10 +937,13 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
         assert recovered.get(workbook_url).content==workbook_png
         assert recovered.get(printed_url).json()==printed_room
         assert recovered.get(printed_page).content==printed_png
+        assert recovered.get(printed_audio_url).content==printed_audio.content
+        assert recovered.get(printed_url).json()["activity"]["pupil_activity_audio"]["played"]
         printed_skip=recovered.post(printed_url+"/events",json={"event_id":str(uuid4()),"activity_id":"w-pupil-activity-2","kind":"pupil_activity_skip"}).json()
         assert printed_skip["phase"]=="w-understanding" and printed_skip["pupil_activity_progress"]["unverified"]==1
         assert printed_skip["workbook_progress"]["attempted"]==0
         assert recovered.get(printed_page).status_code==404
+        assert recovered.get(printed_audio_url).status_code==404
         assert recovered.get(companion_url).json()==companion_room
         assert recovered.get(companion_replay).content==companion_bytes
         if unit_voice_room:

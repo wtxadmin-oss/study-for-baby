@@ -88,3 +88,12 @@ test('printed classroom activities are source-scoped, ordered, reviewed, and ind
     [original,{...original,key:'p2'}],[original,{...original,page:3,label:'2 Draw a chair.'}]])
     assert.equal(prepComplete(prepIssues(packet(values),[exercise],pupil,workbook,values)),false);
 });
+
+test('pupil listening requires this literal numbered track, not a different page or activity track',()=>{
+ const original={key:'p',page:4,printed_page:8,label:'1 1.07 Listen and point.',hint:'Listen carefully.',confirm_reviewed:true,audio:{track_label:'1.07',media_id:null}};
+ const valid=(item)=>prepComplete(prepIssues(pairedDraftPayload('Learn',[check],[exercise],{},[],[],[],[item]),[exercise],pupil,workbook,[item]));
+ assert.equal(valid(original),true);
+ for(const item of [{...original,audio:undefined},{...original,audio:{track_label:'1',media_id:null}},
+   {...original,audio:{track_label:'1.08',media_id:null}},{...original,label:'1 1.07.2 Listen and point.'}])
+  assert.equal(valid(item),false);
+});

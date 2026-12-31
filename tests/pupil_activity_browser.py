@@ -41,6 +41,8 @@ knowledge_web._request=lambda *args,**kwargs:(_ for _ in ()).throw(RuntimeError(
 dsn=os.environ["STUDY_TEST_DATABASE_URL"]
 schema="pupil_activity_browser_"+uuid4().hex
 tls_mode=os.getenv("SFB_PUPIL_ACTIVITY_TLS")=="1"
+listening=os.getenv("SFB_PUPIL_ACTIVITY_LISTENING")=="1"
+mp3=listening and os.getenv("SFB_PUPIL_ACTIVITY_MP3")=="1"
 origin="https://127.0.0.1:18443" if tls_mode else "http://127.0.0.1:18067"
 if tls_mode:
     if os.getenv("SFB_DISPOSABLE_PILOT")!="1":
@@ -93,6 +95,8 @@ class BrowserAPI:
 try:
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["STUDY_READING_STORAGE"]=tmp
+        if listening and not tls_mode:
+            os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(Path(tmp)/"family-media")
         tls=None;args=[]
         if tls_mode:
             # All storage and edge state are under this isolated test directory.
@@ -160,7 +164,19 @@ try:
                 assert res.status==201,res.text()
                 return res.json(),raw
             pupil,pupil_bytes=upload("Synthetic pupil",[["Unit 1 Our new school"],["The cup is on the table.",
-                "1 Circle the book.","2 Draw a chair.","3 Listen and point."]])
+                "1 Circle the book.","2 Draw a chair.","3 1.07 Listen and point." if listening else "3 Listen and point."]])
+            exact_audio=None;audio_id=None
+            if listening:
+                from test_workbook_audio import wav_bytes
+                exact_audio=wav_bytes(500,seconds=3)
+                audio_mime,audio_name="audio/wav","synthetic pupil.wav"
+                if mp3:
+                    exact_audio=subprocess.run(["ffmpeg","-v","error","-f","wav","-i","pipe:0","-c:a","libmp3lame","-f","mp3","pipe:1"],
+                        input=exact_audio,check=True,capture_output=True).stdout
+                    audio_mime,audio_name="audio/mpeg","synthetic pupil.mp3"
+                audio_response=api.post(base+"/media",multipart={"file":{"name":audio_name,"mimeType":audio_mime,"buffer":exact_audio}})
+                assert audio_response.status==201,audio_response.text()
+                audio_id=audio_response.json()["id"]
             workbook,_=upload("Synthetic workbook",[["Unit 1 Our new school"],["1 Draw a desk."]])
             def component(reader,isbn):
                 return {"reader_id":reader["id"],"series":"Power Up","edition":"second","level":"1",
@@ -182,28 +198,40 @@ try:
             companion=form()
             preview=companion.get_by_role("region",name="本地整单元备课预览")
             preview.get_by_role("button",name="预览整单元本地备课").click()
-            summary=preview.get_by_text("学生用书课堂原题 · 已选 2 / 可选 2",exact=True)
+            summary=preview.get_by_text("学生用书课堂原题 · 已选 2 / 可选 "+("3" if listening else "2"),exact=True)
             expect(summary).to_be_visible();summary.click()
-            expect(preview.get_by_label("3 Listen and point.",exact=False)).to_be_disabled()
+            if listening:
+                listen=preview.get_by_label("3 1.07 Listen and point.",exact=False)
+                expect(listen).not_to_be_checked();listen.check()
+                preview.get_by_label("2 Draw a chair.",exact=False).uncheck()
+            else:expect(preview.get_by_label("3 Listen and point.",exact=False)).to_be_disabled()
             preview.get_by_role("button",name="加入整单元已选草稿（1 理解题 · 1 原题 · 2 课堂原题 · 目标）").click()
             expect(companion.get_by_text("学生用书课堂原题（可选，2 道）",exact=True)).to_be_visible()
             companion.get_by_text("学生用书课堂原题（可选，2 道）",exact=True).click()
-            for i,label in [(1,"1 Circle the book."),(2,"2 Draw a chair.")]:
+            for i,label in [(1,"1 Circle the book."),(2,"3 1.07 Listen and point." if listening else "2 Draw a chair.")]:
                 group=companion.get_by_role("group",name=f"学生用书课堂原题 {i}",exact=True)
                 expect(group.get_by_label("课堂原题编号与短语")).to_have_value(label)
                 group.get_by_label("课堂原题 Momo 英语提示").fill("Find the book." if i==1 else "Draw a seat.")
-                group.get_by_label("我已核对这道无需原音的课堂原题及提示。").check()
+                if listening and i==2:
+                    expect(group.get_by_label("课堂原题印刷音轨标识")).to_have_value("1.07")
+                    expect(group.get_by_label("课堂原题对应原音")).to_have_value("")
+                    group.get_by_label("课堂原题对应原音").select_option(audio_id)
+                    group.get_by_label("课堂原题 Momo 英语提示").fill("Listen carefully.")
+                group.get_by_label("我已核对这道课堂原题、提示及原音要求（含尚未提供的情况）。").check()
             companion.get_by_role("button",name="保存当前草稿").click()
             expect(companion.get_by_text("备课草稿已保存",exact=False)).to_be_visible()
             saved=api.get(draft_url).json()
             assert len(saved["draft"]["pupil_exercises"])==2
             assert all("confirm_reviewed" not in item for item in saved["draft"]["pupil_exercises"])
+            if listening:
+                assert saved["draft"]["pupil_exercises"][1]["audio"]=={"track_label":"1.07","media_id":audio_id}
             companion=form()
             companion.get_by_text("学生用书课堂原题（可选，2 道）",exact=True).click()
             for i in (1,2):
                 group=companion.get_by_role("group",name=f"学生用书课堂原题 {i}",exact=True)
-                check=group.get_by_label("我已核对这道无需原音的课堂原题及提示。")
+                check=group.get_by_label("我已核对这道课堂原题、提示及原音要求（含尚未提供的情况）。")
                 expect(check).not_to_be_checked();check.check()
+                if listening and i==2:expect(group.get_by_label("课堂原题对应原音")).to_have_value(audio_id)
             companion.get_by_label("我核对了练习册实际题号、原文与提示。").check()
             companion.get_by_label("我核对了原书理解题、选定原页和原练习册活动。").check()
             timeline=companion.get_by_text("查看原页顺序与所有题目",exact=True);timeline.click()
@@ -236,6 +264,25 @@ try:
             page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-pupil-class-390.png"))
             activity.get_by_role("button",name="课堂原题我尝试了（未评分）").click()
             expect(activity.get_by_text("课堂原题 2 / 2",exact=True)).to_be_visible()
+            if listening:
+                expect(page.get_by_role("button",name="听 Momo 读题（非原音）",exact=True)).to_be_visible()
+                expect(activity.get_by_role("button",name="课堂原题我尝试了（未评分）")).to_be_disabled()
+                audio_url=room+"/pupil-activity-audio/w-pupil-activity-2"
+                assert api.get(audio_url).body()==exact_audio
+                assert api.get(room+"/pupil-audio/w-read-2").status==404
+                assert api.get(room+"/workbook-audio/w-pupil-activity-2").status==404
+                activity.get_by_role("button",name="播放课堂原题原音",exact=True).click()
+                stop=activity.get_by_role("button",name="停止课堂原题原音",exact=True)
+                expect(stop).to_be_visible();stop.click()
+                assert not api.get(room).json()["activity"]["pupil_activity_audio"]["played"]
+                activity.get_by_role("button",name="播放课堂原题原音",exact=True).click()
+                expect(activity.get_by_role("button",name="重听课堂原题原音",exact=True)).to_be_visible(timeout=10000)
+                expect(activity.get_by_role("button",name="课堂原题我尝试了（未评分）")).to_be_enabled()
+                page.reload()
+                expect(activity.get_by_role("button",name="课堂原题我尝试了（未评分）")).to_be_enabled()
+                activity.scroll_into_view_if_needed()
+                page.screenshot(path=str(Path(os.environ["TEMP"])/("sfb-pupil-listening-mp3-390.png" if mp3 else "sfb-pupil-listening-390.png")))
+                assert api.get(room).json()["pupil_activity_progress"]["audio_played"]==1
             source=next(Path(tmp).rglob(pupil["sha256"]+".pdf"));source.unlink()
             page.set_viewport_size({"width":320,"height":730});page.reload()
             expect(page.get_by_role("alert").filter(has_text="学生用书课堂原题页面暂不可用")).to_be_visible()
@@ -251,17 +298,17 @@ try:
             page.get_by_role("button",name="选择"+correct,exact=True).click()
             expect(page.get_by_role("img",name="原练习册第 2 页")).to_be_visible()
             page.get_by_role("button",name="我尝试了（未评分）",exact=True).click()
-            expect(page.get_by_text("学生用书课堂原题：1 / 2 道尝试（未评分），1 道未验证。",exact=True)).to_be_visible()
+            expect(page.get_by_text("学生用书课堂原题：1 / 2 道尝试（未评分），1 道未验证。",exact=not listening)).to_be_visible()
             final=api.get(room).json()
-            assert [e["result"] for e in final["evidence"]]==["reading_viewed","reading_viewed","pupil_activity_attempted",
-                "pupil_activity_unavailable","comprehension_correct","workbook_attempted"]
+            assert [e["result"] for e in final["evidence"]]==["reading_viewed","reading_viewed","pupil_activity_attempted"]+(["pupil_activity_audio_completed"] if listening else [])+["pupil_activity_unavailable","comprehension_correct","workbook_attempted"]
             recent=api.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"]
-            assert recent[0]["unit_progress"]["pupil_activities"]=={"total":2,"attempted":1,"unverified":1}
+            assert recent[0]["unit_progress"]["pupil_activities"]=={"total":2,"attempted":1,"unverified":1,**({"audio_played":1} if listening else {})}
             page.goto(origin+"/?mode=family");page.get_by_role("button",name="学习记录",exact=True).click()
             card=page.get_by_role("region",name="原书单元学习证据")
             expect(card).to_contain_text("学生用书课堂原题")
             expect(card).to_contain_text("1 / 2 道尝试（未评分）")
             expect(card).to_contain_text("1 / 1 题答对")
+            if listening:expect(card).to_contain_text("课堂原题原音播放结束 1 道")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             card.scroll_into_view_if_needed()
             page.screenshot(path=str(Path(os.environ["TEMP"])/"sfb-pupil-parent-320.png"))
@@ -271,7 +318,7 @@ try:
                 assert room_cookie["secure"] and room_cookie["httpOnly"] and room_cookie["sameSite"]=="Lax"
                 print("PASS exact pinned TLS browser, secure scoped classroom cookie and same-origin API.")
             browser.close()
-            print("PASS real 390/320px: one combined preview, printed pupil activities exclude audio, saved draft re-review, exact rendered pupil page, Momo local cue, reload, missing original skip, scored understanding, separate workbook and parent progress.")
+            print("PASS real 390/320px: one combined preview, "+("explicit pupil activity track choice ("+("MP3" if mp3 else "WAV")+"), actual playback end, pause, separate source evidence" if listening else "unknown pupil audio locator excluded")+", saved draft re-review, exact rendered pupil page, Momo local cue, reload, missing original skip, scored understanding, separate workbook and parent progress.")
 finally:
     if server:server.should_exit=True
     if thread:thread.join(timeout=10)

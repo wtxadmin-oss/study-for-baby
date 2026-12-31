@@ -273,10 +273,23 @@ class PostgreSQL:
                 binding=pupil_exercise_binding(source,activity["id"])
                 if binding and binding.scan_region:
                     activity["workbook_region"]=binding.scan_region.model_dump()
+                if binding and binding.audio:
+                    from private_reading import checked_pupil_activity_audio
+                    available=False
+                    try:
+                        checked_pupil_activity_audio(db,source,activity["id"],binding)
+                        available=True
+                    except (HTTPException,KeyError,ValueError,TypeError):
+                        pass
+                    activity["pupil_activity_audio"]={"track_label":binding.audio.track_label,
+                        "available":available,"played":available and any(e["stage"]==activity["id"] and
+                            e["result"]=="pupil_activity_audio_completed" for e in evidence)}
             pupil_activity_progress={"total":len(pupil_steps),
                 "index":pupil_steps.index(row["phase"])+1 if row["phase"] in pupil_steps else None,
                 "attempted":sum(e["stage"] in pupil_steps and e["result"]=="pupil_activity_attempted" for e in evidence),
                 "unverified":sum(e["stage"] in pupil_steps and e["result"]=="pupil_activity_unavailable" for e in evidence)}
+            if source and any(item.get("audio") for item in source.get("pupil_exercises",[])):
+                pupil_activity_progress["audio_played"]=sum(e["stage"] in pupil_steps and e["result"]=="pupil_activity_audio_completed" for e in evidence)
         workbook_steps=[step.id for step in draft.workflow or [] if step.kind=="workbook"]
         workbook_progress=None
         if workbook_steps and source and source.get("workbook"):
@@ -499,10 +512,16 @@ class PostgreSQL:
             if step and step.kind=="reading" and source and source.get("pupil_audio"):
                 from private_reading import pupil_audio_binding
                 pupil_audio=pupil_audio_binding(source,step.id)
+            pupil_exercise=None
+            if step and step.kind=="pupil_activity" and source:
+                from private_reading import pupil_exercise_binding
+                pupil_exercise=pupil_exercise_binding(source,step.id)
+            pupil_activity_audio_required=bool(pupil_exercise and pupil_exercise.audio)
             audio_required=bool(exercise and exercise.audio)
             phase, result = transition(draft,row["phase"],event,allow_legacy=row["definition"] is None,
                 caption_media_required=caption_media_required,caption_source_missing=caption_source_missing,
-                workbook_audio_required=audio_required,pupil_audio_required=bool(pupil_audio))
+                workbook_audio_required=audio_required,pupil_audio_required=bool(pupil_audio),
+                pupil_activity_audio_required=pupil_activity_audio_required)
             if step and step.kind=="media" and result=="media_viewed" and any(
                     item.reader_id=="family-pdf" for item in draft.workflow or []):
                 from unit_media import checked_companion
@@ -534,12 +553,23 @@ class PostgreSQL:
                     available=self._caption_source_available(db,source)
                 if not available:
                     phase,result="done","media_unavailable"
-            if step and step.kind=="pupil_activity" and result=="pupil_activity_attempted":
-                from private_reading import checked_pupil_exercise_step
+            if step and step.kind=="pupil_activity" and result in {"pupil_activity_attempted","pupil_activity_audio_completed"}:
+                from private_reading import checked_pupil_exercise_step,checked_pupil_activity_audio
                 try:
                     checked_pupil_exercise_step(source,step)
+                    if pupil_activity_audio_required:
+                        checked_pupil_activity_audio(db,source,step.id,pupil_exercise)
                 except (HTTPException,KeyError,ValueError,TypeError):
+                    if result=="pupil_activity_audio_completed":
+                        raise HTTPException(409,"Original pupil activity audio is unavailable.")
                     result="pupil_activity_unavailable"
+                if pupil_activity_audio_required and result in {"pupil_activity_attempted","pupil_activity_audio_completed"}:
+                    played=db.execute("""SELECT 1 FROM classroom_events WHERE session_id=%s AND stage=%s
+                        AND result='pupil_activity_audio_completed' LIMIT 1""",(sid,step.id)).fetchone()
+                    if result=="pupil_activity_attempted" and not played:
+                        raise HTTPException(409,"Play this original pupil activity audio before reporting an attempt.")
+                    if result=="pupil_activity_audio_completed" and played:
+                        return self._snapshot(db,sid,token)
             if step and step.kind=="workbook" and result in {"workbook_attempted","workbook_audio_completed"}:
                 from private_reading import checked_workbook_step,checked_workbook_audio
                 try:

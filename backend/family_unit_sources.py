@@ -162,15 +162,25 @@ def _release_status(db,fid,row,source,availability,audio_cache=None,*,resume_exi
         return "source_unavailable"
     try:
         from private_reading import workbook_bindings,validate_workbook_audio_pins,checked_workbook_audio,checked_pupil_exercises
-        if source.get("pupil_exercises"):
+        pupil_exercises=[]
+        if source.get("pupil_exercises") or source.get("pupil_activity_audio_pins"):
             from reader_storage import inspect_pdf,read_revision
             _,data=read_revision(pupil["sha256"],fid)
-            checked_pupil_exercises(source,inspect_pdf(data))
+            pupil_exercises=checked_pupil_exercises(source,inspect_pdf(data))
         bindings=workbook_bindings(source)
         validate_workbook_audio_pins(source,bindings)
         from family_media import PinnedMediaAbsent
         missing_audio=False
         lost_audio=False
+        from private_reading import checked_pupil_activity_audio
+        for step,exercise in pupil_exercises:
+            if not exercise.audio:continue
+            if exercise.audio.media_id is None:missing_audio=True
+            else:
+                try:checked_pupil_activity_audio(db,source,step,exercise)
+                except PinnedMediaAbsent:
+                    if not resume_existing:raise
+                    lost_audio=True
         for step,exercise in bindings:
             if not exercise.audio:
                 continue

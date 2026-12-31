@@ -55,3 +55,15 @@ test('pupil printed lane excludes audio candidates and never silently imports th
  const added=addPupilCandidates([],data,new Set(eligible.map(candidateKey)));
  assert.equal(added.length,1);assert.equal(added[0].audio,undefined);assert.equal(added[0].confirm_reviewed,false);
 });
+
+test('pupil listening candidate requires a printed locator and explicit selection, never binds a recording',async()=>{
+ const {eligiblePupilCandidates,addPupilCandidates}=await import('../src/workbook-candidates.ts');
+ const data={...receipt,pages:[{page:2,printed_page:7,status:'candidates',candidates:[
+  {label:'1 1.07 Listen and point.',position:0,audio_may_be_required:true,track_locator_suggestion:'1.07'},
+  {label:'2 Listen and draw.',position:25,audio_may_be_required:true}
+ ]}]};
+ const eligible=eligiblePupilCandidates([],data);
+ assert.equal(eligible.length,1);
+ const added=addPupilCandidates([],data,new Set(eligible.map(candidateKey)));
+ assert.deepEqual(added[0].audio,{track_label:'1.07',media_id:null});assert.equal(added[0].confirm_reviewed,false);
+});

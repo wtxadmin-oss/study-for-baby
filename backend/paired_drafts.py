@@ -45,7 +45,7 @@ class DraftPupilAudio(DraftAudio):
     page: Page
 
 
-class DraftPupilExercise(BaseModel):
+class DraftOriginalExercise(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: Page
     printed_page: int | None = Field(default=None, ge=1, le=9999, strict=True)
@@ -54,7 +54,11 @@ class DraftPupilExercise(BaseModel):
     scan_region: ScanRegion | None = None
 
 
-class DraftExercise(DraftPupilExercise):
+class DraftPupilExercise(DraftOriginalExercise):
+    audio: DraftAudio | None = None
+
+
+class DraftExercise(DraftOriginalExercise):
     audio: DraftAudio | None = None
 
 
@@ -101,7 +105,7 @@ def validate_draft(db, fid, draft, manifest):
     draft_objects(db,fid,pupil,draft.unit_objects)
     if draft.unit_media:
         pin_selection(db,fid,draft.unit_media,pupil["first_page"],pupil["last_page"])
-    audio = [*draft.pupil_audio, *(x.audio for x in draft.exercises if x.audio)]
+    audio = [*draft.pupil_audio, *(x.audio for x in (*draft.exercises,*draft.pupil_exercises) if x.audio)]
     media_ids = {x.media_id for x in audio if x.media_id is not None}
     if media_ids:
         owned = db.execute(
@@ -146,6 +150,8 @@ def install_paired_drafts(router, database, guardian):
             current = response(manifest, saved)
             revision = current["revision"]
             payload = body.draft.model_dump(mode="json",exclude={key for key in ("unit_media","reader_vocabulary","unit_objects","pupil_exercises") if not getattr(body.draft,key)})
+            for item in payload.get("pupil_exercises",[]):
+                if item.get("audio") is None:item.pop("audio",None)
             # Same-content save, including retry of a committed request whose
             # response was lost, is idempotent. Never overwrite newer content.
             if saved and saved["draft"] == payload and body.expected_revision in (revision, revision-1):
