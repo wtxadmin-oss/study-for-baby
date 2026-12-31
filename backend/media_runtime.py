@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from knowledge_web import _request
 import local_classroom_speech as local_speech
 import private_speech
+from curriculum import UNIT_OBJECT_PREFIX
 
 MAX_MEDIA = 400_000
 MIMES = {"speech": {"audio/webm", "audio/mp4", "audio/ogg"}, "vision": {"image/jpeg"}}
@@ -77,6 +78,8 @@ def ball_cloud_activity(room):
     # Legacy camera steps omit kind/target; authored steps must explicitly
     # match the only target understood by the configured cloud classifier.
     activity = room.get("activity") or {}
+    if activity.get("unit_object") or str(room.get("phase","")).startswith(UNIT_OBJECT_PREFIX):
+        return False
     return (room.get("phase") == "vision" or
             (room.get("phase") == activity.get("id") and
              activity.get("kind") == "vision" and activity.get("target") == "ball"))

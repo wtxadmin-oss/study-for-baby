@@ -10,12 +10,13 @@ from fastapi import Depends, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from curriculum import MAX_READER_CHECKS
+from curriculum import MAX_READER_CHECKS,MAX_UNIT_OBJECT_STEPS
 from family_unit_sources import _digest
 from private_reading import ScanRegion
 from reader_storage import MAX_PAGES
 from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection
 from reader_vocabulary import DraftVocabulary, MAX_VOCABULARY, MAX_PER_PAGE
+from unit_objects import UnitObject,draft_objects
 from collections import Counter
 
 
@@ -62,6 +63,7 @@ class PairedDraft(BaseModel):
     pupil_audio: list[DraftPupilAudio] = Field(default_factory=list, max_length=MAX_PAGES)
     unit_media: list[UnitMedia] = Field(default_factory=list, max_length=MAX_COMPANIONS)
     reader_vocabulary: list[DraftVocabulary] = Field(default_factory=list, max_length=MAX_VOCABULARY)
+    unit_objects: list[UnitObject] = Field(default_factory=list,max_length=MAX_UNIT_OBJECT_STEPS)
 
 
 class SaveDraft(BaseModel):
@@ -92,6 +94,7 @@ def validate_draft(db, fid, draft, manifest):
         or any(n>MAX_PER_PAGE for n in Counter(x.page for x in draft.reader_vocabulary).values())
     ):
         raise HTTPException(422, "Draft page outside reviewed source scope.")
+    draft_objects(db,fid,pupil,draft.unit_objects)
     if draft.unit_media:
         pin_selection(db,fid,draft.unit_media,pupil["first_page"],pupil["last_page"])
     audio = [*draft.pupil_audio, *(x.audio for x in draft.exercises if x.audio)]
@@ -138,14 +141,16 @@ def install_paired_drafts(router, database, guardian):
             saved = read_saved(db, manifest_id)
             current = response(manifest, saved)
             revision = current["revision"]
-            payload = body.draft.model_dump(mode="json",exclude={key for key in ("unit_media","reader_vocabulary") if not getattr(body.draft,key)})
+            payload = body.draft.model_dump(mode="json",exclude={key for key in ("unit_media","reader_vocabulary","unit_objects") if not getattr(body.draft,key)})
             # Same-content save, including retry of a committed request whose
             # response was lost, is idempotent. Never overwrite newer content.
             if saved and saved["draft"] == payload and body.expected_revision in (revision, revision-1):
-                if body.draft.unit_media:
+                if body.draft.unit_media or body.draft.unit_objects:
                     # A lost success response is not proof those bytes still exist.
                     pupil=manifest["manifest"]["pupil_book"]
-                    pin_selection(db,fid,body.draft.unit_media,pupil["first_page"],pupil["last_page"])
+                    if body.draft.unit_media:
+                        pin_selection(db,fid,body.draft.unit_media,pupil["first_page"],pupil["last_page"])
+                    draft_objects(db,fid,pupil,body.draft.unit_objects)
                 return current
             if body.expected_revision != revision or revision >= 2147483646:
                 raise HTTPException(409, "Draft changed in another session. Read the latest draft.")

@@ -68,3 +68,13 @@ test('reviewed original speech keeps only its fixed reference and excludes mixed
     {...pin,scenes:[{at_ms:20,frame_sha:'a'.repeat(64),description:'Frame.'}]}])
     assert.equal(prepComplete(issues('Learn',[check],[exercise],{},[invalid])),false);
 });
+
+test('optional unit object practice preserves source-page order and rejects unsupported or duplicate target pages',()=>{
+  const objects=[{page:3,target:'cup'},{page:4,target:'book'}];
+  function packet(values){return pairedDraftPayload('Learn',[check],[exercise],{},[],[],values);}
+  assert.deepEqual(packet(objects).unit_objects,objects);
+  assert.equal(prepComplete(prepIssues(packet(objects),[exercise],pupil,workbook)),true);
+  for(const invalid of [[{page:2,target:'cup'}],[{page:3,target:'chair'}],[{page:3,target:'cup'},{page:3,target:'book'}],
+    [...objects,{page:5,target:'ball'}]])
+    assert.equal(prepComplete(prepIssues(packet(invalid),[exercise],pupil,workbook)),false);
+});

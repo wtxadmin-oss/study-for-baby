@@ -1,4 +1,5 @@
 """Course snapshot validation and public projection. Legacy versions are projected, never rewritten."""
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -40,6 +41,7 @@ TITLE = {"my-toys": "My Toys", "my-colors": "My Colors"}
 MAX_READER_CHECKS = 8
 MAX_PRIVATE_READER_STEPS = 40 + MAX_READER_CHECKS + 12
 MAX_UNIT_MEDIA_STEPS = 4
+MAX_UNIT_OBJECT_STEPS = 2
 
 
 class Option(BaseModel):
@@ -67,6 +69,23 @@ class Activity(BaseModel):
 WorkflowID = Annotated[str, StringConstraints(pattern=r"^w-[a-z0-9][a-z0-9-]{0,37}$")]
 # Slugs map only to labels known to the pinned local COCO detector.
 VisionTarget = Literal["ball", "book", "cup", "bottle", "teddy-bear"]
+UNIT_OBJECT_PREFIX = "w-unit-object-"
+
+
+def object_word(target):
+    return target.replace("-"," ")
+
+
+def object_prompt(target):
+    return f"Show me the {object_word(target)}."
+
+
+def contains_object(text,target):
+    return bool(re.search(r"(?<!\w)"+re.escape(object_word(target))+r"(?!\w)"," ".join((text or "").split()).casefold()))
+
+
+def unit_object_id(page):
+    return f"{UNIT_OBJECT_PREFIX}{page}"
 
 
 class WorkflowStep(Activity):
@@ -145,13 +164,32 @@ class WorkflowStep(Activity):
         return self
 
 
+def validate_unit_object_workflow(workflow,private,workbooks,objects):
+    if not private or not workbooks or len(objects)>MAX_UNIT_OBJECT_STEPS:
+        raise ValueError("Optional object practice belongs only to a paired original unit.")
+    current=None
+    seen=set()
+    for step in workflow:
+        if step.kind=="reading":
+            current=step
+        elif step.id.startswith(UNIT_OBJECT_PREFIX):
+            if (not current or step.kind!="vision" or not step.target
+                    or step.id!=unit_object_id(current.reader_page) or step.id in seen
+                    or step.prompt!=object_prompt(step.target) or not contains_object(current.reader_text,step.target)
+                    or step.competency_id or step.asset_id or step.audio_asset_id):
+                raise ValueError("Object practice requires the exact word on its current original page.")
+            seen.add(step.id)
+        elif current and step.kind=="comprehension" and unit_object_id(current.reader_page) in seen:
+            raise ValueError("Object practice follows the understanding checks on its own page.")
+
+
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: Label
     flow: Flow
     timeout_seconds: int = Field(ge=1, le=60)
     activities: dict[ActivityID, Activity]
-    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=MAX_PRIVATE_READER_STEPS + MAX_UNIT_MEDIA_STEPS)
+    workflow: list[WorkflowStep] | None = Field(default=None, min_length=1, max_length=MAX_PRIVATE_READER_STEPS + MAX_UNIT_MEDIA_STEPS + MAX_UNIT_OBJECT_STEPS)
     order: list[Literal["listening", "demo", "picture", "transfer"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="after")
@@ -162,6 +200,9 @@ class Draft(BaseModel):
             # contiguous private reading unit may exceed it.
             private=[s for s in self.workflow if s.reader_id=="family-pdf"]
             workbooks=[s for s in self.workflow if s.kind=="workbook"]
+            objects=[s for s in self.workflow if s.id.startswith(UNIT_OBJECT_PREFIX)]
+            if objects:
+                validate_unit_object_workflow(self.workflow,private,workbooks,objects)
             if media and not private and (len(media)!=1 or self.workflow[0]!=media[0] or any(s.kind=="reading" for s in self.workflow)):
                 raise ValueError("Family media must be the single first observation before supplemental practice.")
             if private and media:
@@ -190,7 +231,7 @@ class Draft(BaseModel):
                         or not 1<=len(checks)<=MAX_READER_CHECKS
                         or len(tail)!=(len(workbooks) or 1)
                         or self.workflow[-len(tail):]!=tail
-                        or len(self.workflow)!=len(private)+len(checks)+len(tail)+len(media)
+                        or len(self.workflow)!=len(private)+len(checks)+len(tail)+len(media)+len(objects)
                         or any(s.on_correct or s.on_other or s.on_skip for s in self.workflow)):
                     raise ValueError("Private reader must cover its complete ordered unit, reviewed understanding checks and final exercise sequence.")
                 if len(checks)>1:
@@ -320,10 +361,13 @@ def activity_view(draft, phase):
                      for i,opt in enumerate(step.options,1)] if phase.endswith("-choice") else []
             return {"id":phase,"kind":"listening","prompt":None,"options":choices,
                     "audio_asset_id":step.audio_asset_id,"teacher_action":step.teacher_action or "listen"}
-        return step.model_dump(mode="json", exclude={"correct_option_id","on_correct","on_other","on_skip",
+        view=step.model_dump(mode="json", exclude={"correct_option_id","on_correct","on_other","on_skip",
             "feedback_correct","feedback_other","feedback_skip","feedback_completed","competency_id","review_source_step"}
             | ({"workbook_hint","printed_page"} if step.kind!="workbook" else set())
             | ({"teacher_note"} if step.review_source_step else set()))
+        if step.id.startswith(UNIT_OBJECT_PREFIX):
+            view["unit_object"]={"page":int(step.id.removeprefix(UNIT_OBJECT_PREFIX)),"word":object_word(step.target)}
+        return view
     if phase in LISTENING_PHASES:
         activity = draft.activities["listening"]
         choices = [{"id": opt.id, "asset_id": opt.asset_id, "label": f"第 {i} 张图"}
@@ -357,7 +401,7 @@ def workflow_feedback(draft, step_id, result):
         return None
     if result.endswith("_correct"):
         return step.feedback_correct
-    if result in {"speaking_skipped","audio_unavailable","vision_uncertain","camera_unavailable","timeout"}:
+    if result in {"speaking_skipped","audio_unavailable","vision_uncertain","camera_unavailable","timeout","unit_object_unverified"}:
         return step.feedback_skip
     if result.endswith("_other") or result == "other_object":
         return step.feedback_other

@@ -502,6 +502,14 @@ class PostgreSQL:
                 except (KeyError,ValueError,TypeError):
                     # Optional companion does not invalidate original reading or workbook.
                     result="media_unavailable"
+            if step and result=="unit_object_observed":
+                from unit_objects import object_step_matches
+                try:
+                    object_step_matches(source or {},step)
+                except (HTTPException,KeyError,ValueError,TypeError):
+                    # Keep the original course sequence even if the optional
+                    # practice can no longer verify its exact source.
+                    result="unit_object_unverified"
             if caption_media_required and result=="media_viewed":
                 if source.get("scene_recipe"):
                     from family_scenes import scene_source_available

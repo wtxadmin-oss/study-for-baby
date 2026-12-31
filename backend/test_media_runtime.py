@@ -99,3 +99,25 @@ def test_ball_cloud_activity_keeps_legacy_and_authored_ball():
     assert media.ball_cloud_activity({"phase":"w-camera","activity":{"id":"w-camera","kind":"vision","target":"ball"}})
     assert not media.ball_cloud_activity({"phase":"w-camera","activity":{"id":"w-old","kind":"vision","target":"ball"}})
     assert not media.ball_cloud_activity({"phase":"picture"})
+    assert not media.ball_cloud_activity({"phase":"w-unit-object-1","activity":{"id":"w-unit-object-1","kind":"vision","target":"ball","unit_object":{"page":1,"word":"ball"}}})
+    assert not media.ball_cloud_activity({"phase":"w-unit-object-1","activity":{"id":"w-unit-object-1","kind":"vision","target":"ball"}})
+
+
+def test_paired_ball_never_cloud_even_with_guardian_consent(monkeypatch):
+    app=FastAPI()
+    sid=uuid4()
+    class DB:
+        def restore(self,*args,**kwargs):
+            return {"phase":"w-unit-object-1","activity":{"id":"w-unit-object-1","kind":"vision",
+                "target":"ball","unit_object":{"page":1,"word":"ball"}}}
+    calls=[]
+    monkeypatch.setattr(media,"provider",lambda kind:("https://example.org","test"))
+    monkeypatch.setattr(media,"_request",lambda *a,**k:calls.append(a))
+    media.install_media(app,DB(),lambda _: "classroom",lambda *_:True)
+    path=f"/api/classrooms/{sid}/media"
+    with TestClient(app) as client:
+        assert client.get(path).json()["vision"] is False
+        with client.websocket_connect(path+"/live",headers={"Origin":"http://testserver"}) as ws:
+            ws.send_json({"kind":"vision","consent":True,"mime":"image/jpeg","payload":"dGVzdA=="})
+            assert ws.receive_json()=={"status":"unverified"}
+    assert calls==[]

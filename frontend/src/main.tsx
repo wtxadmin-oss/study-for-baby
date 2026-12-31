@@ -58,6 +58,8 @@ const wasmURL = import.meta.env.VITE_VISION_WASM_URL ??
 const cameraStartupMs = 20_000;
 const captions: Record<string,string> = {
   physical_correct:'Yes! A ball! 镜头识别到球了。',
+  unit_object_observed:'Momo 看到了匹配物品！继续原书课堂（观察，不计分）。',
+  unit_object_unverified:'这次没有验证到目标，没关系，继续原书课堂。',
   picture_correct:'Yes! A ball! 本次是图片指认。',
   picture_other:'This is the ball. 我们下次再试。',
   other_object:'That looks like something else. 试试看图片。',
@@ -74,7 +76,7 @@ const captions: Record<string,string> = {
 function Takeaways({room}: {room: Classroom}) {
   const workflowEvidence=room.evidence?.filter(e=>e.stage.startsWith('w-'))??[];
   if(workflowEvidence.length){
-    const description:Record<string,string>={pupil_audio_completed:'学生用书原音已完整播放（观察，不代表听懂）',pupil_audio_unavailable:'学生用书原音跳过（未验证，保留阅读）',workbook_audio_completed:'原练习册原音已播放结束（观察记录，未验证听懂）',workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:(room.timed_source_kind==="scene"||room.timed_source_kind==="image")?'无原素材观察，画面理解未验证':room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'镜头识别到目标（观察，不证明是实物或已掌握）',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
+    const description:Record<string,string>={pupil_audio_completed:'学生用书原音已完整播放（观察，不代表听懂）',pupil_audio_unavailable:'学生用书原音跳过（未验证，保留阅读）',workbook_audio_completed:'原练习册原音已播放结束（观察记录，未验证听懂）',workbook_attempted:'原练习册 · 已尝试（本人报告，未评分）',workbook_unavailable:'原练习册跳过或不可用（未验证）',comprehension_unverified:'阅读理解未回答（未验证）',reading_viewed:'已跟读原书这一页（观察记录）',media_viewed:'原素材已查看或播放结束（观察记录）',media_unavailable:'原素材跳过或不可用（未验证）',caption_unverified:(room.timed_source_kind==="scene"||room.timed_source_kind==="image")?'无原素材观察，画面理解未验证':room.timed_source_kind==="transcript"?'无原素材观察，转写理解未验证':'无原素材观察，字幕理解未验证',comprehension_correct:'理解检查答对',comprehension_other:'理解题选了其他答案',exercise_correct:'课后练习答对',exercise_other:'课后练习需复习',audio_completed:'音频已播放（未证明听懂）',audio_unavailable:'听音未验证',listening_correct:'本次听音选图答对',listening_other:'本次听音选了另一张图',picture_correct:'本次图卡答对',picture_other:'选了另一张图',letter_correct:'本次字母选择答对',letter_other:'选了另一个字母',speaking_practiced_unverified:'已练习表达，未验证发音',speaking_skipped:'跳过表达练习',demo_viewed:'看过示范',physical_correct:'镜头识别到目标（观察，不证明是实物或已掌握）',unit_object_observed:'原页实物活动：镜头匹配目标（观察，不代表掌握）',unit_object_unverified:'原页实物活动未验证（不计分）',vision_uncertain:'识别不确定，未验证',camera_unavailable:'摄像头不可用，未验证',timeout:'等待超时，未验证',other_object:'识别到其他物体'};
     return <section className="studio-current" aria-label="课堂回顾"><strong>课堂回顾</strong>
       <ol>{workflowEvidence.map((e,i)=><li key={i}>{description[e.result]??e.result}</li>)}</ol>
       {room.caption_course&&workflowEvidence.some(e=>e.result==='media_unavailable'||e.result==='caption_unverified')&&
@@ -453,7 +455,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
       await record('camera_unavailable'); return;
     }
     const token = ++generation.current;
-    setCamera(true); setStatus('请允许使用摄像头，也可以直接用图片继续。');
+    setCamera(true); setStatus(room.activity?.unit_object?'请允许本地摄像头，画面不会上传；也可以跳过。':'请允许使用摄像头，也可以直接用图片继续。');
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       await record('camera_unavailable'); return;
     }
@@ -526,7 +528,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
               hold=null;resetAlternative();setCameraGuide(slowGuide);
               timer.current=setTimeout(sample,timing.delayMs);return;
             }
-            const frame=observeVisionFrame(detections,target,Boolean(room.course.customized),v.videoWidth,v.videoHeight);
+            const frame=observeVisionFrame(detections,target,Boolean(room.course.customized&&!room.activity?.unit_object),v.videoWidth,v.videoHeight);
             const classified=visionTiming(now,performance.now(),deadline);
             if(classified.kind==='deadline'){finishUnverified();return;}
             if(classified.kind==='stale'){
@@ -672,6 +674,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
         {room.phase === 'demo' && !pending.current && <div className="actions">
           <button disabled={busy} onClick={()=>record('continue')}>{room.activity ? '继续' : '我看好了，去找球'}</button>
         </div>}
+        {room.activity?.unit_object&&!pending.current&&<p className="camera-tip">原书 PDF 第 {room.activity.unit_object.page} 页 · <span lang="en">{room.activity.unit_object.word}</span>。仅在设备上识别，不上传画面，不计分。</p>}
         <div className={camera?'camera-frame':'hidden'}>
           <video ref={video} className="camera" muted autoPlay playsInline />
           {cameraReady&&<div className={'camera-guide'+(otherReady?' is-retry':'')} aria-hidden="true"/>}
@@ -685,7 +688,7 @@ function App({initialRoom=null,entry,allowLegacy,onFamily,onBindRoom,onMissingRo
           }
           void record('vision','other',seen.confidence,'local');
         }}>确认这是我找到的其他物品</button>}
-        {(room.phase==='vision'||(room.activity?.kind==='vision'&&room.activity.target==='ball')) && cameraReady &&
+        {!room.activity?.unit_object && (room.phase==='vision'||(room.activity?.kind==='vision'&&room.activity.target==='ball')) && cameraReady &&
           <VisionAssist key={room.session_id+':'+room.phase} sessionId={room.session_id} video={video}
             onObservation={(label,confidence)=>record('vision',label==='ball'?'ball':'other',confidence,'cloud')}/>}
         {(room.phase === 'vision' || room.activity?.kind === 'vision') && !pending.current && <div className="actions">

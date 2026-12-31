@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from unit_retention import unit_review_comparisons
+from curriculum import UNIT_OBJECT_PREFIX
 
 
 def summarize_unit(workflow, events):
@@ -17,6 +18,7 @@ def summarize_unit(workflow, events):
     understanding = {"total": 0, "correct": 0, "incorrect": 0, "unverified": 0}
     workbook = {"total": 0, "attempted": 0, "unverified": 0, "audio_played": 0}
     media = {"total": 0, "viewed": 0, "unverified": 0}
+    objects = {"total": 0, "observed": 0, "unverified": 0}
     for step in workflow:
         results = by_step[step["id"]]
         if step["kind"] == "reading":
@@ -41,6 +43,13 @@ def summarize_unit(workflow, events):
                 media["viewed"] += 1
             elif terminal:
                 media["unverified"] += 1
+        elif step["kind"] == "vision" and step["id"].startswith(UNIT_OBJECT_PREFIX):
+            objects["total"] += 1
+            terminal=results & {"unit_object_observed","unit_object_unverified"}
+            if terminal=={"unit_object_observed"}:
+                objects["observed"] += 1
+            elif terminal:
+                objects["unverified"] += 1
         elif step["kind"] == "workbook":
             workbook["total"] += 1
             terminal = results & {"workbook_attempted", "workbook_unavailable"}
@@ -50,7 +59,8 @@ def summarize_unit(workflow, events):
                 workbook["unverified"] += 1
             workbook["audio_played"] += int("workbook_audio_completed" in results)
     return {"reading": reading, "understanding": understanding, "workbook": workbook,
-            **({"media": media} if media["total"] else {})}
+            **({"media": media} if media["total"] else {}),
+            **({"objects": objects} if objects["total"] else {})}
 
 
 def attach_unit_progress(db, fid, learner_id, rooms):

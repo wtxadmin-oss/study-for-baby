@@ -15,6 +15,7 @@ type UnitReviewComparison={stage:string;original_correct:boolean;previous_correc
 type UnitProgress={series:string;edition:string;level:string;unit_number:string;unit_title:string;coverage:string;review_days:number|null;
   review_comparisons?:UnitReviewComparison[];
   media?:{total:number;viewed:number;unverified:number};
+  objects?:{total:number;observed:number;unverified:number};
   reading:{total:number;viewed:number;audio_played:number;audio_skipped:number};
   understanding:{total:number;correct:number;incorrect:number;unverified:number};
   workbook:{total:number;attempted:number;unverified:number;audio_played:number}};
@@ -78,6 +79,7 @@ function UnitProgressCard({unit}:{unit:UnitProgress}) {
       <div><small>原练习册</small><strong>{workbook.attempted} / {workbook.total} 道尝试（未评分）</strong>
         <p>未验证 {workbook.unverified} · 未尝试 {pendingWorkbook}</p></div>
     </div>
+    {unit.objects&&<p>原页实物互动：{unit.objects.observed} / {unit.objects.total} 项镜头匹配，{unit.objects.unverified} 项未验证（观察，不代表实物或掌握，不计分）。</p>}
     {unit.media&&<p>家庭补充素材：{unit.media.viewed} / {unit.media.total} 项已查看或播放，{unit.media.unverified} 项未验证（不计分）。</p>}
     {(reading.audio_played>0||reading.audio_skipped>0||workbook.audio_played>0)&&<p>原音观察：学生用书播放结束 {reading.audio_played} 页、仅跳过 {reading.audio_skipped} 页；练习册播放结束 {workbook.audio_played} 道。</p>}
     {unit.review_days!==null&&<section className="sfb-unit-interval" aria-label="原书理解题实际复习间隔">

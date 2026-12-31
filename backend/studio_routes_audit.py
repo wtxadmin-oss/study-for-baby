@@ -53,9 +53,9 @@ def _outcomes(draft, kind, activity, is_choice):
                     item.id for item in activity.options if item.id != activity.correct_option_id))]
     if kind == "vision":
         target = activity.target if draft.workflow else "ball"
-        return [{"kind": "vision", "choice": target, "confidence": .95},
-                {"kind": "vision", "choice": "other", "confidence": .95},
-                {"kind": "vision", "choice": target, "confidence": .3},
+        return [{"kind": "vision", "choice": target, "confidence": .95, "source": "local"},
+                {"kind": "vision", "choice": "other", "confidence": .95, "source": "local"},
+                {"kind": "vision", "choice": target, "confidence": .3, "source": "local"},
                 {"kind": "camera_unavailable"}, {"kind": "timeout"}]
     if kind == "speaking":
         return [{"kind": "practice_done"}, {"kind": "practice_skip"}]

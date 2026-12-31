@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from typing_extensions import Annotated
 
-from curriculum import ActivityID, Draft, LISTENING_PHASES, OptionID, WorkflowID, legacy_draft
+from curriculum import ActivityID, Draft, LISTENING_PHASES, OptionID, WorkflowID, legacy_draft, UNIT_OBJECT_PREFIX
 
 
 class Attempt(BaseModel):
@@ -102,6 +102,16 @@ def transition(draft: Draft, phase: ActivityID, event: Attempt, *, allow_legacy=
                     _no_answer(event)
                     result = "speaking_practiced_unverified" if event.kind == "practice_done" else "speaking_skipped"
                     branch = step.on_skip if event.kind=="practice_skip" else None
+                elif step.id.startswith(UNIT_OBJECT_PREFIX) and event.kind in {"vision","camera_unavailable","timeout"}:
+                    # Optional local visual observation, never an original
+                    # understanding answer or cloud-media submission.
+                    if event.kind=="vision":
+                        if event.source!="local" or event.confidence is None or event.choice not in {step.target,"other"}:
+                            raise HTTPException(422,"Unit object observation requires the supported local target.")
+                        result="unit_object_observed" if event.choice==step.target and event.confidence>=.65 else "unit_object_unverified"
+                    else:
+                        _no_answer(event)
+                        result="unit_object_unverified"
                 elif step.kind == "vision" and event.kind in {"camera_unavailable","timeout"}:
                     _no_answer(event)
                     result,branch=event.kind,step.on_skip

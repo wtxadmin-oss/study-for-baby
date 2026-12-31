@@ -11,9 +11,10 @@ from fastapi import Depends,File,Form,HTTPException,UploadFile,Response,Request
 from pydantic import BaseModel,ConfigDict,Field,StringConstraints,StrictBool,model_validator
 
 from authoring_queue import AuthoringQueue
-from curriculum import Draft,validate_course_template,MAX_READER_CHECKS
+from curriculum import Draft,validate_course_template,MAX_READER_CHECKS,MAX_UNIT_OBJECT_STEPS,unit_object_id,object_prompt
 from unit_media import UnitMedia, MAX_COMPANIONS, pin_selection, bindings as unit_media_bindings, verify_worker_teaching, media_kind
 from reader_vocabulary import ReaderVocabulary, MAX_VOCABULARY, check_vocabulary
+from unit_objects import UnitObject,check_objects
 from reader_storage import MAX_BYTES,MAX_PAGES,inspect_pdf,page_text,native_text,write_revision,read_revision
 
 Title=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=100)]
@@ -136,6 +137,7 @@ class PairedUnitBrief(ReadingChecksBrief):
     pupil_audio:list[PupilAudio]=Field(default_factory=list,max_length=MAX_PAGES)
     unit_media:list[UnitMedia]=Field(default_factory=list,max_length=MAX_COMPANIONS)
     reader_vocabulary:list[ReaderVocabulary]=Field(default_factory=list,max_length=MAX_VOCABULARY)
+    unit_objects:list[UnitObject]=Field(default_factory=list,max_length=MAX_UNIT_OBJECT_STEPS)
     confirm_reviewed:StrictBool
 
     @model_validator(mode="after")
@@ -575,6 +577,7 @@ def prepare_private_reader(request:dict):
     _,data=read_revision(digest,owner)
     workbook=None
     companions={}
+    objects={}
     if source.get("workbook"):
         brief=PairedUnitBrief.model_validate(request["unit"])
         pages=_selected_pages(inspect_pdf(data),source["first_page"],source["last_page"],source.get("scan_texts"))
@@ -582,6 +585,10 @@ def prepare_private_reader(request:dict):
         check_vocabulary(pages,brief.reader_vocabulary)
         if source.get("reader_vocabulary",[])!=[note.model_dump(mode="json") for note in brief.reader_vocabulary]:
             raise HTTPException(409,"Vocabulary no longer matches the reviewed unit.")
+        check_objects(pages,brief.unit_objects)
+        if source.get("unit_objects",[])!=[item.model_dump(mode="json") for item in brief.unit_objects]:
+            raise HTTPException(409,"Object practice no longer matches the reviewed source.")
+        objects={item.page:item for item in brief.unit_objects}
         check_pupil_tracks(source,pages,brief)
         workbook=checked_workbook_exercises(source,brief)
         companions=unit_media_bindings(source,brief.unit_media)
@@ -610,6 +617,11 @@ def prepare_private_reader(request:dict):
             if check.page==n:
                 step_id="w-understanding" if len(checks)==1 else f"w-understanding-{index}"
                 workflow.append(question(step_id,"comprehension",check,index%2==0))
+        if item:=objects.get(n):
+            workflow.append({"id":unit_object_id(n),"kind":"vision","target":item.target,
+                "prompt":object_prompt(item.target),"teacher_action":"listen","teacher_note":f"Optional local object practice after original PDF page {n}; not a publisher question.",
+                "feedback_completed":"Momo saw a matching object. Let's keep reading.",
+                "feedback_skip":"That's okay. Let's keep reading."})
         step_id=f"w-unit-media-{n}"
         if pin:=companions.get(step_id):
             workflow.append({"id":step_id,"kind":"media","media_kind":media_kind(pin),
@@ -890,6 +902,8 @@ def install_private_reading(router,database,guardian):
             source["workbook"]["scan_texts"]=workbook_scans
         if brief.reader_vocabulary:
             source["reader_vocabulary"]=[note.model_dump(mode="json") for note in brief.reader_vocabulary]
+        if brief.unit_objects:
+            source["unit_objects"]=[item.model_dump(mode="json") for item in brief.unit_objects]
         # Bind owned bytes, never a URL or a client-supplied digest.
         with database.transaction() as db:
             pin_workbook_audio(db,fid,source)
@@ -912,6 +926,8 @@ def install_private_reading(router,database,guardian):
             unit.pop("unit_media",None)
         if not brief.reader_vocabulary:
             unit.pop("reader_vocabulary",None)
+        if not brief.unit_objects:
+            unit.pop("unit_objects",None)
         # Exact source and selected exercise validated now, on worker and at approval.
         prepare_private_reader(request)
         return queue.enqueue(brief.request_id,request,fid)

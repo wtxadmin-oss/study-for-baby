@@ -344,7 +344,8 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
     draft_payload={"objective":"Incomplete synthetic recovery draft",
                    "checks":[{**paired_brief["understanding"],"alternate":""}],
                    "exercises":[{k:v for k,v in e.items() if k!="confirm_reviewed"} for e in paired_brief["workbook_exercises"]],
-                   "pupil_audio":[], "unit_media":[unit_pin(draft_only,2)], "reader_vocabulary":vocab}
+                   "pupil_audio":[], "unit_media":[unit_pin(draft_only,2)], "reader_vocabulary":vocab,
+                   "unit_objects":[{"page":2,"target":"book"}]}
     draft_response=owner.put(draft_url,json={"manifest_digest":pair["digest"],"expected_revision":0,"draft":draft_payload})
     assert draft_response.status_code==200,draft_response.text
     saved_draft=draft_response.json()
@@ -557,7 +558,7 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
                 snapshot(source,bundle,source_pg,REVISION,quiesced=True)
         finally:
             unit_voice_path.write_bytes(transcript_bytes)
-        voice_brief={**paired_brief,"request_id":str(uuid4()),"unit_media":[{"page":1,"media_id":unit_voice_id,
+        voice_brief={**paired_brief,"request_id":str(uuid4()),"unit_objects":[{"page":2,"target":"book"}],"unit_media":[{"page":1,"media_id":unit_voice_id,
             "sha256":voice_revision["source_sha256"],"label":"Listen to the original audio.",
             "transcript":{k:voice_revision[k] for k in ("id","digest")}}]}
         with db.transaction() as connection:
@@ -853,6 +854,18 @@ def test_real_full_lesson_recovery(tmp_path, monkeypatch):
             assert recovered.get(unit_voice_audio).content==voice_wav
             assert recovered.get(unit_voice_list).json()=={"revisions":[voice_revision]}
             assert recovered.get(voice_original).content==voice_wav
+            current=unit_voice_room
+            for kind,choice in (("continue",None),("continue",None),("picture","choice-a")):
+                payload={"event_id":str(uuid4()),"activity_id":current["phase"],"kind":kind}
+                if choice:payload["choice"]=choice
+                response=recovered.post(unit_voice_base+"/events",json=payload)
+                assert response.status_code==200,response.text
+                current=response.json()
+            assert current["phase"]=="w-unit-object-2" and current["activity"]["unit_object"]=={"page":2,"word":"book"}
+            observed=recovered.post(unit_voice_base+"/events",json={"event_id":str(uuid4()),"activity_id":current["phase"],
+                "kind":"vision","choice":"book","confidence":.85,"source":"local"}).json()
+            assert observed["phase"]=="w-workbook-1" and observed["result"]=="unit_object_observed"
+            assert [e["result"] for e in observed["evidence"]]==["reading_viewed","media_viewed","reading_viewed","comprehension_correct","unit_object_observed"]
         if unit_caption_room:
             assert recovered.get(unit_caption_base).json()==unit_caption_room
             assert recovered.get(unit_caption_url).json()=={"cues":unit_caption_pin["captions"]["cues"]}

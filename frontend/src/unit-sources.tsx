@@ -1,10 +1,11 @@
 import {useEffect,useRef,useState} from 'react';
 import {familyRequest} from './family-api';
 import {UnitMediaPicker} from './unit-media-picker';
+import {UnitObjectPicker} from './unit-object-picker';
 import {prepSteps,prepLabels,prepIssues,prepComplete,type PrepStep} from './paired-prep';
 import type {WorkbookRegion} from './api';
 import {prepareLocatorKey,readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
-import {newExercise,pairedDraftPayload,restorePairedDraft,type AudioRequirement,type Exercise,type DraftReceipt,type UnitMedia,type VocabularyNote} from './paired-draft';
+import {newExercise,pairedDraftPayload,restorePairedDraft,type AudioRequirement,type Exercise,type DraftReceipt,type UnitMedia,type VocabularyNote,type UnitObject,unitObjectWords} from './paired-draft';
 import {newReadingCheck,readingCheckPayload,readingChecksInOrder,MAX_READING_CHECKS,type ReadingCheck,type ReadingCheckDraft} from './reader-checks';
 
 type Reader={id:string;title:string;page_count:number;sha256:string};
@@ -207,6 +208,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [pupilAudio,setPupilAudio]=useState<Record<number,AudioRequirement>>({});
   const [unitMedia,setUnitMedia]=useState<UnitMedia[]>([]);
   const [vocabulary,setVocabulary]=useState<VocabularyNote[]>([]);
+  const [unitObjects,setUnitObjects]=useState<UnitObject[]>([]);
   const [mediaResolving,setMediaResolving]=useState(false);
   const [mediaFiles,setMediaFiles]=useState<FamilyAudio[]>([]);
   const audioFiles=mediaFiles.filter(file=>file.mime==='audio/wav'||file.mime==='audio/mpeg');
@@ -222,7 +224,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   const [draftNotice,setDraftNotice]=useState('');
   const [draftConflict,setDraftConflict]=useState(false);
   const draftUrl=root+'/'+detail.id+'/draft';
-  const packet=pairedDraftPayload(objective,checks,exercises,pupilAudio,unitMedia,vocabulary);
+  const packet=pairedDraftPayload(objective,checks,exercises,pupilAudio,unitMedia,vocabulary,unitObjects);
   const signature=JSON.stringify(packet);
   const dirty=signature!==savedSignature;
   const prepareKey=prepareLocatorKey(detail.id,detail.digest);
@@ -296,10 +298,10 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
   function applySaved(receipt:DraftReceipt){
     validateReceipt(receipt);
     const restored=receipt.draft?restorePairedDraft(receipt.draft):{
-      objective:'',checks:[newReadingCheck(pupil.first_page)],exercises:[newExercise(workbook.first_page)],pupilAudio:{},unitMedia:[],vocabulary:[]};
-    setObjective(restored.objective);setChecks(restored.checks);setExercises(restored.exercises);setPupilAudio(restored.pupilAudio);setUnitMedia(restored.unitMedia);setVocabulary(restored.vocabulary);
+      objective:'',checks:[newReadingCheck(pupil.first_page)],exercises:[newExercise(workbook.first_page)],pupilAudio:{},unitMedia:[],vocabulary:[],unitObjects:[]};
+    setObjective(restored.objective);setChecks(restored.checks);setExercises(restored.exercises);setPupilAudio(restored.pupilAudio);setUnitMedia(restored.unitMedia);setVocabulary(restored.vocabulary);setUnitObjects(restored.unitObjects);
     setReviewed(false);setSharing(false);setDraftConflict(false);setDraftRevision(receipt.revision);
-    setSavedSignature(JSON.stringify(pairedDraftPayload(restored.objective,restored.checks,restored.exercises,restored.pupilAudio,restored.unitMedia,restored.vocabulary)));
+    setSavedSignature(JSON.stringify(pairedDraftPayload(restored.objective,restored.checks,restored.exercises,restored.pupilAudio,restored.unitMedia,restored.vocabulary,restored.unitObjects)));
     setDraftNotice(receipt.draft?'已读取保存的备课草稿。请重新核对原题与课程内容，尚未准备或发布课程。':'此配对还没有保存的备课草稿。');
   }
   useEffect(()=>{
@@ -396,6 +398,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
             ...(Object.keys(pupilAudio).length?{pupil_audio:Object.entries(pupilAudio).map(([page,a])=>({page:Number(page),...a}))}:{}),
             ...(packet.unit_media?{unit_media:packet.unit_media}:{}),
             ...(packet.reader_vocabulary?{reader_vocabulary:packet.reader_vocabulary}:{}),
+            ...(packet.unit_objects?{unit_objects:packet.unit_objects}:{}),
             ...(exercises.length===1?{workbook:stripKey(exercises[0])}:{workbook_exercises:exercises.map(stripKey)}),confirm_reviewed:reviewed});
         await confirmed(op,job);
       }catch(e){
@@ -495,6 +498,8 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
         </fieldset>;
       })}
     </details>
+    <UnitObjectPicker key={'objects-'+detail.id} readerId={pupil.reader_id} first={pupil.first_page} last={pupil.last_page}
+      selected={unitObjects} disabled={busy||mediaResolving} onChange={items=>{setUnitObjects(items);setReviewed(false);}}/>
     <UnitMediaPicker key={detail.id} first={pupil.first_page} last={pupil.last_page}
       files={mediaFiles} selected={unitMedia} disabled={busy} onResolving={setMediaResolving} onChange={items=>{setUnitMedia(items);setReviewed(false);}}/>
     </section>
@@ -537,6 +542,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
           <li><strong>原书共读 · {pupil.last_page-pupil.first_page+1} 页</strong><small>按固定 PDF 页码顺序；{pupil.coverage==='partial'?'部分范围':'家长核对的范围'}。学生用书原音 {Object.keys(pupilAudio).length} 项（未提供原音可跳过）。</small></li>
           {vocabulary.length>0&&<li><strong>原书词汇讲解 · {vocabulary.length} 条</strong><small>在对应原页按需讲解，不计分。</small></li>}
           <li><strong>阅读理解 · {checks.length} 道</strong><small>在对应原页带读之后穿插独立选择题，依据仍需核对。</small></li>
+          {!!unitObjects.length&&<li><strong>原书实物互动 · {unitObjects.length} 项</strong><small>本地设备看见目标的独立观察，不计分，不上传画面。</small></li>}
           <li><strong>家庭补充素材 · {unitMedia.length} 项</strong><small>在指定原页及其理解题之后查看/播放，不是出版社原题、不计分。</small></li>
           <li><strong>原练习册 · {exercises.length} 道</strong><small>读完全书选定范围再做原题；纸面尝试不评分。</small></li>
         </ol>
@@ -549,6 +555,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
               <strong>理解题 {index+1}</strong><p lang="en">{check.question||'尚未填写问题'}</p>
               <small>正确：{check.correct||'未填'} · 其他：{check.alternate||'未填'} · 原页证据：{check.evidence||'未填'}</small>
             </div>)}
+            {unitObjects.filter(item=>item.page===page).map(item=><div key={'object-'+item.page} className="sfb-prep-timeline-item"><strong>原页实物互动（不计分）</strong><p lang="en">Show me the {unitObjectWords[item.target]}.</p></div>)}
             {unitMedia.filter(item=>item.page===page).map(item=><div className="sfb-prep-timeline-item" key={item.page}><strong>家庭补充素材</strong><p lang="en">{item.label}</p><small>固定版本 {item.sha256.slice(0,12)} · 不计分</small>
               {item.scenes?.map(scene=><p key={scene.frame_sha} lang="en">{(scene.at_ms/1000).toFixed(3)}s · {scene.description}</p>)}
               {item.transcript&&<p>固定原音审核版本 {item.transcript.digest.slice(0,12)} · 只播放所选音轨片段，不计分</p>}
@@ -564,6 +571,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
       </div>
       <label className="sfb-check"><input type="checkbox" required checked={reviewed} disabled={busy} onChange={e=>setReviewed(e.target.checked)}/>我核对了原书理解题、选定原页和原练习册活动。</label>
     {vocabulary.length>0&&<small>同时确认这些词汇确实位于所选原页；英语解释是家长审核的补充内容，不是出版社原文或标准答案。</small>}
+    {unitObjects.length>0&&<small>同时确认原页实物词；孩子可选择本地摄像头，不上传画面、随时跳过。</small>}
     {unitMedia.length>0&&<small>同时确认有权使用所选家庭补充素材，并核对插入原页及 Momo 提示；不将其作为出版社原件或计分题。</small>}
     {Object.keys(pupilAudio).length>0&&<small>以上确认亦包括每个学生用书原音与原页的对应关系，或原音未提供。</small>}
       <p><small>准备仅生成待确认任务，不会立即发布课堂；重新打开草稿需再次核对。</small></p>

@@ -30,6 +30,9 @@ export function prepIssues(packet:PairedDraft,exercises:Exercise[],pupil:Range,w
     vocabulary.some(n=>!inRange(n.page,pupil)||!text(n.phrase,64)||!text(n.explanation)||!/^[A-Za-z]+(?:[ '\-][A-Za-z]+)*$/.test(normalized(n.phrase))||
       /[<>\u0000-\u001f]|:\/\//.test(n.explanation)||vocabulary.filter(other=>other.page===n.page).length>4))
     issues.reading.push('核对学生用书词汇页码和短语，每页最多 4 条，解释须为简短纯文本。');
+  const objects=packet.unit_objects??[];
+  if(objects.length>2||!ordered(objects)||new Set(objects.map(o=>o.page)).size!==objects.length||objects.some(o=>!inRange(o.page,pupil)||!['ball','book','cup','bottle','teddy-bear'].includes(o.target)))
+    issues.reading.push('实物互动须选择原页支持词汇，每页一个，最多两项。');
   const media=packet.unit_media??[];
   if(media.length>4||!ordered(media)||new Set(media.map(m=>m.page)).size!==media.length||
     media.some(m=>!inRange(m.page,pupil)||!text(m.label)||!/^[a-f0-9]{64}$/.test(m.sha256)||
