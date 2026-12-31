@@ -836,10 +836,8 @@ def install_private_reading(router,database,guardian):
         return {"suggestion":suggestion,"source_sha256":row["sha256"],
                 "first_page":body.first_page,"last_page":body.last_page,"requires_review":True}
 
-    @router.get("/library/unit-sources/{manifest_id}/workbook-candidates")
-    def workbook_candidates(manifest_id:UUID,manifest_digest:str,fid:UUID=Depends(guardian)):
+    def fixed_pair_candidates(manifest_id,manifest_digest,fid):
         from family_unit_sources import _digest
-        from workbook_candidates import collect_candidates
         with database.transaction() as db:
             record=db.execute("SELECT digest,manifest FROM family_unit_sources WHERE id=%s AND family_id=%s",
                               (manifest_id,fid)).fetchone()
@@ -848,22 +846,38 @@ def install_private_reading(router,database,guardian):
         manifest=record["manifest"]
         if record["digest"]!=manifest_digest or _digest(manifest)!=manifest_digest:
             raise HTTPException(409,"Fixed unit source manifest changed.")
-        workbook=manifest.get("activity_book")
-        if not workbook:
+        if not manifest.get("activity_book"):
             raise HTTPException(422,"A paired original workbook is required.")
-        for component in (manifest["pupil_book"],workbook):
+        sources=[]
+        for component in (manifest["pupil_book"],manifest["activity_book"]):
             row=owned(component["reader_id"],fid)
             if row["sha256"]!=component["sha256"] or row["page_count"]!=component["page_count"]:
                 raise HTTPException(409,"Original component revision changed.")
             _,data=read_revision(component["sha256"],fid)
+            sources.append((component,data))
+        return sources
+
+    def fixed_candidate_pages(manifest_id,manifest_digest,fid,component,data,collect):
         reader=inspect_pdf(data)
-        first,last=workbook["first_page"],workbook["last_page"]
+        first,last=component["first_page"],component["last_page"]
         if not 1<=first<=last<=len(reader.pages):
-            raise HTTPException(409,"Original workbook page range changed.")
-        scans=scan_pages(workbook["reader_id"],fid,first,last)
+            raise HTTPException(409,"Original component page range changed.")
+        scans=scan_pages(component["reader_id"],fid,first,last)
         return {"manifest_id":str(manifest_id),"manifest_digest":manifest_digest,
-                "source_sha256":workbook["sha256"],"first_page":first,"last_page":last,
-                "requires_review":True,"pages":collect_candidates(reader,first,last,workbook["printed_first_page"],scans)}
+                "source_sha256":component["sha256"],"first_page":first,"last_page":last,
+                "requires_review":True,"pages":collect(reader,first,last,component["printed_first_page"],scans)}
+
+    @router.get("/library/unit-sources/{manifest_id}/workbook-candidates")
+    def workbook_candidates(manifest_id:UUID,manifest_digest:str,fid:UUID=Depends(guardian)):
+        from workbook_candidates import collect_candidates
+        _,(workbook,data)=fixed_pair_candidates(manifest_id,manifest_digest,fid)
+        return fixed_candidate_pages(manifest_id,manifest_digest,fid,workbook,data,collect_candidates)
+
+    @router.get("/library/unit-sources/{manifest_id}/understanding-candidates")
+    def understanding_candidates(manifest_id:UUID,manifest_digest:str,fid:UUID=Depends(guardian)):
+        from reading_candidates import collect_candidates
+        (pupil,data),_=fixed_pair_candidates(manifest_id,manifest_digest,fid)
+        return fixed_candidate_pages(manifest_id,manifest_digest,fid,pupil,data,collect_candidates)
 
     @router.post("/library/unit-sources/{manifest_id}/suggestions")
     def paired_suggestions(manifest_id:UUID,body:PairedSuggestionRequest,request:Request,fid:UUID=Depends(guardian)):

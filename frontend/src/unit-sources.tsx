@@ -3,6 +3,8 @@ import {familyRequest} from './family-api';
 import {UnitMediaPicker} from './unit-media-picker';
 import {UnitObjectPicker} from './unit-object-picker';
 import {WorkbookCandidatePicker} from './workbook-candidate-picker';
+import {ReadingCandidatePicker} from './reading-candidate-picker';
+import {unitReadingGoal} from './reading-candidates';
 import {prepSteps,prepLabels,prepIssues,prepComplete,type PrepStep} from './paired-prep';
 import type {WorkbookRegion} from './api';
 import {prepareLocatorKey,readPrepareLocator,writePrepareLocator,clearPrepareLocator,sameReviewedBrief,type PrepareOperation} from './paired-prepare';
@@ -445,6 +447,7 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     </div>
     <small>{pupil.coverage==='partial'?'当前是部分原页，不代表完整单元覆盖。':'按家长核对的全部正文页带读。'} 原题不自动评分。</small>
     <label>本次原页学习目标<textarea required maxLength={160} value={objective} disabled={busy} onChange={e=>{setObjective(e.target.value);setReviewed(false);}}/></label>
+    <button type="button" className="secondary" disabled={editingBlocked||!!objective.trim()} onClick={()=>{setObjective(unitReadingGoal(detail.manifest.unit_number,detail.manifest.unit_title));setReviewed(false);}}>填写通用带读目标（草稿，非出版社目标）</button>
     <details open={showAll||undefined}><summary>学生用书 AI 辅助备课（可选）</summary>
     <fieldset className="sfb-form" disabled={busy}><legend>学生用书 AI 辅助备课（可选）</legend>
       <p>只建议学生用书学习目标和 1–8 道理解题。不发送原练习册、原音或扫描校对文字，不生成原练习册答案。每次限 16 页、6000 字符，每家庭每 24 小时最多 {dailySuggestions} 次（与其他原书建议共用）。</p>
@@ -458,6 +461,9 @@ function PairedClassroom({detail,onQueued}:{detail:Manifest;onQueued:()=>Promise
     </section>
     <section hidden={!visible('reading')} className="sfb-prep-part" aria-label="原书共读">
     <p>在学生用书不同原页安排 1–8 道理解检查。问题按原页顺序，答题后继续读完整单元，再进入原练习册。</p>
+    <ReadingCandidatePicker manifestId={detail.id} digest={detail.digest} sha={pupil.sha256} readerId={pupil.reader_id}
+      first={pupil.first_page} last={pupil.last_page} checks={checks} disabled={editingBlocked} goalEmpty={!objective.trim()}
+      onChange={items=>{setChecks(items);if(!objective.trim())setObjective(unitReadingGoal(detail.manifest.unit_number,detail.manifest.unit_title));setReviewed(false);setSharing(false);}}/>
     {checks.map((check,index)=><fieldset key={check.key} className="sfb-form" disabled={busy}><legend>{checks.length===1?'学生用书理解检查（家长核对，可计分）':('学生用书理解检查 '+(index+1)+'（家长核对，可计分）')}</legend>
       <label>理解题 PDF 页码<input type="number" min={pupil.first_page} max={pupil.last_page} required value={check.page} onChange={e=>changeCheck(check.key,{page:Number(e.target.value)})}/></label>
       <details><summary>核对学生用书题目依据</summary><img loading="lazy" src={'/api/family/library/readers/'+pupil.reader_id+'/page/'+check.page} alt="理解题原书页" style={{maxWidth:'100%',maxHeight:'48vh',objectFit:'contain'}}/></details>
