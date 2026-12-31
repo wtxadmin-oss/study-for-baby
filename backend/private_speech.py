@@ -36,7 +36,7 @@ def edge_allowed(request):
     return bool(parsed.scheme=="https" and parsed.hostname and
         not (parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment) and
         origin=="https://"+request.url.netloc and request.url.scheme in {"https","wss"} and
-        re.fullmatch(r"[A-Za-z0-9_-]{43,128}",key) and len(supplied)==1 and
+        re.fullmatch(r"[A-Za-z0-9_-]{43,128}",key) and key!=os.getenv("SFB_PRIVATE_SOURCE_ASR_EDGE_KEY","") and len(supplied)==1 and
         hmac.compare_digest(supplied[0].encode("utf-8"),key.encode("ascii")))
 
 

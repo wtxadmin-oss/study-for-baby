@@ -134,3 +134,16 @@ With the existing disposable TLS fixture settings, `SFB_PILOT_CONVERSATION=1` se
 默认 Compose 镜像当前没有配置 Tesseract、该密钥或此开关。上述配置经过独立 Linux **原生** FastAPI/PostgreSQL + Caddy 的实际回环 HTTPS 验证；不要理解为 Compose OCR 镜像、物理手机或公网上线已经验收。部署容器必须在专有环境另行安装并验证运行时、持久卷和代理信任范围，再验收。任何失败都保留人工校对，不退回外部模型。
 
 验证入口 `tests/pilot_private_ocr_browser.py`：与既有独立 Caddy 试点回归相同的 25592/sfb_native_test 环境及隔离数据目录，TLS 证书 SAN 包含 sfb-ocr.test 和 127.0.0.1，显式 `SFB_TEST_OCR_EXECUTABLE` / `SFB_TEST_OCR_MODEL` 指向本地 English Tesseract。只使用合成扫描学生用书、配套练习册和合成家庭，实际确认/取消、错误代理及其他家庭拒绝、识别草稿不自动保存、原书理解与原练习册分别验收。不开启儿童语音或外部提供方。
+
+### 可选：私有 HTTPS 家长原音选段转写（迁移 040，默认关闭）
+
+适用范围是**配对原书与配套练习册的家庭补充原音**；家长在已上传、自己有权使用的音/视频中选定音轨及 0.1–90 秒的时间段，单独确认处理目的地；不会自动分析整段长视频、调用外部模型或启动儿童麦克风。最多三个依时间排序、不重叠的审核片段/累计 180 秒。旧本机转写仍走原路径；独立媒体课堂的转写、合并、自动编课在试点仍关闭。
+
+在受邀独立试点的原生 HTTPS 运维宿主明确启用：
+
+- `STUDY_PILOT_MODE=1`、`STUDY_REQUIRE_REVIEW=1`、`STUDY_PUBLIC_ORIGIN=https://...`、`STUDY_PILOT_PRIVATE_SOURCE_ASR=1`。
+- `STUDY_LOCAL_ASR_ENABLED=1` 以及已独立校验的 `STUDY_LOCAL_ASR_EXECUTABLE` / `STUDY_LOCAL_ASR_MODEL` 绝对路径和对应 `_SHA256`。英语模型、固定 CPU 处理，120 秒转写限时，FFmpeg 原样校验；可信本地程序并不等于 OS 沙箱。模型目录需允许受限运行账号创建临时 WAV/JSON，正常处理结束后清除；实际宿主需在私有文件系统隔离，并配置异常退出后的清理和磁盘限制。
+- 独立随机 `SFB_PRIVATE_SOURCE_ASR_EDGE_KEY`（至少 32 字节随机数、43–128 个 URL-safe 字符，与教研、审核、儿童 ASR、家长 OCR 密钥都不同）。Caddy 仅在能力询问与配对原音的 transcribe/segment/review 精确路由覆盖请求头、其他路径剥离；仅可信代理可达内部 API，原始 Host 和 HTTPS scheme 必须匹配专有 origin。不要向浏览器发此密钥。
+- 迁移 040 保存家庭 ID、尝试时间及处理毫秒数，不保存草稿原音、转写结果或儿童数据。滚动 24 小时每家庭最多 36 次/累计 30 分钟、试点总计 144 次/120 分钟（识别、选段复听 PCM 核对、固定审核时重新核对均计入；忙碌及失败也计入），以 PostgreSQL 锁串行计量并单槽执行私有原音操作。未审核的签名草稿仅对当前家长会话、原件及模型版本有效，最长 30 分钟，退出或重登失效；本机和其他备课入口不能兑换。家长确认后才产生原有不可变审核版本，可在关闭转写后继续使用。没有能力或额度时保留已有审核版本和原音素材，不自动降级到其他服务。
+
+独立测试入口：`tests/unit_voice_browser.py` 的 `SFB_UNIT_VOICE_TLS=1 SFB_UNIT_VOICE_SERIES=1 SFB_UNIT_VOICE_PRIVATE_PILOT=1` 模式，要求既有 25592/sfb_native_test 独立 PostgreSQL 和临时 TLS/Caddy 配置、原生 Whisper 与哈希、实际 Chromium 390/320 宽度。使用两段合成英文音频，验证选段确认/取消、旧入口禁用、跨家庭/代理/会话的拒绝、家长复听审核、配对课堂发布、刷新恢复和每段未计分观察。仅用于回环 TLS；实际 iPhone、真实证书以及长期运行环境仍需单独确认。默认 Compose 没有启用这些选项或配置本地 ASR 运行时。

@@ -3,6 +3,7 @@
 Only signed ASR output can create a revision. Learners receive the selected
 reviewed cues and identical bounded PCM, never the receipt or recognition audit.
 """
+import time
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -13,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from family_caption import _canonical, MAX_CUES
 from family_media import checked_media
 from family_transcript import (MAX_RECEIPT, MAX_ASR_SECONDS, ReviewedCueText,
-                               configuration, read_receipt, exact_segment)
+                               configuration, read_receipt, exact_segment, transcribe, issue_receipt, RECEIPT_SECONDS)
 from family_media_analysis import MAX_SECONDS
 from verified_wav import verified_wav_response
 
@@ -66,8 +67,8 @@ def validate_snapshot(snapshot, owner, asset, sha, digest):
     return snapshot
 
 
-def reviewed_snapshot(body, fid, row, path, digest):
-    config=configuration()
+def reviewed_snapshot(body, fid, row, path, digest, config=None):
+    config=config or configuration()
     if not config:
         raise HTTPException(503,"Local speech transcription is not enabled.")
     signed=read_receipt(body.receipt,config[2],fid,row["id"])
@@ -123,12 +124,13 @@ def install_unit_voice(router,database,guardian):
             raise HTTPException(422,"Choose original speech audio or video.")
         return row
 
-    @router.post("/library/media/{asset}/unit-voice",status_code=201)
-    def create(asset:UUID,body:VoiceReview,response:Response,fid:UUID=Depends(guardian)):
+    def save_revision(asset,body,response,fid,private=None):
         with database.transaction() as db:
             row=owned(db,fid,asset,True)
             path,sha=checked_media(fid,row)
-            snapshot=reviewed_snapshot(body,fid,row,path,sha)
+            snapshot=reviewed_snapshot(body,fid,row,path,sha,private[0] if private else None)
+            if private:
+                private_asr.check_current(private[1],guardian,fid,private[0])
             digest=_canonical(snapshot)
             existing=db.execute("SELECT id FROM family_unit_voice WHERE asset_id=%s AND digest=%s",(asset,digest)).fetchone()
             if existing:
@@ -141,6 +143,92 @@ def install_unit_voice(router,database,guardian):
                            (ident,asset,sha,digest,Jsonb(snapshot)))
         response.headers["Cache-Control"]="private, no-store"
         return {"id":ident,"digest":digest,"source_sha256":sha,**public_voice(snapshot)}
+
+    @router.post("/library/media/{asset}/unit-voice",status_code=201)
+    def create(asset:UUID,body:VoiceReview,response:Response,fid:UUID=Depends(guardian)):
+        return save_revision(asset,body,response,fid)
+
+    import private_source_asr as private_asr
+
+    class PrivatePreview(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        receipt: str = Field(min_length=20,max_length=MAX_RECEIPT,pattern=r"^[A-Za-z0-9_-]+$")
+        confirm: Literal[True]
+        target: Literal["private_server"]
+
+    class PrivateReview(VoiceReview):
+        target: Literal["private_server"]
+
+    @router.get("/library/private-unit-voice-capability")
+    def private_capability(request:Request,response:Response,fid:UUID=Depends(guardian)):
+        response.headers["Cache-Control"]="private, no-store"
+        return {"available":private_asr.configuration(request) is not None,"target":"private_server",
+                "max_seconds":MAX_ASR_SECONDS,"language":"en"}
+
+    def original(asset,fid,expected=None):
+        with database.transaction() as db:
+            row=owned(db,fid,asset)
+            path,sha=checked_media(fid,row,expected)
+        return row,path,sha
+
+    def current_original(asset,fid,sha,request,config):
+        private_asr.check_current(request,guardian,fid,config)
+        original(asset,fid,sha)
+
+    def signed_window(receipt,config,fid,asset):
+        signed=read_receipt(receipt,config[2],fid,asset)
+        draft=signed["draft"]
+        if (draft["engine"]["executable_sha"]!=config[0][1] or draft["engine"]["model_sha"]!=config[1][1]):
+            raise HTTPException(409,"Original speech model revision changed; review again.")
+        if draft["transcript_status"]!="draft" or "selected_window" not in draft:
+            raise HTTPException(422,"Choose one explicitly bounded original audio window.")
+        window={**draft["selected_window"],"audio_ms":draft["audio_ms"],"pcm_sha":draft["pcm_sha"]}
+        return signed,draft,window
+
+    @router.post("/library/media/{asset}/private-unit-voice-transcribe")
+    def private_transcribe(asset:UUID,body:private_asr.PrivateWindow,request:Request,response:Response,
+                           fid:UUID=Depends(guardian)):
+        config=private_asr.require(request)
+        row,path,sha=original(asset,fid)
+        private_asr.reserve(database,fid,body.end_ms-body.start_ms)
+        with private_asr.work_slot(database):
+            # Keep the original's database lock while native code reads it.
+            with database.transaction() as db:
+                row=owned(db,fid,asset)
+                path,sha=checked_media(fid,row,sha)
+                draft=transcribe(path,row["mime"],body.track,config,(body.start_ms,body.end_ms))
+                checked_media(fid,row,sha)
+            current_original(asset,fid,sha,request,config)
+        receipt=None
+        if draft["transcript_status"]=="draft":
+            receipt=issue_receipt({"family_id":str(fid),"media_id":str(asset),"media_sha":sha,
+                "expires_at":int(time.time())+RECEIPT_SECONDS,"draft":draft},config[2])
+        response.headers["Cache-Control"]="private, no-store"
+        return {**draft,"media_sha":sha,"receipt":receipt,"target":"private_server"}
+
+    @router.post("/library/media/{asset}/private-unit-voice-segment")
+    def private_segment(asset:UUID,body:PrivatePreview,request:Request,fid:UUID=Depends(guardian)):
+        config=private_asr.require(request)
+        signed,draft,window=signed_window(body.receipt,config,fid,asset)
+        _,_,sha=original(asset,fid,signed["media_sha"])
+        private_asr.reserve(database,fid,window["end_ms"]-window["start_ms"])
+        with private_asr.work_slot(database):
+            with database.transaction() as db:
+                row=owned(db,fid,asset)
+                path,_=checked_media(fid,row,sha)
+                data=exact_segment(path,row["mime"],draft["track"]["index"],window)
+                checked_media(fid,row,sha)
+            current_original(asset,fid,sha,request,config)
+        return Response(data,media_type="audio/wav",headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+    @router.post("/library/media/{asset}/private-unit-voice-review",status_code=201)
+    def private_review(asset:UUID,body:PrivateReview,request:Request,response:Response,fid:UUID=Depends(guardian)):
+        config=private_asr.require(request)
+        signed,_,window=signed_window(body.receipt,config,fid,asset)
+        original(asset,fid,signed["media_sha"])
+        private_asr.reserve(database,fid,window["end_ms"]-window["start_ms"])
+        with private_asr.work_slot(database):
+            return save_revision(asset,body,response,fid,private=(config,request))
 
     @router.get("/library/media/{asset}/unit-voice")
     def list_voice(asset:UUID,response:Response,fid:UUID=Depends(guardian)):

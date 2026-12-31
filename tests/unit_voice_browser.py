@@ -1,5 +1,9 @@
 """Actual offline reviewed original speech companion in paired original-unit classroom."""
 import os
+import base64
+import hashlib
+import secrets
+import subprocess
 import ssl
 import sys
 import tempfile
@@ -31,6 +35,20 @@ dsn=os.environ["STUDY_TEST_DATABASE_URL"]
 schema="unit_voice_browser_"+uuid4().hex
 tls=os.getenv("SFB_UNIT_VOICE_TLS")=="1"
 series=os.getenv("SFB_UNIT_VOICE_SERIES")=="1"
+pilot=os.getenv("SFB_UNIT_VOICE_PRIVATE_PILOT")=="1"
+if pilot:
+    assert tls and series and os.getenv("SFB_DISPOSABLE_PILOT")=="1"
+    work=Path(os.environ["SFB_PILOT_WORK"]).resolve(strict=True)
+    candidate=Path(os.environ["SFB_PILOT_PGDATA"]).resolve(strict=True)
+    with psycopg.connect(dsn) as conn:
+        directory,port,name=conn.execute("SELECT current_setting('data_directory'),inet_server_port(),current_database()").fetchone()
+        assert work in candidate.parents and candidate==Path(directory).resolve() and port==25592 and name=="sfb_native_test"
+    os.environ.update(STUDY_PILOT_MODE="1",STUDY_REQUIRE_REVIEW="1",STUDY_PUBLIC_ORIGIN="https://127.0.0.1:18092",
+        STUDY_EDITOR_KEY=secrets.token_urlsafe(32),STUDY_REVIEWER_KEY=secrets.token_urlsafe(32),STUDY_PILOT_PRIVATE_SOURCE_ASR="0",
+        SFB_PRIVATE_SOURCE_ASR_EDGE_KEY=secrets.token_urlsafe(32),SFB_HTTP_PORT="18093",STUDY_PILOT_PRIVATE_LOCAL_ASR="0",
+        STUDY_PILOT_PRIVATE_READER_OCR="0",STUDY_OPEN_LIBRARY_SEARCH="0")
+transcribe_button="私有试点服务器转写选段" if pilot else "本机转写选段"
+transcribe_suffix="/private-unit-voice-transcribe" if pilot else "/transcriptions"
 origin=("https" if tls else "http")+"://127.0.0.1:18092"
 tls_args={}
 ssl_context=None
@@ -42,13 +60,28 @@ if tls:
     os.environ["STUDY_SECURE_COOKIE"]="1"
 with psycopg.connect(dsn) as conn:
     conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-server=thread=None
+server=thread=proxy=None
 try:
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["STUDY_READING_STORAGE"]=tmp
         os.environ["STUDY_FAMILY_MEDIA_STORAGE"]=str(Path(tmp)/"owned-media")
         db=PostgreSQL(dsn,schema);db.migrate()
-        server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18092,log_level="warning",access_log=False,**tls_args))
+        args=[]
+        if pilot:
+            os.environ["XDG_DATA_HOME"]=str(Path(tmp)/"edge-data")
+            os.environ["XDG_CONFIG_HOME"]=str(Path(tmp)/"edge-config")
+            cfg=Path(tmp)/"Caddyfile"
+            cfg.write_text("{\n admin off\n auto_https off\n}\n"+origin+" {\n bind 127.0.0.1\n tls "+str(cert)+" "+str(key)+
+                "\n import "+str(root/"deploy/Caddyfile.pilot-routes")+"\n}\n",encoding="utf-8")
+            caddy=os.environ["SFB_PILOT_CADDY"]
+            subprocess.run([caddy,"validate","--config",str(cfg),"--adapter","caddyfile"],check=True,capture_output=True,timeout=30)
+            proxy=subprocess.Popen([caddy,"run","--config",str(cfg),"--adapter","caddyfile"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            openssl=os.environ["SFB_PILOT_OPENSSL"]
+            pub=subprocess.run([openssl,"x509","-in",str(cert),"-pubkey","-noout"],check=True,capture_output=True).stdout
+            der=subprocess.run([openssl,"pkey","-pubin","-outform","DER"],input=pub,check=True,capture_output=True).stdout
+            args=["--ignore-certificate-errors-spki-list="+base64.b64encode(hashlib.sha256(der).digest()).decode()]
+        server=uvicorn.Server(uvicorn.Config(create_app(db),host="127.0.0.1",port=18093 if pilot else 18092,
+            log_level="warning",access_log=False,**({} if pilot else tls_args)))
         thread=threading.Thread(target=server.run,daemon=True);thread.start()
         for _ in range(100):
             try:
@@ -56,10 +89,10 @@ try:
             except OSError:time.sleep(.1)
         else:raise RuntimeError("API failed to start.")
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=["--no-sandbox"])
+            browser=pw.chromium.launch(executable_path=os.environ["SFB_CHROME"],headless=True,args=["--no-sandbox",*args])
             # Loopback-only synthetic certificate; the health probe above
             # independently validates its trust chain. No production override.
-            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,ignore_https_errors=tls)
+            ctx=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True,ignore_https_errors=tls,extra_http_headers={"Origin":origin} if pilot else None)
             ctx.route("**/*",lambda route:route.continue_() if route.request.url.startswith(origin+"/") else route.abort())
             ctx.add_init_script("""(()=>{window.workbookSpeech=[];window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
                 Object.defineProperty(window,'speechSynthesis',{value:{getVoices:()=>[{localService:true,lang:'en-US'}],cancel(){},speak(line){
@@ -88,7 +121,11 @@ try:
                     return {status:r.status,range:r.headers.get('content-range'),length:(await r.arrayBuffer()).byteLength};
                 }""",[path,len(expected)])
                 assert result=={"status":416,"range":f"bytes */{len(expected)}","length":0}
-            key=ctx.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
+            if pilot:
+                assert ctx.request.post(origin+"/api/studio/login",data={"key":os.environ["STUDY_EDITOR_KEY"]}).status==200
+                key=ctx.request.post(origin+"/api/studio/families").json()["key"]
+            else:
+                key=ctx.request.post(origin+"/api/studio/families",headers={"X-Editor-Key":os.environ["STUDY_EDITOR_KEY"]}).json()["key"]
             page.goto(origin+"/?mode=family")
             page.get_by_label("家长凭证").fill(key);click("家长登录")
             expect(page.get_by_role("region",name="家庭教材架")).to_be_visible()
@@ -106,6 +143,27 @@ try:
             upload=ctx.request.post(base+"/media",multipart={"file":{"name":video.name,"mimeType":"video/webm","buffer":video.read_bytes()}})
             assert upload.status==201,upload.text()
             video_id=upload.json()["id"]
+            if pilot:
+                capability=base+"/private-unit-voice-capability"
+                assert not ctx.request.get(capability).json()["available"]
+                assert not ctx.request.get(base+"/transcription-capability").json()["available"]
+                os.environ["STUDY_PILOT_PRIVATE_SOURCE_ASR"]="1"
+                available=ctx.request.get(capability,headers={"X-SFB-Private-Source-ASR-Edge":"forged"})
+                assert available.json()["available"] and "x-sfb-private-source-asr-edge" not in available.headers
+                assert available.headers["permissions-policy"]=="camera=(self), microphone=()"
+                body={"confirm":True,"track":2,"start_ms":0,"end_ms":5000,"target":"private_server"}
+                address=base+"/media/"+video_id+transcribe_suffix
+                assert ctx.request.post(address,data={**body,"target":"own_computer"}).status==422
+                assert ctx.request.post(address,headers={"Origin":"https://foreign.test"},data=body).status==403
+                with db.transaction() as connection:
+                    assert connection.execute("SELECT count(*) AS n FROM family_source_asr_attempts").fetchone()["n"]==0
+                # A direct guardian cookie and forged edge on HTTP must not suffice.
+                import httpx
+                with httpx.Client() as direct:
+                    direct.cookies.set("sfb_guardian",cookie["value"])
+                    assert direct.post("http://127.0.0.1:18093/api/family/library/media/"+video_id+transcribe_suffix,
+                        headers={"Origin":origin,"X-SFB-Private-Source-ASR-Edge":os.environ["SFB_PRIVATE_SOURCE_ASR_EDGE_KEY"]},
+                        json=body).status_code==503
             # Compare the pre-existing original-video FileResponse probe with
             # the newly supported verified-WAV response below.
             from hashlib import sha256
@@ -148,8 +206,16 @@ try:
             assert analysis.value.ok,analysis.value.text()
             form.get_by_label("原音轨").select_option("2")
             form.get_by_label("结束秒数",exact=True).fill("5")
-            with page.expect_response(lambda r:r.url.endswith("/transcriptions"),timeout=180000) as transcribed:
-                click("本机转写选段")
+            if pilot:
+                prompts=[]
+                page.once("dialog",lambda dialog:(prompts.append(dialog.message),dialog.dismiss()))
+                click(transcribe_button)
+                assert prompts and "私有试点服务器" in prompts[0]
+                with db.transaction() as connection:
+                    assert connection.execute("SELECT count(*) AS n FROM family_source_asr_attempts").fetchone()["n"]==0
+                page.on("dialog",lambda dialog:dialog.accept())
+            with page.expect_response(lambda r:r.url.endswith(transcribe_suffix),timeout=180000) as transcribed:
+                click(transcribe_button)
             assert transcribed.value.ok,transcribed.value.text()
             player=form.get_by_label("复听选段原音")
             expect(player).to_be_visible(timeout=180000)
@@ -167,13 +233,13 @@ try:
             if series:
                 form.get_by_label("开始秒数",exact=True).fill("4")
                 form.get_by_label("结束秒数",exact=True).fill("10")
-                expect(form.get_by_role("button",name="本机转写选段")).to_be_disabled()
+                expect(form.get_by_role("button",name=transcribe_button)).to_be_disabled()
                 form.get_by_label("开始秒数",exact=True).fill("5")
                 form.get_by_label("原音轨").select_option("1")
-                expect(form.get_by_role("button",name="本机转写选段")).to_be_disabled()
+                expect(form.get_by_role("button",name=transcribe_button)).to_be_disabled()
                 form.get_by_label("原音轨").select_option("2")
-                with page.expect_response(lambda r:r.url.endswith("/transcriptions"),timeout=180000) as transcribed:
-                    click("本机转写选段")
+                with page.expect_response(lambda r:r.url.endswith(transcribe_suffix),timeout=180000) as transcribed:
+                    click(transcribe_button)
                 assert transcribed.value.ok,transcribed.value.text()
                 player=form.get_by_label("复听选段原音")
                 expect(player).to_be_visible(timeout=180000)
@@ -320,10 +386,17 @@ try:
             expect(page.get_by_text("已尝试 1 / 1 道原题",exact=False)).to_be_visible()
             assert [e["result"] for e in ctx.request.get(url).json()["evidence"]]==["reading_viewed","media_viewed"]+(["media_viewed"] if series else [])+["reading_viewed","comprehension_correct","workbook_attempted"]
             assert ctx.request.get(origin+"/api/family/learners/"+learner+"/classrooms").json()["rooms"][0]["unit_progress"]["media"]=={"total":2 if series else 1,"viewed":2 if series else 1,"unverified":0}
+            if pilot:
+                with db.transaction() as connection:
+                    assert connection.execute("SELECT count(*) AS n FROM family_source_asr_attempts").fetchone()["n"]==6
+                os.environ["STUDY_PILOT_PRIVATE_SOURCE_ASR"]="0"
+                assert not ctx.request.get(base+"/private-unit-voice-capability").json()["available"]
             browser.close()
-            print(f"PASS actual offline selected video audio track, exact WAV 206/416 browser ranges (TLS={tls}, series={series}), native user-gesture seek/play, guardian review and paired draft/reload, 390/320 inline Momo, non-scoring observation and original workbook.")
+            print(f"PASS actual offline selected video audio track, exact WAV 206/416 browser ranges (TLS={tls}, series={series}, private_pilot={pilot}), native user-gesture seek/play, guardian review and paired draft/reload, 390/320 inline Momo, non-scoring observation and original workbook.")
 finally:
     if server:
         server.should_exit=True;thread.join(10)
+    if proxy:
+        proxy.terminate();proxy.wait(timeout=10)
     with psycopg.connect(dsn) as conn:
         conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
